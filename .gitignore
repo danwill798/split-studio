@@ -1,0 +1,8 @@
+node_modules/
+app/
+release/
+stage/
+.smoke-tmp/
+*.log
+.DS_Store
+Thumbs.db

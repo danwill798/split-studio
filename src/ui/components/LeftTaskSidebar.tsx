@@ -1,0 +1,777 @@
+import React, { useState, useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { useStore } from '../store/index.js';
+import { TabLayout } from '../../shared/types.js';
+import {
+  ListOrdered,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  Trash2,
+  Plus,
+  Shuffle,
+} from 'lucide-react';
+
+export const LeftTaskSidebar: React.FC = () => {
+  const {
+    project,
+    activeTabId,
+    setActiveTab,
+    addTab,
+    duplicateTab,
+    activeRowId,
+    setActiveRow,
+    selectedRowIds,
+    toggleRowSelection,
+    selectAllRows,
+    duplicateRow,
+    deleteRows,
+    addRow,
+    isLeftSidebarCollapsed,
+    toggleLeftSidebar,
+    quickShuffleSubVideos,
+    setSelectedRows,
+    selectRowsByLayout,
+    selectRowsByRange,
+    invertSelection,
+  } = useStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeTabId: s.activeTabId,
+      setActiveTab: s.setActiveTab,
+      addTab: s.addTab,
+      duplicateTab: s.duplicateTab,
+      activeRowId: s.activeRowId,
+      setActiveRow: s.setActiveRow,
+      selectedRowIds: s.selectedRowIds,
+      toggleRowSelection: s.toggleRowSelection,
+      selectAllRows: s.selectAllRows,
+      duplicateRow: s.duplicateRow,
+      deleteRows: s.deleteRows,
+      addRow: s.addRow,
+      isLeftSidebarCollapsed: s.isLeftSidebarCollapsed,
+      toggleLeftSidebar: s.toggleLeftSidebar,
+      quickShuffleSubVideos: s.quickShuffleSubVideos,
+      setSelectedRows: s.setSelectedRows,
+      selectRowsByLayout: s.selectRowsByLayout,
+      selectRowsByRange: s.selectRowsByRange,
+      invertSelection: s.invertSelection,
+    }))
+  );
+
+  const [rangeInput, setRangeInput] = useState('');
+  const [tabCopyTip, setTabCopyTip] = useState(false);
+
+  const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
+  const rows = currentTab?.rows || [];
+  const totalCount = rows.length;
+  const isAllSelected = totalCount > 0 && selectedRowIds.length === totalCount;
+
+  const handleApplyRange = () => {
+    if (!rangeInput.trim()) return;
+    const count = selectRowsByRange(rangeInput, 'replace');
+    if (count === 0) {
+      alert(`未找到有效任务行号！请输入如 1-10 或 1, 3, 5 (当前任务编号 1~${rows.length})`);
+    }
+  };
+
+  // 语义化排版色标：暗底微透，一眼区分不同排版类型
+  const layoutConfig: Array<{ key: TabLayout; label: string; icon: string; color: string; bg: string; border: string }> = [
+    { key: 'single', label: '单屏', icon: '◻', color: '#2dd4bf', bg: 'rgba(45, 212, 191, 0.14)', border: 'rgba(45, 212, 191, 0.36)' },
+    { key: 'duet', label: '对播', icon: '⇄', color: '#34d399', bg: 'rgba(16, 185, 129, 0.15)', border: 'rgba(16, 185, 129, 0.38)' },
+    { key: 'split2', label: '双屏', icon: '⇅', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.15)', border: 'rgba(56, 189, 248, 0.36)' },
+    { key: 'grid', label: '多格', icon: '⊞', color: '#fb923c', bg: 'rgba(249, 115, 22, 0.16)', border: 'rgba(249, 115, 22, 0.38)' },
+    { key: 'split3', label: '三屏', icon: '☰', color: '#fbbf24', bg: 'rgba(234, 179, 8, 0.15)', border: 'rgba(234, 179, 8, 0.36)' },
+    { key: 'pip', label: '小窗', icon: '⧉', color: '#c084fc', bg: 'rgba(168, 85, 247, 0.16)', border: 'rgba(168, 85, 247, 0.36)' },
+  ];
+
+  const selectedRowSet = useMemo(() => new Set(selectedRowIds), [selectedRowIds]);
+
+  const layoutStats = useMemo(() => {
+    const counts: Record<TabLayout, number> = {
+      single: 0,
+      duet: 0,
+      split2: 0,
+      grid: 0,
+      split3: 0,
+      pip: 0,
+    };
+    const selectedCounts: Record<TabLayout, number> = {
+      single: 0,
+      duet: 0,
+      split2: 0,
+      grid: 0,
+      split3: 0,
+      pip: 0,
+    };
+
+    for (const r of rows) {
+      const effLayout: TabLayout = r.layout || currentTab?.layout || 'split2';
+      if (counts[effLayout] !== undefined) {
+        counts[effLayout]++;
+        if (selectedRowSet.has(r.id)) {
+          selectedCounts[effLayout]++;
+        }
+      }
+    }
+
+    return layoutConfig.map((cfg) => {
+      const count = counts[cfg.key];
+      const selectedCount = selectedCounts[cfg.key];
+      return {
+        ...cfg,
+        count,
+        selectedCount,
+        isAllSelected: count > 0 && selectedCount === count,
+        isPartial: selectedCount > 0 && selectedCount < count,
+      };
+    });
+  }, [rows, currentTab?.layout, selectedRowSet]);
+
+  const handleDuplicateSelected = () => {
+    if (selectedRowIds.length > 0) {
+      selectedRowIds.forEach((id) => duplicateRow(id));
+    } else if (activeRowId) {
+      duplicateRow(activeRowId);
+    } else if (rows[0]) {
+      duplicateRow(rows[0].id);
+    }
+  };
+
+  if (isLeftSidebarCollapsed) {
+    return (
+      <div
+        onClick={toggleLeftSidebar}
+        style={{
+          width: 32,
+          height: '100%',
+          background: '#0d0e22',
+          borderRight: '1px solid #1e2246',
+          display: 'flex',
+          flexDirection: 'column',
+          alignItems: 'center',
+          justifyContent: 'center',
+          cursor: 'pointer',
+          color: '#8b8bb0',
+          fontSize: 11,
+          gap: 8,
+          userSelect: 'none',
+          flexShrink: 0,
+          transition: 'all 0.15s ease',
+        }}
+        title="点击展开左侧任务列表栏"
+      >
+        <ChevronRight size={14} color="#38bdf8" />
+        <span style={{ writingMode: 'vertical-rl', letterSpacing: 3, fontWeight: 600, color: '#38bdf8' }}>
+          任务列表 ({totalCount})
+        </span>
+      </div>
+    );
+  }
+
+  return (
+    <div
+      style={{
+        width: 224,
+        height: '100%',
+        background: '#0f1126',
+        borderRight: '1px solid #1e2246',
+        display: 'flex',
+        flexDirection: 'column',
+        flexShrink: 0,
+        userSelect: 'none',
+        overflow: 'hidden',
+        boxSizing: 'border-box',
+      }}
+    >
+      {/* 栏目标题与收起按钮 */}
+      <div
+        style={{
+          height: 38,
+          background: 'rgba(0, 0, 0, 0.25)',
+          borderBottom: '1px solid #1e2246',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '0 10px',
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <ListOrdered size={14} color="#38bdf8" />
+          <span style={{ fontSize: 12, fontWeight: 700, color: '#f1f5f9' }}>任务列表</span>
+          <span
+            style={{
+              background: 'rgba(56, 189, 248, 0.16)',
+              color: '#38bdf8',
+              padding: '1px 6px',
+              borderRadius: 10,
+              fontSize: 10,
+              fontWeight: 700,
+            }}
+          >
+            {totalCount}
+          </span>
+        </div>
+
+        <button
+          onClick={toggleLeftSidebar}
+          className="ghost"
+          style={{ padding: 3, color: '#94a3b8', borderRadius: 4 }}
+          title="收起任务侧边栏"
+        >
+          <ChevronLeft size={14} />
+        </button>
+      </div>
+
+      {/* 当前批量表格切换与一键复制栏 */}
+      <div
+        style={{
+          height: 30,
+          background: 'rgba(20, 24, 52, 0.72)',
+          borderBottom: '1px solid #1e2246',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 4,
+          padding: '0 8px',
+          flexShrink: 0,
+        }}
+      >
+        <select
+          value={currentTab?.id || ''}
+          onChange={(e) => setActiveTab(e.target.value)}
+          style={{
+            flex: 1,
+            minWidth: 0,
+            height: 22,
+            fontSize: 11,
+            fontWeight: 600,
+            background: '#11142b',
+            border: '1px solid rgba(56, 189, 248, 0.28)',
+            borderRadius: 4,
+            color: '#e2e8f0',
+            padding: '0 4px',
+            cursor: 'pointer',
+          }}
+          title="切换当前编辑的批量工作表"
+        >
+          {project.tabs.map((t, i) => (
+            <option key={t.id} value={t.id}>
+              #{i + 1} {t.name} ({t.rows.length}行)
+            </option>
+          ))}
+        </select>
+
+        <button
+          type="button"
+          onClick={() => {
+            if (!currentTab) return;
+            duplicateTab(currentTab.id);
+            setTabCopyTip(true);
+            setTimeout(() => setTabCopyTip(false), 1600);
+          }}
+          style={{
+            height: 22,
+            padding: '0 6px',
+            fontSize: 10,
+            fontWeight: 600,
+            borderRadius: 4,
+            background: tabCopyTip ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.14)',
+            border: tabCopyTip
+              ? '1px solid rgba(52, 211, 153, 0.45)'
+              : '1px solid rgba(245, 158, 11, 0.36)',
+            color: tabCopyTip ? '#34d399' : '#fcd34d',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+          title={`复制当前批量表格「${currentTab?.name || ''}」（完整保留全部行、分屏与覆层参数）`}
+        >
+          <Copy size={10} />
+          <span>{tabCopyTip ? '已复制' : '复制表'}</span>
+        </button>
+
+        <button
+          type="button"
+          onClick={() => addTab(undefined, currentTab?.layout || 'split2')}
+          style={{
+            height: 22,
+            width: 22,
+            padding: 0,
+            borderRadius: 4,
+            background: 'rgba(56, 189, 248, 0.12)',
+            border: '1px solid rgba(56, 189, 248, 0.32)',
+            color: '#38bdf8',
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            cursor: 'pointer',
+            flexShrink: 0,
+          }}
+          title="新建一张空白批量表格"
+        >
+          <Plus size={11} />
+        </button>
+      </div>
+
+      {/* 导出选择与快速复制控制栏 */}
+      <div
+        style={{
+          height: 32,
+          background: 'rgba(0, 0, 0, 0.16)',
+          borderBottom: '1px solid #1a1e3d',
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          padding: '0 10px',
+          fontSize: 11,
+          flexShrink: 0,
+        }}
+      >
+        <label
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            cursor: 'pointer',
+            color: '#cbd5e1',
+          }}
+          title="全选或反选当前批次的所有任务"
+        >
+          <input
+            type="checkbox"
+            checked={isAllSelected}
+            onChange={(e) => selectAllRows(e.target.checked)}
+            style={{ accentColor: '#3b82f6', cursor: 'pointer', width: 13, height: 13 }}
+          />
+          <span style={{ fontSize: 11 }}>全选导出</span>
+        </label>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <button
+            onClick={() => {
+              if (selectedRowIds.length > 0) {
+                void quickShuffleSubVideos({ allRows: true });
+              } else if (activeRowId) {
+                void quickShuffleSubVideos({ rowId: activeRowId, slotKey: null });
+              }
+            }}
+            className="ghost"
+            style={{
+              height: 23,
+              padding: '0 6px',
+              background: 'rgba(16, 185, 129, 0.14)',
+              border: '1px solid rgba(16, 185, 129, 0.35)',
+              borderRadius: 4,
+              color: '#34d399',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 3,
+              fontSize: 10,
+              fontWeight: 600,
+            }}
+            title={
+              selectedRowIds.length > 0
+                ? `批量为勾选的 ${selectedRowIds.length} 个任务随机刷新全部副视频`
+                : '随机刷新当前选中任务的全部副视频'
+            }
+          >
+            <Shuffle size={10} />
+            <span>换副屏</span>
+          </button>
+
+          <button
+            onClick={handleDuplicateSelected}
+            className="ghost"
+            style={{
+              width: 23,
+              height: 23,
+              padding: 0,
+              background: 'rgba(99, 102, 241, 0.14)',
+              border: '1px solid rgba(99, 102, 241, 0.35)',
+              borderRadius: 4,
+              color: '#a5b4fc',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            title="批量复制选中的任务生成副本"
+          >
+            <Copy size={11} />
+          </button>
+        </div>
+      </div>
+
+      {/* 范围选取与排版批量选择工具条 */}
+      <div
+        style={{
+          background: 'rgba(0, 0, 0, 0.22)',
+          borderBottom: '1px solid #1e2246',
+          padding: '5px 8px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+          <span style={{ fontSize: 10, color: '#818cf8', fontWeight: 700, flexShrink: 0 }} title="按任务编号范围批量勾选">
+            🎯 范围:
+          </span>
+          <input
+            type="text"
+            value={rangeInput}
+            onChange={(e) => setRangeInput(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                handleApplyRange();
+              }
+            }}
+            placeholder="如 1-10 或 1,3,5"
+            style={{
+              flex: 1,
+              minWidth: 0,
+              height: 20,
+              fontSize: 10,
+              padding: '0 5px',
+              background: '#131630',
+              color: '#e2e8f0',
+              border: '1px solid #2d3466',
+              borderRadius: 3,
+              outline: 'none',
+            }}
+            title="输入任务编号范围（如 1-10 或 1, 3, 5-8），按回车立即批量勾选"
+          />
+          <button
+            type="button"
+            onClick={handleApplyRange}
+            disabled={!rangeInput.trim()}
+            style={{
+              height: 20,
+              padding: '0 6px',
+              fontSize: 10,
+              fontWeight: 600,
+              background: rangeInput.trim() ? '#4f46e5' : 'rgba(255, 255, 255, 0.05)',
+              color: rangeInput.trim() ? '#fff' : '#64748b',
+              border: 'none',
+              borderRadius: 3,
+              cursor: rangeInput.trim() ? 'pointer' : 'not-allowed',
+              flexShrink: 0,
+            }}
+            title="点击批量勾选指定范围"
+          >
+            勾选
+          </button>
+          {rangeInput && (
+            <button
+              type="button"
+              onClick={() => setRangeInput('')}
+              className="ghost"
+              style={{ height: 20, padding: '0 3px', fontSize: 10, color: '#94a3b8', flexShrink: 0 }}
+              title="清空输入框"
+            >
+              ✕
+            </button>
+          )}
+        </div>
+
+        <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}>
+          <span style={{ fontSize: 9.5, color: '#94a3b8', fontWeight: 600, flexShrink: 0 }} title="按排版布局一键批量勾选">
+            📐 布局:
+          </span>
+          {layoutStats.filter((s) => s.count > 0).map((s) => (
+            <button
+              key={s.key}
+              type="button"
+              onClick={(e) => {
+                const mode = e.shiftKey || e.ctrlKey || e.metaKey ? 'add' : s.isAllSelected ? 'remove' : 'replace';
+                if (mode === 'remove') {
+                  const idsToRemove = new Set(
+                    rows.filter((r) => (r.layout || currentTab?.layout || 'split2') === s.key).map((r) => r.id)
+                  );
+                  setSelectedRows(selectedRowIds.filter((id) => !idsToRemove.has(id)));
+                } else {
+                  selectRowsByLayout(s.key, mode);
+                }
+              }}
+              style={{
+                height: 18,
+                padding: '0 5px',
+                fontSize: 9.5,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 2,
+                borderRadius: 3,
+                cursor: 'pointer',
+                fontWeight: s.isAllSelected ? 700 : 500,
+                background: s.isAllSelected ? s.bg : 'rgba(255, 255, 255, 0.04)',
+                color: s.isAllSelected ? s.color : '#cbd5e1',
+                border: s.isAllSelected ? `1px solid ${s.border}` : '1px solid rgba(255, 255, 255, 0.1)',
+                transition: 'all 0.12s ease',
+              }}
+              title={`一键勾选全部「${s.label}」排版 (${s.count} 行)${s.isAllSelected ? ' [已全选，点击取消]' : ''}，按住 Shift 点击可追加勾选`}
+            >
+              <span>{s.icon}</span>
+              <span>{s.label}</span>
+              <span style={{ opacity: 0.75, fontSize: 8.5 }}>({s.count})</span>
+            </button>
+          ))}
+          <div style={{ marginLeft: 'auto', display: 'flex', gap: 3 }}>
+            <button
+              type="button"
+              onClick={() => invertSelection()}
+              className="ghost"
+              style={{ height: 18, padding: '0 4px', fontSize: 9, color: '#a5b4fc' }}
+              title="反选任务勾选状态"
+            >
+              反选
+            </button>
+            {selectedRowIds.length > 0 && (
+              <button
+                type="button"
+                onClick={() => selectAllRows(false)}
+                className="ghost"
+                style={{ height: 18, padding: '0 4px', fontSize: 9, color: '#f87171' }}
+                title="清空勾选"
+              >
+                清空
+              </button>
+            )}
+          </div>
+        </div>
+      </div>
+
+      {/* 任务列表滚动区 */}
+      <div
+        style={{
+          flex: 1,
+          overflowY: 'auto',
+          padding: '6px 8px',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 4,
+        }}
+      >
+        {rows.length === 0 ? (
+          <div
+            style={{
+              padding: '24px 10px',
+              textAlign: 'center',
+              color: '#64748b',
+              fontSize: 11,
+            }}
+          >
+            暂无任务行，点击下方按钮添加
+          </div>
+        ) : (
+          rows.map((row, index) => {
+            const isActive = row.id === activeRowId;
+            const isChecked = selectedRowSet.has(row.id);
+            const title =
+              row.exportName ||
+              row.texts?.title ||
+              (row.longVideo ? row.longVideo.split(/[\\/]/).pop() : '') ||
+              `任务 #${String(index + 1).padStart(2, '0')}`;
+            const hasVideo = !!row.longVideo;
+            const effLayout: TabLayout = row.layout || currentTab?.layout || 'split2';
+            const isCustom = Boolean(row.layout);
+            const cfg = layoutConfig.find((c) => c.key === effLayout) || layoutConfig[2];
+
+            return (
+              <div
+                key={row.id}
+                onClick={(e) => {
+                  toggleRowSelection(row.id, e.shiftKey, e.ctrlKey || e.metaKey, false);
+                  setActiveRow(row.id);
+                }}
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 6,
+                  padding: '6px 8px',
+                  borderRadius: 5,
+                  background: isActive ? 'rgba(59, 130, 246, 0.18)' : 'rgba(255, 255, 255, 0.025)',
+                  border: isActive ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.06)',
+                  borderLeft: isActive ? '3px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.06)',
+                  cursor: 'pointer',
+                  transition: 'all 0.12s ease',
+                  ...(index >= 18
+                    ? {
+                        contentVisibility: 'auto' as const,
+                        containIntrinsicSize: 'auto none auto 32px',
+                      }
+                    : {}),
+                }}
+              >
+                <input
+                  type="checkbox"
+                  checked={isChecked}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    toggleRowSelection(row.id, e.shiftKey, e.ctrlKey || e.metaKey, true);
+                  }}
+                  onChange={() => {}}
+                  style={{ accentColor: '#3b82f6', width: 13, height: 13, cursor: 'pointer' }}
+                />
+
+                <span
+                  style={{
+                    fontSize: 10,
+                    fontWeight: 700,
+                    color: isActive ? '#38bdf8' : '#7c85a6',
+                    minWidth: 18,
+                  }}
+                >
+                  #{String(index + 1).padStart(2, '0')}
+                </span>
+
+                <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' }}>
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontWeight: isActive ? 700 : 400,
+                      color: isActive ? '#ffffff' : '#cbd5e1',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                    }}
+                    title={title}
+                  >
+                    {title}
+                  </span>
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+                  {effLayout !== 'single' && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        void quickShuffleSubVideos({ rowId: row.id, slotKey: null });
+                      }}
+                      className="ghost"
+                      style={{
+                        padding: '1px 3px',
+                        borderRadius: 3,
+                        fontSize: 10,
+                        lineHeight: 1,
+                        background: isActive ? 'rgba(16, 185, 129, 0.18)' : 'rgba(255, 255, 255, 0.04)',
+                        border: isActive ? '1px solid rgba(16, 185, 129, 0.4)' : '1px solid rgba(255, 255, 255, 0.1)',
+                        color: '#34d399',
+                        cursor: 'pointer',
+                      }}
+                      title="随机更换本任务的全部副视频"
+                    >
+                      🎲
+                    </button>
+                  )}
+                  <span
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      selectRowsByLayout(effLayout, e.shiftKey || e.ctrlKey || e.metaKey ? 'add' : 'replace');
+                    }}
+                    style={{
+                      fontSize: 9,
+                      color: cfg.color,
+                      background: cfg.bg,
+                      border: `1px solid ${cfg.border}`,
+                      padding: '1px 3px',
+                      borderRadius: 3,
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 1,
+                    }}
+                    title={`当前排版: ${cfg.label}${isCustom ? ' (独立自定义设置)' : ' (跟随默认)'}。点击批量勾选所有「${cfg.label}」排版任务`}
+                  >
+                    {isCustom ? '📌' : ''}{cfg.label}
+                  </span>
+                  <span
+                    style={{
+                      fontSize: 9,
+                      color: hasVideo ? '#34d399' : '#fbbf24',
+                      background: hasVideo ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.14)',
+                      padding: '1px 4px',
+                      borderRadius: 3,
+                      fontWeight: 600,
+                    }}
+                    title={hasVideo ? '主视频已就绪' : '尚未填入主视频'}
+                  >
+                    {row.duration ? `${row.duration}s` : hasVideo ? '自动' : '待填'}
+                  </span>
+                </div>
+              </div>
+            );
+          })
+        )}
+      </div>
+
+      {/* 底部快速添加与删除 */}
+      <div
+        style={{
+          height: 36,
+          background: 'rgba(0, 0, 0, 0.25)',
+          borderTop: '1px solid #1e2246',
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          padding: '0 8px',
+          flexShrink: 0,
+        }}
+      >
+        <button
+          onClick={() => addRow(true)}
+          style={{
+            flex: 1,
+            height: 25,
+            borderRadius: 4,
+            background: 'rgba(16, 185, 129, 0.18)',
+            border: '1px solid rgba(16, 185, 129, 0.42)',
+            color: '#6ee7b7',
+            fontSize: 11,
+            fontWeight: 700,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            gap: 4,
+            cursor: 'pointer',
+          }}
+          title="新增任务行"
+        >
+          <Plus size={12} />
+          <span>添加任务</span>
+        </button>
+
+        {selectedRowIds.length > 0 && (
+          <button
+            onClick={() => {
+              if (confirm(`确定删除选中的 ${selectedRowIds.length} 个任务行吗？`)) {
+                deleteRows(selectedRowIds);
+              }
+            }}
+            style={{
+              height: 25,
+              padding: '0 8px',
+              borderRadius: 4,
+              background: 'rgba(239, 68, 68, 0.18)',
+              border: '1px solid rgba(239, 68, 68, 0.42)',
+              color: '#fca5a5',
+              fontSize: 11,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              cursor: 'pointer',
+            }}
+            title="删除选中的任务行"
+          >
+            <Trash2 size={12} />
+          </button>
+        )}
+      </div>
+    </div>
+  );
+};

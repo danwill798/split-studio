@@ -1,0 +1,35 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="sirenDome" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#FF453A" />
+      <stop offset="48%" stop-color="#E61E19" />
+      <stop offset="100%" stop-color="#B50E0A" />
+    </linearGradient>
+    <linearGradient id="sirenBase" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#9AC1DC" />
+      <stop offset="55%" stop-color="#76A3C3" />
+      <stop offset="100%" stop-color="#537F9F" />
+    </linearGradient>
+    <radialGradient id="sirenGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.95" />
+      <stop offset="55%" stop-color="#FFD1CC" stop-opacity="0.55" />
+      <stop offset="100%" stop-color="#FF3B30" stop-opacity="0" />
+    </radialGradient>
+  </defs>
+  
+  <!-- Red Beacon Dome -->
+  <path d="M 152 94 Q 256 72 360 94 Q 386 100 390 128 L 410 384 L 102 384 L 122 128 Q 126 100 152 94 Z"
+        fill="url(#sirenDome)" stroke="#8F0A07" stroke-width="10" stroke-linejoin="round" />
+  <!-- Left Glass Gloss -->
+  <path d="M 154 122 Q 168 114 182 120 L 166 356 Q 148 356 138 348 Z"
+        fill="#FFFFFF" opacity="0.24" />
+  <!-- Inner Warm Glow -->
+  <circle cx="256" cy="238" r="124.0" fill="url(#sirenGlow)" />
+  <!-- 8-Point White Starburst -->
+  <g transform="translate(256, 238) scale(1.000) translate(-256, -238)">
+    <polygon points="256.0,130.0 266.7,212.1 315.4,178.6 281.9,227.3 364.0,238.0 281.9,248.7 315.4,297.4 266.7,263.9 256.0,346.0 245.3,263.9 196.6,297.4 230.1,248.7 148.0,238.0 230.1,227.3 196.6,178.6 245.3,212.1" fill="#FFFFFF" />
+  </g>
+  <!-- Metallic Blue-Grey Pedestal -->
+  <rect x="84" y="366" width="344" height="40" rx="20" fill="#B6D5EA" stroke="#4D7796" stroke-width="6" />
+  <rect x="68" y="392" width="376" height="64" rx="28" fill="url(#sirenBase)" stroke="#446B88" stroke-width="8" />
+</svg>

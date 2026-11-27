@@ -1,0 +1,1017 @@
+import React from 'react';
+import { ArrowDown, ArrowUp, Film, FolderOpen, Music, X } from 'lucide-react';
+import { useShallow } from 'zustand/react/shallow';
+import { useStore } from '../../store/index.js';
+import * as api from '../../api/index.js';
+import { PINGPONG_MAX_SNIPPET_SEC } from '../../../shared/loop-mode.js';
+import { Framing, Row, ShortMultiMode, TabLayout, VideoEnhanceOptions } from '../../../shared/types.js';
+import {
+  IxButton,
+  IxCard,
+  IxDisclosure,
+  IxEmpty,
+  IxMenu,
+  IxNote,
+  IxPanel,
+  IxRow,
+  IxSegmented,
+  IxSlider,
+  IxSubLabel,
+  IxTag,
+  useFlashNote,
+} from './ix.js';
+import { IxClipPlayDuration, IxTrimControl } from './media/IxTrimControl.js';
+import { EnhanceControls, enhanceModeLabel } from './media/EnhanceControls.js';
+import {
+  StageSegmentsBlock,
+  getStageSummary,
+  stageMediaPatchOfRow,
+} from './media/StageSegmentsBlock.js';
+import { ExtraSubCards } from './media/ExtraSubCards.js';
+
+const basename = (p?: string | null) => (p ? p.split(/[\\/]/).pop() || p : '');
+
+const dirname = (p?: string | null) => {
+  if (!p) return '';
+  const idx = Math.max(p.lastIndexOf('/'), p.lastIndexOf('\\'));
+  if (idx <= 0) return '';
+  return idx === 2 && p[1] === ':' ? p.slice(0, 3) : p.slice(0, idx);
+};
+
+export const MediaTab: React.FC = () => {
+  const {
+    project,
+    activeTabId,
+    activeRowId,
+    selectedRowIds,
+    probeMap,
+    updateRow,
+    quickShuffleSubVideos,
+    excludeSubVideo,
+    batchApplyToSelected,
+    applyPatchToTabRows,
+    updateProjectDefaults,
+    probePaths,
+  } = useStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeTabId: s.activeTabId,
+      activeRowId: s.activeRowId,
+      selectedRowIds: s.selectedRowIds,
+      probeMap: s.probeMap,
+      updateRow: s.updateRow,
+      quickShuffleSubVideos: s.quickShuffleSubVideos,
+      excludeSubVideo: s.excludeSubVideo,
+      batchApplyToSelected: s.batchApplyToSelected,
+      applyPatchToTabRows: s.applyPatchToTabRows,
+      updateProjectDefaults: s.updateProjectDefaults,
+      probePaths: s.probePaths,
+    }))
+  );
+
+  const [flashNote, flash] = useFlashNote(2500);
+
+  const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
+  const activeRow =
+    currentTab?.rows.find((r) => r.id === activeRowId) || currentTab?.rows[0];
+
+  if (!activeRow || !currentTab) {
+    return <IxEmpty>请在左侧选择一行任务</IxEmpty>;
+  }
+
+  const defaults = project.defaults;
+  const effectiveLayout: TabLayout = activeRow.layout || currentTab.layout || 'split2';
+  const effectiveGridTree = activeRow.gridLayout || currentTab.gridLayout || null;
+  const longPos = activeRow.longPosition || defaults.longPosition || 'top';
+  const pipSwap = Boolean(activeRow.pipSwapVideos);
+  const duetSwap = Boolean(activeRow.duetSwapVideos);
+
+  /* ---------------- 主视频 ---------------- */
+  const mainPosLabel =
+    effectiveLayout === 'single'
+      ? '单屏全幅'
+      : effectiveLayout === 'pip'
+      ? pipSwap
+        ? '小窗'
+        : '全屏底片'
+      : effectiveLayout === 'duet'
+      ? duetSwap
+        ? '右侧'
+        : '左侧'
+      : effectiveLayout === 'grid'
+      ? '多格'
+      : longPos === 'bottom'
+      ? '下方'
+      : '上方';
+
+  const longDur = activeRow.longVideo ? probeMap[activeRow.longVideo]?.durationSec : undefined;
+  const longDurText =
+    longDur && longDur > 0 ? `${longDur.toFixed(1)}s` : activeRow.longVideo ? '待探测' : '空';
+  const longFraming = activeRow.longFraming || defaults.longFraming;
+  const longFx = Math.round(longFraming.focusX ?? defaults.longFraming.focusX ?? 50);
+  const longFy = Math.round(longFraming.focusY ?? defaults.longFraming.focusY ?? 30);
+  const longZoom = Number((longFraming.zoom ?? defaults.longFraming.zoom ?? 1.0).toFixed(2));
+  const effLongVol =
+    activeRow.longVolume !== null && activeRow.longVolume !== undefined && activeRow.longVolume >= 0
+      ? activeRow.longVolume
+      : defaults.longVolume ?? 1.0;
+  const longVolPct = Math.round(effLongVol * 100);
+  const longEnhance: VideoEnhanceOptions =
+    activeRow.longEnhance ?? defaults.longEnhance ?? { mode: 'none' };
+  const isLongTrimmed =
+    (activeRow.longVideoStart != null && activeRow.longVideoStart > 0) ||
+    (activeRow.longVideoEnd != null &&
+      activeRow.longVideoEnd > (activeRow.longVideoStart || 0));
+  const longTrimSummary = isLongTrimmed
+    ? `${activeRow.longVideoStart ?? 0}–${
+        activeRow.longVideoEnd ?? (longDur ? longDur.toFixed(1) : '结尾')
+      }s`
+    : longDur && longDur > 0
+    ? `完整 ${longDur.toFixed(1)}s`
+    : '完整原片';
+
+  const updateLongFraming = (patch: Partial<Framing>) => {
+    updateRow(activeRow.id, { longFraming: { ...longFraming, ...patch } });
+  };
+
+  /* ---------------- 副视频 1 ---------------- */
+  const sub1PosLabel =
+    effectiveLayout === 'pip'
+      ? pipSwap
+        ? '全屏底片'
+        : '小窗'
+      : effectiveLayout === 'duet'
+      ? duetSwap
+        ? '左侧'
+        : '右侧'
+      : effectiveLayout === 'split3'
+      ? '下方左'
+      : effectiveLayout === 'grid'
+      ? '多格'
+      : longPos === 'bottom'
+      ? '上方'
+      : '下方';
+
+  const shortLoopMode = (activeRow.shortLoopMode || defaults.shortLoopMode || 'forward') as
+    | 'forward'
+    | 'pingpong';
+  const loopModeText = shortLoopMode === 'pingpong' ? '往返乒乓' : '常规正向';
+  const shortDur = activeRow.shortLoop ? probeMap[activeRow.shortLoop]?.durationSec : undefined;
+  const shortFraming = activeRow.shortFraming || defaults.shortFraming;
+  const shortFx = Math.round(shortFraming.focusX ?? defaults.shortFraming.focusX ?? 50);
+  const shortFy = Math.round(shortFraming.focusY ?? defaults.shortFraming.focusY ?? 50);
+  const shortZoom = Number((shortFraming.zoom ?? defaults.shortFraming.zoom ?? 1.0).toFixed(2));
+  const effShortVol =
+    activeRow.shortVolume !== null && activeRow.shortVolume !== undefined && activeRow.shortVolume >= 0
+      ? activeRow.shortVolume
+      : defaults.shortVolume ?? 0;
+  const shortVolPct = Math.round(effShortVol * 100);
+  const effIntroOutroVol =
+    activeRow.shortIntroOutroVolume !== null &&
+    activeRow.shortIntroOutroVolume !== undefined &&
+    activeRow.shortIntroOutroVolume >= 0
+      ? activeRow.shortIntroOutroVolume
+      : defaults.shortIntroOutroVolume ?? 1.0;
+  const introOutroVolPct = Math.round(effIntroOutroVol * 100);
+  const shortEnhance: VideoEnhanceOptions =
+    activeRow.shortEnhance ?? defaults.shortEnhance ?? { mode: 'none' };
+  const extraClips = Array.isArray(activeRow.shortExtraClips) ? activeRow.shortExtraClips : [];
+  const hasExtraClips = extraClips.length > 0;
+  const isShortTrimmed =
+    (activeRow.shortLoopStart != null && activeRow.shortLoopStart > 0) ||
+    (activeRow.shortLoopEnd != null &&
+      activeRow.shortLoopEnd > (activeRow.shortLoopStart || 0));
+
+  const shortSnipStart = activeRow.shortLoopStart ?? 0;
+  const shortSnipEnd =
+    activeRow.shortLoopEnd != null && activeRow.shortLoopEnd > shortSnipStart
+      ? activeRow.shortLoopEnd
+      : shortDur;
+  const shortSnipDur = shortSnipEnd !== undefined ? shortSnipEnd - shortSnipStart : undefined;
+
+  const shortTrimSummary = (() => {
+    const base = isShortTrimmed
+      ? `${activeRow.shortLoopStart ?? 0}–${
+          activeRow.shortLoopEnd ?? (shortDur ? shortDur.toFixed(1) : '结尾')
+        }s`
+      : shortDur && shortDur > 0
+      ? `${shortDur.toFixed(1)}s`
+      : '全片';
+    return `${loopModeText} · ${base}${hasExtraClips ? ` · +${extraClips.length}段` : ''}`;
+  })();
+
+  const updateShortFraming = (patch: Partial<Framing>) => {
+    updateRow(activeRow.id, { shortFraming: { ...shortFraming, ...patch } });
+  };
+
+  /* ---------------- 背景音乐 ---------------- */
+  const effBgmVol =
+    activeRow.bgmVolume !== null && activeRow.bgmVolume !== undefined && activeRow.bgmVolume >= 0
+      ? activeRow.bgmVolume
+      : defaults.bgmVolume ?? 0.3;
+  const bgmVolPct = Math.round(effBgmVol * 100);
+
+  /* ---------------- 批量同步 ---------------- */
+  const mediaPatch = (): Partial<Row> => ({
+    longFraming,
+    longVolume: activeRow.longVolume,
+    longEnhance: activeRow.longEnhance,
+    longVideoStart: activeRow.longVideoStart,
+    longVideoEnd: activeRow.longVideoEnd,
+    shortFraming,
+    shortVolume: activeRow.shortVolume,
+    shortEnhance: activeRow.shortEnhance,
+    shortLoopMode: activeRow.shortLoopMode,
+    shortRightFraming: activeRow.shortRightFraming,
+    shortRightVolume: activeRow.shortRightVolume,
+    shortLoopRightStart: activeRow.shortLoopRightStart,
+    shortLoopRightEnd: activeRow.shortLoopRightEnd,
+    short3Framing: activeRow.short3Framing,
+    short3Volume: activeRow.short3Volume,
+    shortLoop3Start: activeRow.shortLoop3Start,
+    shortLoop3End: activeRow.shortLoop3End,
+    short4Framing: activeRow.short4Framing,
+    short4Volume: activeRow.short4Volume,
+    shortLoop4Start: activeRow.shortLoop4Start,
+    shortLoop4End: activeRow.shortLoop4End,
+    short5Framing: activeRow.short5Framing,
+    short5Volume: activeRow.short5Volume,
+    shortLoop5Start: activeRow.shortLoop5Start,
+    shortLoop5End: activeRow.shortLoop5End,
+    shortIntro: activeRow.shortIntro,
+    shortIntroStart: activeRow.shortIntroStart,
+    shortIntroEnd: activeRow.shortIntroEnd,
+    shortOutro: activeRow.shortOutro,
+    shortOutroStart: activeRow.shortOutroStart,
+    shortOutroEnd: activeRow.shortOutroEnd,
+    shortIntroOutroVolume: activeRow.shortIntroOutroVolume,
+    shortTransitionType: activeRow.shortTransitionType,
+    shortTransitionDuration: activeRow.shortTransitionDuration,
+    shortLoopStart: activeRow.shortLoopStart,
+    shortLoopEnd: activeRow.shortLoopEnd,
+    bgm: activeRow.bgm,
+    bgmVolume: activeRow.bgmVolume,
+    ...stageMediaPatchOfRow(activeRow),
+  });
+
+  const handleSyncSelected = () => {
+    if (selectedRowIds.length === 0) {
+      flash('请先勾选行');
+      return;
+    }
+    batchApplyToSelected(mediaPatch());
+    flash(`已同步到勾选的 ${selectedRowIds.length} 行`);
+  };
+
+  const handleSyncTab = () => {
+    if (
+      !window.confirm(
+        `确认将当前媒体参数（取景、截取、音量、调色、时序分段与配乐）同步到本表全部 ${currentTab.rows.length} 行？`
+      )
+    ) {
+      return;
+    }
+    applyPatchToTabRows(mediaPatch());
+    flash(`已同步到全表 ${currentTab.rows.length} 行`);
+  };
+
+  const saveAsDefaults = () => {
+    const splitYRatio = activeRow.splitY ?? defaults.splitY ?? 0.5;
+    const splitFeatherVal = Math.max(
+      0,
+      Math.min(240, activeRow.splitFeather ?? defaults.splitFeather ?? 0)
+    );
+    const activePresetId = activeRow.presetId || defaults.presetId || 'orange-default';
+    updateProjectDefaults({
+      splitY: splitYRatio,
+      splitFeather: splitFeatherVal,
+      longPosition: longPos,
+      longFraming: {
+        focusX: longFraming.focusX ?? 50,
+        focusY: longFraming.focusY ?? 30,
+        zoom: longFraming.zoom ?? 1.0,
+      },
+      shortFraming: {
+        focusX: shortFraming.focusX ?? 50,
+        focusY: shortFraming.focusY ?? 50,
+        zoom: shortFraming.zoom ?? 1.0,
+      },
+      longVolume: activeRow.longVolume ?? 1.0,
+      shortVolume: activeRow.shortVolume ?? 1.0,
+      bgmVolume: activeRow.bgmVolume ?? 0.3,
+      presetId: activePresetId,
+    });
+    flash('已设为全工程默认');
+  };
+
+  const handlePickMain = async () => {
+    const files = await api.pickFiles({
+      kind: 'video',
+      multiple: false,
+      title: '选择主视频文件',
+    });
+    if (files.length > 0) {
+      updateRow(activeRow.id, { longVideo: files[0] });
+      probePaths([files[0]]);
+    }
+  };
+
+  const handlePickSub1 = async () => {
+    const files = await api.pickFiles({
+      kind: 'video',
+      multiple: false,
+      title: '选择副视频 1 文件',
+    });
+    if (files.length > 0) {
+      updateRow(activeRow.id, { shortLoop: files[0] });
+      probePaths([files[0]]);
+    }
+  };
+
+  const handlePickBgm = async () => {
+    try {
+      const files = await api.pickFiles({
+        kind: 'audio',
+        multiple: false,
+        title: '选择背景配乐音频',
+      });
+      if (files.length > 0) {
+        updateRow(activeRow.id, { bgm: files[0] });
+      }
+    } catch (err) {
+      console.error(err);
+    }
+  };
+
+  const handleAddExtraClips = async () => {
+    const picked = await api.pickFiles({ kind: 'video', multiple: true });
+    if (!picked || picked.length === 0) return;
+    const added = picked.map((p, idx) => ({
+      id: `sc-${Date.now()}-${idx}`,
+      path: p,
+      trimStart: null,
+      trimEnd: null,
+    }));
+    updateRow(activeRow.id, {
+      shortExtraClips: [...extraClips, ...added],
+    });
+    probePaths(picked);
+  };
+
+  return (
+    <IxPanel
+      footer={
+        <>
+          <span className="ix-footer-note">{flashNote || '改动只作用于当前行'}</span>
+          <IxButton variant="primary" onClick={handleSyncSelected}>
+            {`同步到勾选 (${selectedRowIds.length})`}
+          </IxButton>
+          <IxButton onClick={handleSyncTab}>同步到全表</IxButton>
+          <IxMenu
+            up={true}
+            items={[
+              {
+                key: 'save-defaults',
+                label: '设为全工程默认规格',
+                onClick: saveAsDefaults,
+              },
+            ]}
+          />
+        </>
+      }
+    >
+      {/* 1. 主视频卡 */}
+      <IxCard
+        icon={<Film size={14} />}
+        title="主视频"
+        tag={<IxTag tone="ac">{mainPosLabel}</IxTag>}
+        subtitle={`${basename(activeRow.longVideo) || '未选择'} · ${longDurText}`}
+        actions={
+          <>
+            <IxButton
+              title="换一个主视频"
+              onClick={() =>
+                void quickShuffleSubVideos({ rowId: activeRow.id, slotKey: 'longVideo' })
+              }
+            >
+              换
+            </IxButton>
+            <IxButton
+              disabled={!activeRow.longVideo}
+              title="排除当前主视频并换下一个"
+              onClick={async () => {
+                const res = await excludeSubVideo({
+                  rowId: activeRow.id,
+                  slotKey: 'longVideo',
+                });
+                if (res.ok) {
+                  flash(`已排除 ${res.fileName || '主视频'}`);
+                }
+              }}
+            >
+              排除
+            </IxButton>
+            <IxMenu
+              items={[
+                {
+                  key: 'pick',
+                  label: '选择文件…',
+                  onClick: () => void handlePickMain(),
+                },
+                {
+                  key: 'open-folder',
+                  label: '打开所在文件夹',
+                  disabled: !activeRow.longVideo,
+                  onClick: () => {
+                    const dir = dirname(activeRow.longVideo);
+                    if (dir) void api.openFolderInExplorer(dir);
+                  },
+                },
+                {
+                  key: 'reset',
+                  separatorBefore: true,
+                  label: '重置主视频参数',
+                  onClick: () => {
+                    updateRow(activeRow.id, {
+                      longFraming: { focusX: 50, focusY: 50, zoom: 1.0 },
+                      longVolume: 1.0,
+                      longEnhance: { mode: 'none' },
+                      longVideoStart: null,
+                      longVideoEnd: null,
+                    });
+                    flash('已重置主视频参数');
+                  },
+                },
+              ]}
+            />
+          </>
+        }
+      >
+        <IxDisclosure
+          id="main-framing"
+          title="取景"
+          summary={`X ${longFx} · Y ${longFy} · ${longZoom.toFixed(2)}×`}
+        >
+          <IxSlider
+            label="水平 X"
+            value={longFx}
+            min={0}
+            max={100}
+            step={1}
+            unit="%"
+            defaultValue={50}
+            onChange={(v) => updateLongFraming({ focusX: v })}
+          />
+          <IxSlider
+            label="垂直 Y"
+            value={longFy}
+            min={0}
+            max={100}
+            step={1}
+            unit="%"
+            defaultValue={30}
+            onChange={(v) => updateLongFraming({ focusY: v })}
+          />
+          <IxSlider
+            label="缩放"
+            value={longZoom}
+            min={1}
+            max={3}
+            step={0.05}
+            unit="×"
+            defaultValue={1}
+            onChange={(v) => updateLongFraming({ zoom: v })}
+          />
+          <IxRow label="快速">
+            <IxButton
+              onClick={() => updateLongFraming({ focusX: 50, focusY: 50, zoom: 1.0 })}
+              title="高度占满视窗高度，两侧自然居中裁切"
+            >
+              居中占满
+            </IxButton>
+          </IxRow>
+        </IxDisclosure>
+
+        <IxDisclosure id="main-trim" title="截取" summary={longTrimSummary}>
+          <IxTrimControl
+            label="主视频片段截取"
+            src={activeRow.longVideo || undefined}
+            sourceDuration={longDur}
+            trimStart={activeRow.longVideoStart}
+            trimEnd={activeRow.longVideoEnd}
+            onChange={(start, end) =>
+              updateRow(activeRow.id, { longVideoStart: start, longVideoEnd: end })
+            }
+          />
+        </IxDisclosure>
+
+        <IxDisclosure id="main-vol" title="音量" summary={`${longVolPct}%`}>
+          <IxSlider
+            label="音量"
+            value={longVolPct}
+            min={0}
+            max={200}
+            step={5}
+            unit="%"
+            defaultValue={100}
+            onChange={(v) => updateRow(activeRow.id, { longVolume: v / 100 })}
+          />
+        </IxDisclosure>
+
+        <IxDisclosure
+          id="main-enhance"
+          title="调色"
+          summary={enhanceModeLabel(longEnhance.mode)}
+        >
+          <EnhanceControls
+            variant="main"
+            value={longEnhance}
+            onChange={(next) => updateRow(activeRow.id, { longEnhance: next })}
+          />
+        </IxDisclosure>
+      </IxCard>
+
+      {/* 2. 副视频 1 卡 */}
+      {effectiveLayout === 'single' ? (
+        <div style={{ padding: '10px 12px' }}>
+          <IxNote>单屏排版没有副视频</IxNote>
+        </div>
+      ) : (
+        <IxCard
+          icon={<Film size={14} />}
+          title="副视频 1"
+          tag={<IxTag>{sub1PosLabel}</IxTag>}
+          subtitle={`${basename(activeRow.shortLoop) || '未选择'} · ${loopModeText}`}
+          actions={
+            <>
+              <IxButton
+                title="换一个副视频 1"
+                onClick={() =>
+                  void quickShuffleSubVideos({ rowId: activeRow.id, slotKey: 'shortLoop' })
+                }
+              >
+                换
+              </IxButton>
+              <IxButton
+                disabled={!activeRow.shortLoop}
+                title="排除当前副视频 1 并换下一个"
+                onClick={async () => {
+                  const res = await excludeSubVideo({
+                    rowId: activeRow.id,
+                    slotKey: 'shortLoop',
+                  });
+                  if (res.ok) {
+                    flash(`已排除 ${res.fileName || '副视频 1'}`);
+                  }
+                }}
+              >
+                排除
+              </IxButton>
+              <IxMenu
+                items={[
+                  {
+                    key: 'pick',
+                    label: '选择文件…',
+                    onClick: () => void handlePickSub1(),
+                  },
+                  {
+                    key: 'open-folder',
+                    label: '打开所在文件夹',
+                    disabled: !activeRow.shortLoop,
+                    onClick: () => {
+                      const dir = dirname(activeRow.shortLoop);
+                      if (dir) void api.openFolderInExplorer(dir);
+                    },
+                  },
+                  {
+                    key: 'reset',
+                    separatorBefore: true,
+                    label: '重置副1参数',
+                    onClick: () => {
+                      updateRow(activeRow.id, {
+                        shortFraming: { focusX: 50, focusY: 50, zoom: 1.0 },
+                        shortVolume: defaults.shortVolume ?? 0,
+                        shortEnhance: { mode: 'none' },
+                        shortLoopStart: null,
+                        shortLoopEnd: null,
+                        shortLoopMode: 'forward',
+                      });
+                      flash('已重置副视频 1 参数');
+                    },
+                  },
+                ]}
+              />
+            </>
+          }
+        >
+          <IxDisclosure
+            id="sub1-stage"
+            title="时序"
+            summary={getStageSummary(activeRow, effectiveLayout, defaults)}
+          >
+            <StageSegmentsBlock activeRow={activeRow} effectiveLayout={effectiveLayout} />
+          </IxDisclosure>
+
+          <IxDisclosure
+            id="sub1-framing"
+            title="取景"
+            summary={`X ${shortFx} · Y ${shortFy} · ${shortZoom.toFixed(2)}×`}
+          >
+            <IxSlider
+              label="水平 X"
+              value={shortFx}
+              min={0}
+              max={100}
+              step={1}
+              unit="%"
+              defaultValue={50}
+              onChange={(v) => updateShortFraming({ focusX: v })}
+            />
+            <IxSlider
+              label="垂直 Y"
+              value={shortFy}
+              min={0}
+              max={100}
+              step={1}
+              unit="%"
+              defaultValue={50}
+              onChange={(v) => updateShortFraming({ focusY: v })}
+            />
+            <IxSlider
+              label="缩放"
+              value={shortZoom}
+              min={1}
+              max={3}
+              step={0.05}
+              unit="×"
+              defaultValue={1}
+              onChange={(v) => updateShortFraming({ zoom: v })}
+            />
+            <IxRow label="快速">
+              <IxButton
+                onClick={() => updateShortFraming({ focusX: 50, focusY: 50, zoom: 1.0 })}
+                title="将人物居中对准窗口正中央"
+              >
+                人物居中
+              </IxButton>
+            </IxRow>
+          </IxDisclosure>
+
+          <IxDisclosure id="sub1-trim" title="截取与循环" summary={shortTrimSummary}>
+            <IxRow
+              label="循环模式"
+              title="往返乒乓模式：播放到出点后平滑倒放回入点，消除循环跳帧"
+            >
+              <IxSegmented<'forward' | 'pingpong'>
+                value={shortLoopMode}
+                options={[
+                  { value: 'forward', label: '常规正向' },
+                  { value: 'pingpong', label: '往返乒乓' },
+                ]}
+                onChange={(v) => updateRow(activeRow.id, { shortLoopMode: v })}
+              />
+            </IxRow>
+
+            {shortLoopMode === 'pingpong' &&
+              shortSnipDur !== undefined &&
+              shortSnipDur > PINGPONG_MAX_SNIPPET_SEC && (
+                <IxNote tone="warn">
+                  {`当前片段 ${shortSnipDur.toFixed(1)}s 超过 ${PINGPONG_MAX_SNIPPET_SEC}s，将自动按正向循环`}
+                </IxNote>
+              )}
+
+            <IxTrimControl
+              label={hasExtraClips ? '片段 1 截取' : '正文循环片段截取'}
+              src={activeRow.shortLoop || undefined}
+              sourceDuration={shortDur}
+              trimStart={activeRow.shortLoopStart}
+              trimEnd={activeRow.shortLoopEnd}
+              onChange={(start, end) =>
+                updateRow(activeRow.id, { shortLoopStart: start, shortLoopEnd: end })
+              }
+            />
+
+            {hasExtraClips && (
+              <IxClipPlayDuration
+                clipIndex={1}
+                isLast={false}
+                multiMode={(activeRow.shortMultiMode || 'last-loop') as ShortMultiMode}
+                snippetDuration={Number((shortSnipDur ?? 5).toFixed(1))}
+                playDuration={activeRow.shortLoopPlayDuration}
+                onChange={(val) =>
+                  updateRow(activeRow.id, { shortLoopPlayDuration: val })
+                }
+              />
+            )}
+
+            <IxSubLabel
+              right={
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                  {hasExtraClips && (
+                    <IxButton
+                      variant="danger"
+                      onClick={() =>
+                        updateRow(activeRow.id, {
+                          shortExtraClips: [],
+                          shortLoopPlayDuration: null,
+                        })
+                      }
+                    >
+                      清空延续
+                    </IxButton>
+                  )}
+                  <IxButton onClick={() => void handleAddExtraClips()}>
+                    ＋ 添加延续片段
+                  </IxButton>
+                </div>
+              }
+            >
+              {hasExtraClips ? `多片段拼接 (共 ${extraClips.length + 1} 段)` : '多片段拼接'}
+            </IxSubLabel>
+
+            {hasExtraClips && (
+              <>
+                <IxRow label="接力模式">
+                  <IxSegmented<ShortMultiMode>
+                    value={(activeRow.shortMultiMode || 'last-loop') as ShortMultiMode}
+                    options={[
+                      { value: 'all-loop', label: '整组大循环' },
+                      { value: 'last-loop', label: '顺序末段到底' },
+                    ]}
+                    onChange={(v) => updateRow(activeRow.id, { shortMultiMode: v })}
+                  />
+                </IxRow>
+
+                <IxRow label="交界过渡">
+                  <IxSegmented<'fade' | 'none'>
+                    value={
+                      (activeRow.shortTransitionType || 'fade') === 'none' ? 'none' : 'fade'
+                    }
+                    options={[
+                      { value: 'fade', label: '柔和叠化' },
+                      { value: 'none', label: '直接硬切' },
+                    ]}
+                    onChange={(v) => updateRow(activeRow.id, { shortTransitionType: v })}
+                  />
+                </IxRow>
+
+                {(activeRow.shortTransitionType || 'fade') !== 'none' && (
+                  <IxSlider
+                    label="过渡时长"
+                    value={Number(
+                      (
+                        activeRow.shortTransitionDuration ??
+                        defaults.shortTransitionDuration ??
+                        0.35
+                      ).toFixed(2)
+                    )}
+                    min={0.05}
+                    max={1.5}
+                    step={0.05}
+                    unit="s"
+                    defaultValue={0.35}
+                    onChange={(v) =>
+                      updateRow(activeRow.id, { shortTransitionDuration: v })
+                    }
+                  />
+                )}
+
+                {extraClips.map((clip, idx) => {
+                  const isLastClip = idx === extraClips.length - 1;
+                  const clipDur = clip.path ? probeMap[clip.path]?.durationSec : undefined;
+                  const mode = (activeRow.shortMultiMode || 'last-loop') as ShortMultiMode;
+                  const clipSnip = clip.trimEnd
+                    ? Number((clip.trimEnd - (clip.trimStart || 0)).toFixed(1))
+                    : Number((clipDur || 5).toFixed(1));
+
+                  const updateThisClip = (patch: Partial<typeof clip>) => {
+                    const next = extraClips.map((item, i) =>
+                      i === idx ? { ...item, ...patch } : item
+                    );
+                    updateRow(activeRow.id, { shortExtraClips: next });
+                  };
+
+                  const moveClip = (dir: -1 | 1) => {
+                    const targetIdx = idx + dir;
+                    if (targetIdx < 0 || targetIdx >= extraClips.length) return;
+                    const next = [...extraClips];
+                    const [moved] = next.splice(idx, 1);
+                    next.splice(targetIdx, 0, moved);
+                    updateRow(activeRow.id, { shortExtraClips: next });
+                  };
+
+                  const removeClip = () => {
+                    const next = extraClips.filter((_, i) => i !== idx);
+                    updateRow(activeRow.id, { shortExtraClips: next });
+                  };
+
+                  return (
+                    <div
+                      key={clip.id || idx}
+                      onDragOver={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                      }}
+                      onDrop={(e) => {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        const dropped = api.pathsFromDroppedFiles(e.dataTransfer.files);
+                        if (dropped.length > 0) {
+                          updateThisClip({ path: dropped[0] });
+                          probePaths([dropped[0]]);
+                        }
+                      }}
+                      style={{
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 4,
+                        paddingTop: 6,
+                        borderTop: '1px solid var(--ix-line)',
+                      }}
+                    >
+                      <div
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          justifyContent: 'space-between',
+                          gap: 4,
+                        }}
+                      >
+                        <IxButton
+                          onClick={async () => {
+                            const picked = await api.pickFiles({
+                              kind: 'video',
+                              multiple: false,
+                            });
+                            if (picked && picked[0]) {
+                              updateThisClip({ path: picked[0] });
+                              probePaths([picked[0]]);
+                            }
+                          }}
+                          title={clip.path || '选择延续视频文件'}
+                          style={{
+                            flex: 1,
+                            minWidth: 0,
+                            justifyContent: 'flex-start',
+                            overflow: 'hidden',
+                          }}
+                        >
+                          <FolderOpen size={11} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                            {`片段 ${idx + 2}: ${
+                              clip.path ? basename(clip.path) : '点击选择视频…'
+                            }`}
+                          </span>
+                        </IxButton>
+                        <IxButton
+                          variant="icon"
+                          disabled={idx === 0}
+                          onClick={() => moveClip(-1)}
+                          title="上移"
+                        >
+                          <ArrowUp size={12} />
+                        </IxButton>
+                        <IxButton
+                          variant="icon"
+                          disabled={isLastClip}
+                          onClick={() => moveClip(1)}
+                          title="下移"
+                        >
+                          <ArrowDown size={12} />
+                        </IxButton>
+                        <IxButton
+                          variant="icon"
+                          onClick={removeClip}
+                          title="移除此片段"
+                        >
+                          <X size={12} />
+                        </IxButton>
+                      </div>
+
+                      <IxTrimControl
+                        label={`片段 ${idx + 2} 截取`}
+                        src={clip.path || undefined}
+                        sourceDuration={clipDur && clipDur > 0 ? clipDur : undefined}
+                        trimStart={clip.trimStart}
+                        trimEnd={clip.trimEnd}
+                        onChange={(start, end) =>
+                          updateThisClip({ trimStart: start, trimEnd: end })
+                        }
+                      />
+
+                      <IxClipPlayDuration
+                        clipIndex={idx + 2}
+                        isLast={isLastClip}
+                        multiMode={mode}
+                        snippetDuration={clipSnip}
+                        playDuration={clip.playDuration}
+                        onChange={(val) => updateThisClip({ playDuration: val })}
+                      />
+                    </div>
+                  );
+                })}
+              </>
+            )}
+          </IxDisclosure>
+
+          <IxDisclosure
+            id="sub1-vol"
+            title="音量"
+            summary={`正文 ${shortVolPct}% · 开场 ${introOutroVolPct}%`}
+          >
+            <IxSlider
+              label="正文音量"
+              value={shortVolPct}
+              min={0}
+              max={200}
+              step={5}
+              unit="%"
+              defaultValue={Math.round((defaults.shortVolume ?? 0) * 100)}
+              onChange={(v) => updateRow(activeRow.id, { shortVolume: v / 100 })}
+            />
+            <IxSlider
+              label="开场/收尾"
+              value={introOutroVolPct}
+              min={0}
+              max={200}
+              step={5}
+              unit="%"
+              defaultValue={100}
+              onChange={(v) =>
+                updateRow(activeRow.id, { shortIntroOutroVolume: v / 100 })
+              }
+            />
+          </IxDisclosure>
+
+          <IxDisclosure
+            id="sub1-enhance"
+            title="调色"
+            summary={enhanceModeLabel(shortEnhance.mode)}
+          >
+            <EnhanceControls
+              variant="sub"
+              value={shortEnhance}
+              onChange={(next) => updateRow(activeRow.id, { shortEnhance: next })}
+            />
+          </IxDisclosure>
+        </IxCard>
+      )}
+
+      {/* 3. 副视频 2~5 卡 */}
+      <ExtraSubCards
+        activeRow={activeRow}
+        effectiveLayout={effectiveLayout}
+        effectiveGridTree={effectiveGridTree}
+        onFlash={flash}
+      />
+
+      {/* 4. 背景音乐卡 */}
+      <IxCard
+        icon={<Music size={14} />}
+        title="背景音乐"
+        subtitle={basename(activeRow.bgm) || '未选择'}
+        actions={
+          <>
+            <IxButton onClick={() => void handlePickBgm()}>选择…</IxButton>
+            <IxMenu
+              items={[
+                {
+                  key: 'open-folder',
+                  label: '打开所在文件夹',
+                  disabled: !activeRow.bgm,
+                  onClick: () => {
+                    const dir = dirname(activeRow.bgm);
+                    if (dir) void api.openFolderInExplorer(dir);
+                  },
+                },
+                {
+                  key: 'remove',
+                  label: '移除配乐',
+                  danger: true,
+                  disabled: !activeRow.bgm,
+                  onClick: () => {
+                    updateRow(activeRow.id, { bgm: '' });
+                    flash('已移除背景音乐');
+                  },
+                },
+              ]}
+            />
+          </>
+        }
+      >
+        <div className="ix-card-b">
+          <IxSlider
+            label="音量"
+            value={bgmVolPct}
+            min={0}
+            max={100}
+            step={5}
+            unit="%"
+            defaultValue={30}
+            onChange={(v) => updateRow(activeRow.id, { bgmVolume: v / 100 })}
+          />
+        </div>
+      </IxCard>
+    </IxPanel>
+  );
+};

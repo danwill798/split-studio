@@ -1,0 +1,752 @@
+import { Project, Preset, MediaInfo } from '../../shared/types.js';
+import type { TextStyleTemplate } from '../../shared/templates.js';
+
+const API_BASE = '';
+
+export interface AppSettings {
+  ffmpegPath: string;
+  ffprobePath: string;
+  encoder: 'h264_nvenc' | 'libx264';
+  videoQuality?: 'ultra' | 'high' | 'fast';
+  concurrency: number;
+  performanceMode?: 'silent' | 'full';
+  autoDateFolder?: boolean;
+  includeIndex?: boolean;
+  indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot';
+  outputDir: string;
+  mediaRoots: string[];
+}
+
+export interface CheckSettingsResult {
+  ok: boolean;
+  ffmpegExists: boolean;
+  ffprobeExists: boolean;
+  ffmpegVersion: string;
+  nvencAvailable: boolean;
+  encoders: {
+    h264_nvenc: boolean;
+    libx264: boolean;
+  };
+  settings: AppSettings;
+}
+
+export async function fetchSettings(): Promise<AppSettings> {
+  const res = await fetch(`${API_BASE}/api/settings`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function saveSettings(settings: Partial<AppSettings>): Promise<AppSettings> {
+  const res = await fetch(`${API_BASE}/api/settings`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(settings),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.error || err?.message || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export async function checkSettings(): Promise<CheckSettingsResult> {
+  const res = await fetch(`${API_BASE}/api/settings/check`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchProjects(): Promise<Array<{ id: string; name: string; tabCount: number; rowCount: number; updatedAt: string }>> {
+  const res = await fetch(`${API_BASE}/api/projects`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.projects || [];
+}
+
+export async function fetchProject(name: string): Promise<Project> {
+  const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(name)}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function saveProject(name: string, project: Project, preSerializedBody?: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(name)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: preSerializedBody ?? JSON.stringify(project),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.message || err?.error || `HTTP ${res.status}`);
+  }
+}
+
+export async function fetchPresets(): Promise<Preset[]> {
+  const res = await fetch(`${API_BASE}/api/presets`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.presets || [];
+}
+
+export async function savePreset(id: string, preset: Preset): Promise<Preset> {
+  const res = await fetch(`${API_BASE}/api/presets/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(preset),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.error || `HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  return json.preset;
+}
+
+export async function deletePreset(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/presets/${encodeURIComponent(id)}`, {
+    method: 'DELETE',
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+export async function fetchTextStyles(): Promise<TextStyleTemplate[]> {
+  const res = await fetch(`${API_BASE}/api/text-styles`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.styles || [];
+}
+
+export async function saveTextStyle(id: string, tpl: TextStyleTemplate): Promise<TextStyleTemplate> {
+  const res = await fetch(`${API_BASE}/api/text-styles/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(tpl),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.error || `HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  return json.style;
+}
+
+export async function deleteTextStyle(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/text-styles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+export async function probeMediaPaths(paths: string[]): Promise<Record<string, MediaInfo>> {
+  if (paths.length === 0 || typeof window === 'undefined') return {};
+  const res = await fetch(`${API_BASE}/api/probe`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.probeMap || {};
+}
+
+export async function pickFolder(): Promise<string | null> {
+  if (typeof window !== 'undefined' && (window as any).electronAPI?.pickDirectory) {
+    try {
+      const res = await (window as any).electronAPI.pickDirectory();
+      if (res) return res;
+    } catch {
+      // fallback
+    }
+  }
+  const res = await fetch(`${API_BASE}/api/fs/pick-folder`, { method: 'POST' });
+  if (!res.ok) return null;
+  const json = await res.json();
+  return json.path || null;
+}
+
+export async function pickFolders(): Promise<string[]> {
+  if (typeof window !== 'undefined' && (window as any).electronAPI?.pickDirectories) {
+    try {
+      const res = await (window as any).electronAPI.pickDirectories();
+      if (Array.isArray(res) && res.length > 0) return res;
+    } catch {
+      // fallback
+    }
+  }
+  const single = await pickFolder();
+  return single ? [single] : [];
+}
+
+export async function openFolderInExplorer(folderPath: string): Promise<boolean> {
+  const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
+  if (electronAPI?.openPath) {
+    try {
+      await electronAPI.openPath(folderPath);
+      return true;
+    } catch {
+      // fallback
+    }
+  }
+  const res = await fetch(`${API_BASE}/api/fs/open-folder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: folderPath }),
+  });
+  return res.ok;
+}
+
+export type FileKind = 'video' | 'audio' | 'image' | 'media' | 'table';
+
+export interface PickFilesOptions {
+  kind?: FileKind;
+  /** 默认 true；单元格里选单个文件时传 false */
+  multiple?: boolean;
+  title?: string;
+}
+
+/** 素材列 → 对话框里默认显示的文件类型 */
+export function fileKindForColumn(colKey: string): FileKind {
+  if (colKey === 'bgm') return 'audio';
+  if (
+    colKey === 'longVideo' ||
+    colKey === 'shortIntro' ||
+    colKey === 'shortOutro' ||
+    colKey === 'shortLoop' ||
+    colKey === 'shortLoopRight' ||
+    colKey === 'shortLoop3' ||
+    colKey === 'shortLoop4' ||
+    colKey === 'shortLoop5'
+  ) {
+    return 'video';
+  }
+  return 'media';
+}
+
+/**
+ * 弹出原生"选择文件"对话框，返回绝对路径（按文件名自然排序）。
+ * Electron 下走 IPC；浏览器下走本地服务的 Windows 原生对话框。
+ */
+export async function pickFiles(options: PickFilesOptions = {}): Promise<string[]> {
+  const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
+  if (electronAPI?.pickFiles) {
+    try {
+      return (await electronAPI.pickFiles(options)) || [];
+    } catch {
+      // fallback to server dialog
+    }
+  }
+  const res = await fetch(`${API_BASE}/api/fs/pick-files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(options),
+  });
+  if (!res.ok) return [];
+  const json = await res.json();
+  return json.paths || [];
+}
+
+/** 从拖进来的 File 对象拿绝对路径；Electron 下直接返回本地路径，浏览器下返回空 */
+export function pathsFromDroppedFiles(filesOrItems: any): string[] {
+  if (!filesOrItems) return [];
+  const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
+  const out: string[] = [];
+
+  const rawList: File[] = [];
+  if (filesOrItems instanceof FileList || Array.isArray(filesOrItems)) {
+    rawList.push(...Array.from(filesOrItems));
+  } else if (filesOrItems && typeof filesOrItems.length === 'number') {
+    for (let i = 0; i < filesOrItems.length; i++) {
+      const item = filesOrItems[i];
+      if (item instanceof File) {
+        rawList.push(item);
+      } else if (item && typeof item.getAsFile === 'function') {
+        const f = item.getAsFile();
+        if (f) rawList.push(f);
+      }
+    }
+  }
+
+  for (const f of rawList) {
+    let p = '';
+    try {
+      if (electronAPI?.getPathForFile) {
+        p = electronAPI.getPathForFile(f);
+      }
+    } catch {
+      // ignore
+    }
+    if (!p) {
+      p = (f as any).path || '';
+    }
+    if (p) out.push(p);
+  }
+  return out;
+}
+
+export const isElectron = (): boolean =>
+  typeof window !== 'undefined' && !!(window as any).electronAPI?.isElectron;
+
+export async function listDirectory(
+  dir: string,
+  exts?: string[],
+  recursive = false
+): Promise<Array<{ name: string; path: string; isDir: boolean; size: number }>> {
+  const res = await fetch(`${API_BASE}/api/fs/list`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ dir, exts, recursive }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.items || [];
+}
+
+export interface ScannedFolderGroup {
+  folderPath: string;
+  folderName: string;
+  files: string[];
+}
+
+export interface ScannedMediaResult {
+  folders: ScannedFolderGroup[];
+  allFiles: string[];
+}
+
+/** 批量扫描一组绝对路径（支持多个文件夹、含子文件夹的父目录、或文件列表） */
+export async function scanPaths(
+  paths: string[],
+  exts?: string[],
+  recursive = true
+): Promise<ScannedMediaResult> {
+  if (!paths || paths.length === 0) return { folders: [], allFiles: [] };
+  const res = await fetch(`${API_BASE}/api/fs/scan-paths`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths, exts, recursive }),
+  });
+  if (!res.ok) return { folders: [], allFiles: [] };
+  const json = await res.json();
+  return {
+    folders: json.folders || [],
+    allFiles: json.allFiles || [],
+  };
+}
+
+/** 自动检测并展开文件夹路径，将其平铺展开为其中包含的媒体文件路径列表 */
+export async function expandPaths(paths: string[], exts?: string[], recursive = true): Promise<string[]> {
+  if (!paths || paths.length === 0) return [];
+  try {
+    const scanned = await scanPaths(paths, exts, recursive);
+    if (scanned.allFiles.length > 0) {
+      return scanned.allFiles;
+    }
+  } catch {
+    // fallback below
+  }
+  const result: string[] = [];
+  for (const p of paths) {
+    if (!p) continue;
+    try {
+      const items = await listDirectory(p, exts, recursive);
+      if (items && items.length > 0) {
+        const subFiles = items.filter((i) => !i.isDir).map((i) => i.path);
+        if (subFiles.length > 0) {
+          result.push(...subFiles);
+          continue;
+        }
+      }
+    } catch {
+      // 不是目录或读取出错，保持原路径
+    }
+    result.push(p);
+  }
+  return result;
+}
+
+/**
+ * 从浏览器或 Electron 的 DragEvent.dataTransfer 中智能提取拖入的文件夹与媒体文件真实路径：
+ * 1. Electron 下直接通过 webUtils.getPathForFile 拿到绝对路径并递归扫描；
+ * 2. 若拖入的是纯文本路径（如从地址栏或 Everything 拖入），自动解析路径并扫描；
+ * 3. 网页版浏览器 (Chrome/Edge) 下通过 webkitGetAsEntry 同步捕获目录树样本，交由后端 /api/fs/resolve-dropped 本地极速反查真实路径。
+ */
+export async function extractDroppedMedia(
+  dataTransfer: DataTransfer | null | undefined,
+  options: { exts?: string[]; hintDirs?: string[] } = {}
+): Promise<ScannedMediaResult> {
+  if (!dataTransfer) return { folders: [], allFiles: [] };
+
+  // 必须在同步阶段（任何 await 之前）提取所有 File 路径与 webkitGetAsEntry 句柄
+  const directPaths = pathsFromDroppedFiles(dataTransfer.files);
+  const droppedText = (() => {
+    try {
+      return dataTransfer.getData('text/plain') || '';
+    } catch {
+      return '';
+    }
+  })();
+
+  const entries: any[] = [];
+  if (dataTransfer.items && dataTransfer.items.length > 0) {
+    for (let i = 0; i < dataTransfer.items.length; i++) {
+      const item = dataTransfer.items[i];
+      if (item && typeof (item as any).webkitGetAsEntry === 'function') {
+        try {
+          const entry = (item as any).webkitGetAsEntry();
+          if (entry) entries.push(entry);
+        } catch {}
+      }
+    }
+  }
+  const fallbackRawFiles = Array.from(dataTransfer.files || []).map((f) => ({
+    name: f.name,
+    size: f.size,
+  }));
+
+  // 1. Electron 环境已直接拿到真实本地路径
+  if (directPaths.length > 0) {
+    return scanPaths(directPaths, options.exts, true);
+  }
+
+  // 2. 检查是否拖入了文本形式的路径（如 D:\素材\文件夹1）
+  if (droppedText.trim()) {
+    const candidateLines = droppedText
+      .split(/\r?\n/)
+      .map((l) => l.trim().replace(/^["']|["']$/g, ''))
+      .filter((l) => /^[a-zA-Z]:[\\/]/.test(l) || l.startsWith('\\\\'));
+    if (candidateLines.length > 0) {
+      const res = await scanPaths(candidateLines, options.exts, true);
+      if (res.allFiles.length > 0 || res.folders.length > 0) {
+        return res;
+      }
+    }
+  }
+
+  // 3. 浏览器环境：递归读取 webkitGetAsEntry 提取每个拖入文件夹的样本文件信息
+  const readEntrySamples = async (
+    dirEntry: any,
+    relPrefix = '',
+    outSamples: Array<{ subPath: string; name: string; size: number }> = [],
+    depth = 0
+  ): Promise<void> => {
+    if (depth > 4 || outSamples.length >= 3) return;
+    const reader = dirEntry.createReader();
+    const readBatch = (): Promise<any[]> =>
+      new Promise((resolve) => {
+        reader.readEntries(
+          (batch: any[]) => resolve(batch || []),
+          () => resolve([])
+        );
+      });
+
+    const childDirs: any[] = [];
+    while (outSamples.length < 3) {
+      const batch = await readBatch();
+      if (!batch || batch.length === 0) break;
+      for (const child of batch) {
+        if (outSamples.length >= 3) break;
+        if (child.isFile) {
+          const fileObj: File | null = await new Promise((resolve) => {
+            child.file((f: File) => resolve(f), () => resolve(null));
+          });
+          if (fileObj && fileObj.size > 0) {
+            const subPath = relPrefix ? `${relPrefix}/${fileObj.name}` : fileObj.name;
+            outSamples.push({
+              subPath,
+              name: fileObj.name,
+              size: fileObj.size,
+            });
+          }
+        } else if (child.isDirectory && !String(child.name || '').startsWith('.')) {
+          childDirs.push(child);
+        }
+      }
+    }
+
+    for (const subDir of childDirs) {
+      if (outSamples.length >= 3) break;
+      const nextPrefix = relPrefix ? `${relPrefix}/${subDir.name}` : subDir.name;
+      await readEntrySamples(subDir, nextPrefix, outSamples, depth + 1);
+    }
+  };
+
+  const folderSpecs: Array<{
+    name: string;
+    samples: Array<{ subPath: string; name: string; size: number }>;
+  }> = [];
+  const fileSpecs: Array<{ name: string; size: number }> = [];
+
+  if (entries.length > 0) {
+    for (const entry of entries) {
+      if (entry.isDirectory) {
+        const samples: Array<{ subPath: string; name: string; size: number }> = [];
+        await readEntrySamples(entry, '', samples, 0);
+        folderSpecs.push({
+          name: entry.name,
+          samples,
+        });
+      } else if (entry.isFile) {
+        const fileObj: File | null = await new Promise((resolve) => {
+          entry.file((f: File) => resolve(f), () => resolve(null));
+        });
+        if (fileObj) {
+          fileSpecs.push({ name: fileObj.name, size: fileObj.size });
+        }
+      }
+    }
+  } else if (fallbackRawFiles.length > 0) {
+    fileSpecs.push(...fallbackRawFiles.filter((f) => f.size > 0));
+  }
+
+  if (folderSpecs.length === 0 && fileSpecs.length === 0) {
+    return { folders: [], allFiles: [] };
+  }
+
+  const res = await fetch(`${API_BASE}/api/fs/resolve-dropped`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({
+      folders: folderSpecs,
+      files: fileSpecs,
+      hintDirs: options.hintDirs || [],
+      exts: options.exts,
+    }),
+  });
+  if (!res.ok) return { folders: [], allFiles: [] };
+  const json = await res.json();
+  return {
+    folders: json.folders || [],
+    allFiles: json.allFiles || [],
+  };
+}
+
+export async function startRenderQueue(params: {
+  projectName: string;
+  tabId: string;
+  project?: Project;
+  rowIds?: string[];
+  overwrite?: boolean;
+  concurrency?: number;
+  outputDir?: string;
+  includeIndex?: boolean;
+  indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot' | 'none';
+  performanceMode?: 'silent' | 'full';
+  videoQuality?: 'ultra' | 'high' | 'fast';
+  autoDateFolder?: boolean;
+}): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/render`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(params),
+  });
+  if (!res.ok) {
+    const errData = await res.json().catch(() => null);
+    throw new Error(errData?.message || errData?.error || `HTTP ${res.status}`);
+  }
+}
+
+export async function getNextDateFolder(baseDir?: string): Promise<{ dirPath: string; folderName: string } | null> {
+  try {
+    const qs = baseDir ? `?baseDir=${encodeURIComponent(baseDir)}` : '';
+    const res = await fetch(`${API_BASE}/api/render/next-folder${qs}`);
+    if (!res.ok) return null;
+    return res.json();
+  } catch {
+    return null;
+  }
+}
+
+export async function cancelRenderQueue(rowId?: string): Promise<void> {
+  await fetch(`${API_BASE}/api/render/cancel`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ rowId }),
+  });
+}
+
+export async function getRenderQueueState(): Promise<any> {
+  const res = await fetch(`${API_BASE}/api/render/state`);
+  if (!res.ok) return null;
+  return res.json();
+}
+
+export function subscribeQueueEvents(onUpdate: (data: any) => void): () => void {
+  const es = new EventSource(`${API_BASE}/api/events`);
+  es.addEventListener('queue_update', (e) => {
+    try {
+      const data = JSON.parse(e.data);
+      onUpdate(data);
+    } catch {
+      // ignore
+    }
+  });
+
+  return () => {
+    es.close();
+  };
+}
+
+export interface ExcludeFileResult {
+  ok: boolean;
+  originalPath: string;
+  newPath: string;
+  fileName: string;
+  excludeDir: string;
+}
+
+export async function excludeFile(
+  filePath: string,
+  excludeDirName = '已排除'
+): Promise<ExcludeFileResult> {
+  const res = await fetch(`${API_BASE}/api/fs/exclude-file`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ filePath, excludeDirName }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export interface FluentEmojiSearchItem {
+  name: string;
+  svgUrl: string;
+}
+
+export async function searchFluentEmojis(
+  q = '',
+  limit = 60
+): Promise<{ total: number; items: FluentEmojiSearchItem[] }> {
+  const res = await fetch(
+    `${API_BASE}/api/stickers/fluent/search?q=${encodeURIComponent(q)}&limit=${limit}`
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function materializeFluentEmoji(
+  name: string
+): Promise<{ src: string; width: number; height: number }> {
+  const res = await fetch(`${API_BASE}/api/stickers/fluent/materialize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ name }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export interface NotoAnimatedSearchItem {
+  codepoint: string;
+  emoji: string;
+  name: string;
+  zhName: string;
+  keywords: string[];
+  category: 'emotion' | 'faith' | 'gesture' | 'alert';
+  previewUrl: string;
+  cached: boolean;
+}
+
+export async function listNotoAnimatedEmojis(
+  q = '',
+  category = 'all'
+): Promise<{ items: NotoAnimatedSearchItem[] }> {
+  const res = await fetch(
+    `${API_BASE}/api/stickers/noto-anim/list?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}`
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function materializeNotoAnimatedEmoji(
+  codepoint: string
+): Promise<{ src: string; width: number; height: number; isAnimated: boolean }> {
+  const res = await fetch(`${API_BASE}/api/stickers/noto-anim/materialize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ codepoint }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+export interface IconifySearchItem {
+  id: string;
+  prefix: string;
+  name: string;
+  previewUrl: string;
+}
+
+export async function searchIconifyIcons(
+  q = '',
+  prefix = 'all',
+  limit = 48
+): Promise<{ items: IconifySearchItem[]; offlineFallback: boolean }> {
+  const res = await fetch(
+    `${API_BASE}/api/stickers/iconify/search?q=${encodeURIComponent(q)}&prefix=${encodeURIComponent(prefix)}&limit=${limit}`
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function materializeIconifyIcon(
+  id: string
+): Promise<{ src: string; width: number; height: number }> {
+  const res = await fetch(`${API_BASE}/api/stickers/iconify/materialize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ id }),
+  });
+  if (!res.ok) {
+    const data = await res.json().catch(() => ({}));
+    throw new Error(data.error || `HTTP ${res.status}`);
+  }
+  return res.json();
+}
+
+/* ---------- 素材重新关联 ---------- */
+
+/** 批量检查路径是否存在，返回失效（不存在）的路径 */
+export async function checkPathsExist(paths: string[]): Promise<string[]> {
+  if (paths.length === 0 || typeof window === 'undefined') return [];
+  const res = await fetch(`${API_BASE}/api/fs/exists`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ paths }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return Array.isArray(json.missing) ? json.missing : [];
+}
+
+export interface RelinkSearchResult {
+  files: Record<string, string[]>;
+  dirs: Record<string, string[]>;
+  scannedDirs: number;
+  truncated: boolean;
+}
+
+/** 在新挂载的文件夹中按文件名 / 文件夹名查找候选位置 */
+export async function relinkSearch(
+  roots: string[],
+  names: string[],
+  dirNames: string[]
+): Promise<RelinkSearchResult> {
+  const res = await fetch(`${API_BASE}/api/fs/relink-search`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ roots, names, dirNames }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return {
+    files: json.files || {},
+    dirs: json.dirs || {},
+    scannedDirs: json.scannedDirs || 0,
+    truncated: Boolean(json.truncated),
+  };
+}

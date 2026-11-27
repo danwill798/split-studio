@@ -1,0 +1,104 @@
+name: Release Desktop App
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build UI & Backend
+        run: npm run build:app
+
+      - name: Package Windows installers (NSIS + ZIP)
+        run: npx electron-builder --win --config electron-builder.yml
+
+      - name: Upload Windows artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: windows-artifacts
+          path: |
+            release/*.exe
+            release/*.zip
+
+  build-macos:
+    runs-on: macos-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build UI & Backend
+        run: npm run build:app
+
+      - name: Package macOS installers (arm64 + x64 DMG)
+        run: npx electron-builder --mac --config electron-builder.yml
+
+      - name: Upload macOS artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: macos-artifacts
+          path: |
+            release/*.dmg
+
+  publish:
+    needs: [build-windows, build-macos]
+    runs-on: ubuntu-latest
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          name: Split Studio ${{ github.ref_name }}
+          generate_release_notes: true
+          body: |
+            ## 🎉 Split Studio 桌面正式版
+
+            面向普通用户的轻量级批量竖屏分屏剪辑工具（支持 Windows 与 macOS），首次启动支持**一键自动下载配置 FFmpeg**，开箱即用。
+
+            ### 📥 下载说明
+            - **Windows 安装版（推荐）**：`Split-Studio-*-win-x64-Setup.exe`
+            - **Windows 绿色免安装版**：`Split-Studio-*-win-x64.zip`
+            - **macOS (M1/M2/M3/M4 芯片)**：`Split-Studio-*-mac-arm64.dmg`
+            - **macOS (Intel 芯片)**：`Split-Studio-*-mac-x64.dmg`
+
+            ### 🛡️ 首次打开系统提示放行方法
+            - **Windows**：若弹出 SmartScreen 蓝色提示框，点 **「更多信息」→「仍要运行」**。
+            - **macOS**：若提示「已损坏」或「无法验证开发者」，拖入应用程序文件夹后在终端执行：
+              ```bash
+              xattr -cr "/Applications/Split Studio.app"
+              ```
+          files: |
+            artifacts/windows-artifacts/*
+            artifacts/macos-artifacts/*

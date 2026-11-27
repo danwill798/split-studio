@@ -1,0 +1,186 @@
+import React from 'react';
+import { WatermarkItem, WatermarkPosition } from '../../shared/types.js';
+
+export function hexToRgba(hex: string = '#000000', alpha: number = 1): string {
+  let c = hex.replace('#', '');
+  if (c.length === 3) {
+    c = c[0] + c[0] + c[1] + c[1] + c[2] + c[2];
+  }
+  const r = parseInt(c.substring(0, 2), 16) || 0;
+  const g = parseInt(c.substring(2, 4), 16) || 0;
+  const b = parseInt(c.substring(4, 6), 16) || 0;
+  return `rgba(${r}, ${g}, ${b}, ${Math.max(0, Math.min(1, alpha))})`;
+}
+
+interface WatermarkOverlayProps {
+  watermarks: WatermarkItem[];
+  /** 预览缩放比例，默认 1.0 (即 1080x1920 原生尺寸) */
+  scale?: number;
+}
+
+export const WatermarkOverlay: React.FC<WatermarkOverlayProps> = ({ watermarks, scale = 1.0 }) => {
+  const activeWatermarks = (watermarks || []).filter((wm) => wm.enabled);
+  if (activeWatermarks.length === 0) return null;
+
+  return (
+    <div
+      style={{
+        position: 'absolute',
+        top: 0,
+        left: 0,
+        width: 1080,
+        height: 1920,
+        transform: `scale(${scale})`,
+        transformOrigin: 'top left',
+        pointerEvents: 'none',
+        zIndex: 35,
+        overflow: 'hidden',
+      }}
+    >
+      {activeWatermarks.map((wm, i) => {
+        const isImage = wm.type === 'image';
+        const pos = wm.position || 'top-right';
+        const offX = wm.x || 0;
+        const offY = wm.y || 0;
+        const margin = 16;
+
+        const posStyle: React.CSSProperties = {
+          position: 'absolute',
+          pointerEvents: 'none',
+        };
+
+        let transform = '';
+
+        switch (pos) {
+          case 'top-left':
+            posStyle.top = margin + offY;
+            posStyle.left = margin + offX;
+            break;
+          case 'top-center':
+            posStyle.top = margin + offY;
+            posStyle.left = `calc(50% + ${offX}px)`;
+            transform += ' translateX(-50%)';
+            break;
+          case 'top-right':
+            posStyle.top = margin + offY;
+            posStyle.right = margin - offX;
+            break;
+          case 'center-left':
+            posStyle.top = `calc(50% + ${offY}px)`;
+            posStyle.left = margin + offX;
+            transform += ' translateY(-50%)';
+            break;
+          case 'center':
+            posStyle.top = `calc(50% + ${offY}px)`;
+            posStyle.left = `calc(50% + ${offX}px)`;
+            transform += ' translate(-50%, -50%)';
+            break;
+          case 'center-right':
+            posStyle.top = `calc(50% + ${offY}px)`;
+            posStyle.right = margin - offX;
+            transform += ' translateY(-50%)';
+            break;
+          case 'bottom-left':
+            posStyle.bottom = margin - offY;
+            posStyle.left = margin + offX;
+            break;
+          case 'bottom-center':
+            posStyle.bottom = margin - offY;
+            posStyle.left = `calc(50% + ${offX}px)`;
+            transform += ' translateX(-50%)';
+            break;
+          case 'bottom-right':
+            posStyle.bottom = margin - offY;
+            posStyle.right = margin - offX;
+            break;
+          case 'custom':
+            posStyle.top = offY;
+            posStyle.left = offX;
+            break;
+          default:
+            posStyle.top = margin + offY;
+            posStyle.right = margin - offX;
+            break;
+        }
+
+        if (isImage) {
+          if (!wm.imagePath) return null;
+          const imgSrc =
+            wm.imagePath.startsWith('http') || wm.imagePath.startsWith('data:')
+              ? wm.imagePath
+              : `/media?path=${encodeURIComponent(wm.imagePath)}`;
+
+          const imgScale = (wm.imageScale ?? 100) / 100;
+          let imgTransform = transform.trim();
+          if (imgScale !== 1) imgTransform += ` scale(${imgScale})`;
+          if (wm.flipH) imgTransform += ' scaleX(-1)';
+          if (wm.flipV) imgTransform += ' scaleY(-1)';
+
+          let transformOrigin = 'center center';
+          if (wm.imageAnchor === 'top-left') transformOrigin = 'top left';
+          else if (wm.imageAnchor === 'top-right') transformOrigin = 'top right';
+          else if (wm.imageAnchor === 'bottom-left') transformOrigin = 'bottom left';
+          else if (wm.imageAnchor === 'bottom-right') transformOrigin = 'bottom right';
+
+          return (
+            <div
+              key={wm.id || `wm-img-${i}`}
+              style={{
+                ...posStyle,
+                transform: imgTransform || undefined,
+                transformOrigin,
+                opacity: wm.opacity ?? 1.0,
+              }}
+            >
+              <img
+                src={imgSrc}
+                alt="watermark"
+                style={{
+                  display: 'block',
+                  maxWidth: 'none',
+                  maxHeight: 'none',
+                  pointerEvents: 'none',
+                }}
+              />
+            </div>
+          );
+        }
+
+        // 文字水印
+        if (!wm.text) return null;
+        const fontSize = wm.fontSize || 20;
+        const padV = Math.round(fontSize * 0.35);
+        const padH = Math.round(fontSize * 0.5);
+        const radius = Math.round(fontSize * 0.2);
+        const bgRgba = hexToRgba(wm.bgColor || '#000000', wm.bgOpacity ?? 0.5);
+        const textRgba = hexToRgba(wm.color || '#FFFFFF', wm.textOpacity ?? 1.0);
+
+        return (
+          <div
+            key={wm.id || `wm-text-${i}`}
+            style={{
+              ...posStyle,
+              transform: transform.trim() || undefined,
+              backgroundColor: bgRgba,
+              color: textRgba,
+              fontSize: `${fontSize}px`,
+              fontFamily: wm.fontFamily || 'Arial, sans-serif',
+              fontWeight: 500,
+              lineHeight: 1.25,
+              padding: `${padV}px ${padH}px`,
+              borderRadius: `${radius}px`,
+              whiteSpace: 'pre-wrap',
+              wordBreak: 'break-word',
+              userSelect: 'none',
+              boxSizing: 'border-box',
+              textRendering: 'geometricPrecision',
+              WebkitFontSmoothing: 'antialiased',
+            }}
+          >
+            {wm.text}
+          </div>
+        );
+      })}
+    </div>
+  );
+};

@@ -1,0 +1,43 @@
+/*
+ * 预览窗口悬浮控件：默认隐藏，鼠标悬停所在视窗（.pv-win）时淡入。
+ *
+ * 用法：
+ *   - 视窗/分界线热区容器加 className="pv-win"
+ *   - 其「直接子元素」中的悬浮标签/按钮组加 className="pv-hover-ctrl"
+ *   - 拖动进行中等需要常显的场景，额外加 "pv-show"
+ *
+ * 只在「未悬停」时强制隐藏 + 禁用指针（!important 用于压过内联样式），
+ * 悬停时不追加任何覆盖，元素恢复各自内联的 opacity / pointer-events。
+ * 使用子选择器 `>`，嵌套的 .pv-win 互不串扰（悬停左窗不会显示右窗控件）。
+ */
+.pv-hover-ctrl {
+  transition: opacity 120ms ease;
+}
+
+.pv-win:not(:hover) > .pv-hover-ctrl:not(.pv-show) {
+  opacity: 0 !important;
+  pointer-events: none !important;
+}
+
+.pv-win:not(:hover) > .pv-hover-ctrl:not(.pv-show) * {
+  pointer-events: none !important;
+}
+
+/* 悬停后才挂载的控件（如多格分割线悬停菜单）使用的淡入动画 */
+@keyframes pv-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.pv-fade-in {
+  animation: pv-fade-in 120ms ease;
+}
+
+/* 高自适应/全自适应文字层：外层容器不拦截指针，仅可见卡片盒响应点击 */
+.pv-text-auto [data-tc-box] {
+  pointer-events: auto;
+}

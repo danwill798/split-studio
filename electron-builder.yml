@@ -1,0 +1,39 @@
+appId: com.splitstudio.app
+productName: Split Studio
+artifactName: Split-Studio-${version}-${os}-${arch}.${ext}
+directories:
+  app: app
+  output: release
+asar: true
+compression: normal
+electronLanguages:
+  - zh-CN
+  - en-US
+extraResources:
+  - from: public
+    to: public
+  - from: LICENSE
+    to: LICENSE
+  - from: THIRD-PARTY-LICENSES.txt
+    to: THIRD-PARTY-LICENSES.txt
+win:
+  target:
+    - nsis
+    - zip
+  signAndEditExecutable: false
+nsis:
+  oneClick: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  artifactName: Split-Studio-${version}-win-${arch}-Setup.${ext}
+mac:
+  category: public.app-category.video
+  identity: null
+  target:
+    - target: dmg
+      arch:
+        - arm64
+        - x64
+dmg:
+  artifactName: Split-Studio-${version}-mac-${arch}.${ext}

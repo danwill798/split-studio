@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="warnTri" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFE600" />
+      <stop offset="100%" stop-color="#FFA800" />
+    </linearGradient>
+  </defs>
+  <path d="M 226 68 Q 256 18 286 68 L 466 392 Q 494 444 434 444 L 78 444 Q 18 444 46 392 Z"
+        fill="#141418" stroke="#FFFFFF" stroke-width="14" stroke-linejoin="round" />
+  <path d="M 234 94 Q 256 56 278 94 L 440 386 Q 460 422 418 422 L 94 422 Q 52 422 72 386 Z"
+        fill="url(#warnTri)" />
+  <path d="M 232 184 Q 232 164 256 164 Q 280 164 280 184 L 270 310 Q 268 326 256 326 Q 244 326 242 310 Z"
+        fill="#141418" />
+  <circle cx="256" cy="376" r="24" fill="#D90B0B" />
+</svg>

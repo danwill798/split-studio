@@ -1,0 +1,3049 @@
+import { create } from 'zustand';
+import { immer } from 'zustand/middleware/immer';
+import { nanoid } from 'nanoid';
+import { Project, Preset, Row, MediaInfo, MediaLayer, ProjectDefaults, WatermarkItem, TabLayout, CanvasRatio, GridNode, GridPreset, TabRandomAssignConfig, TabMountedFolder } from '../../shared/types.js';
+import { batchReplaceOverlayMediaInRows, cloneBatchTab } from '../../shared/row-layers.js';
+import { BUILTIN_PRESETS, createDefaultProject, createEmptyRow, DEFAULT_WATERMARKS, isBuiltinPreset } from '../../shared/defaults.js';
+import { normalizeLegacyLayer, sanitizeAndMigrateProject } from '../../shared/migrate.js';
+import * as api from '../api/index.js';
+import { AssignMode, planColumnAssign, shuffleArray } from '../../shared/assign.js';
+import { getRequiredSubVideoSlots, SubVideoSlotKey, ALL_SUB_SLOTS } from '../../shared/batch-assign.js';
+import { parseTemplateFile, TextStyleTemplate } from '../../shared/templates.js';
+import { parseRangeString } from '../../shared/range.js';
+import { cleanTitleFromFilename, ensureQuestionPunctuation, hasRawFilenameArtifacts, sanitizeFilename } from '../../shared/naming.js';
+import { executeFindReplace, FindReplaceOptions } from '../../shared/find-replace.js';
+import { EditHistory, isMeaningfulChange } from './history.js';
+
+export const MEDIA_COLUMNS = ['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'];
+
+export interface AssignOptions {
+  mode?: AssignMode;
+  /** 从该行开始往下填 */
+  startRowId?: string | null;
+  /** 忽略当前选中行（单元格级操作时使用） */
+  ignoreSelection?: boolean;
+  /** 🎲 是否随机打乱分配顺序（默认 false，按素材顺序） */
+  randomOrder?: boolean;
+}
+
+export interface PromptOptions {
+  title: string;
+  message?: string;
+  defaultValue?: string;
+  placeholder?: string;
+  confirmText?: string;
+}
+
+export interface PromptModalState {
+  title: string;
+  message?: string;
+  defaultValue: string;
+  placeholder?: string;
+  confirmText?: string;
+  onConfirm: (val: string) => void;
+  onCancel?: () => void;
+}
+
+export interface AssignResult {
+  filled: number;
+  added: number;
+  ignored: number;
+}
+
+export interface TextEditorData {
+  title: string;
+  initialText: string;
+  onSave: (newText: string) => void;
+  hint?: string;
+}
+
+import { NamingSettings } from '../../shared/types.js';
+import { DEFAULT_NAMING } from '../../shared/naming.js';
+
+interface DialogState {
+  settings: boolean;
+  render: boolean;
+  import: boolean;
+  assign: boolean;
+  presetEditor: boolean;
+  columnSettings: boolean;
+  cycleAssign: boolean;
+  multiPaste: boolean;
+  projectManager: boolean;
+  batchTable: boolean;
+  batchDrop: boolean;
+  bulkCreate: boolean;
+  autoMatch: boolean;
+  presetGallery: boolean;
+  mountChoice: boolean;
+  multiPresetAssign: boolean;
+  findReplace: boolean;
+  relinkMedia: boolean;
+}
+
+interface AppStore {
+  // 状态
+  project: Project;
+  presets: Preset[];
+  probeMap: Record<string, MediaInfo>;
+  probingPaths: Record<string, boolean>;
+  activeTabId: string;
+  selectedRowIds: string[];
+  activeRowId: string | null;
+  previewTime: number;
+  queueState: any;
+  settings: api.AppSettings | null;
+  isSaving: boolean;
+  lastSavedTime: Date | null;
+  dialogs: DialogState;
+  assignColumnKey: string | null;
+  assignInitialFiles: string[];
+  isPreviewCollapsed: boolean;
+  togglePreview: () => void;
+  isLeftSidebarCollapsed: boolean;
+  toggleLeftSidebar: () => void;
+  isActionPanelCollapsed: boolean;
+  toggleActionPanel: () => void;
+  multiPasteData: { rows: string[][] } | null;
+  openMultiPaste: (rows: string[][]) => void;
+  dropFilesData: { files: string[]; kind: 'video' | 'audio' | 'subtitle' | 'all' } | null;
+  openDropDialog: (files: string[], kind?: 'video' | 'audio' | 'subtitle' | 'all') => void;
+  closeDropDialog: () => void;
+  executeDropRoute: (mode: 'fill' | 'overwrite' | 'append' | 'applyall' | 'loop_pool' | 'as_long' | 'as_audio') => void;
+  mountChoiceData: {
+    colKey: string;
+    files: string[];
+    targetRowId?: string | null;
+    targetRowIndex?: number;
+  } | null;
+  openMountChoice: (data: { colKey: string; files: string[]; targetRowId?: string | null; targetRowIndex?: number }) => void;
+  closeMountChoice: () => void;
+
+  // 大屏幕文案放大编辑
+  textEditorData: TextEditorData | null;
+  openTextEditor: (data: TextEditorData) => void;
+  closeTextEditor: () => void;
+
+  // 初始化
+  init: () => Promise<void>;
+  saveProjectNow: () => Promise<void>;
+
+  // 对话框控制
+  openDialog: (name: keyof DialogState, assignCol?: string, initialFiles?: string[]) => void;
+  closeDialog: (name: keyof DialogState) => void;
+
+  // 全局查找与替换
+  findReplaceSnapshot: Row[] | null;
+  applyFindReplaceToProject: (options: FindReplaceOptions) => { count: number; affectedRows: number };
+  undoFindReplace: () => boolean;
+
+  // 工程与标签页
+  setProject: (project: Project) => void;
+  setOutputDir: (outputDir: string) => void;
+  updateProjectDefaults: (defaults: Partial<ProjectDefaults>) => void;
+  updateNamingSettings: (patch: Partial<NamingSettings>) => void;
+  setActiveTab: (tabId: string) => void;
+  addTab: (name?: string, layout?: TabLayout, canvasRatio?: CanvasRatio) => void;
+  duplicateTab: (tabId?: string, customName?: string) => string | null;
+  setTabLayout: (id: string, layout: TabLayout) => void;
+  setTabGridLayout: (id: string, gridLayout: GridNode) => void;
+  setTabCanvasRatio: (id: string, canvasRatio: CanvasRatio) => void;
+  applyLayoutToAllRows: (layout: TabLayout, gridLayout?: GridNode | null, syncFramingFromRow?: Row | null) => void;
+  applyCanvasRatioToAllRows: (canvasRatio: CanvasRatio) => void;
+  saveCustomGridPreset: (name: string, tree: GridNode) => void;
+  deleteCustomGridPreset: (id: string) => void;
+  distributeFolderToMultiShorts: (files: string[], randomOrder?: boolean) => void;
+  renameTab: (id: string, name: string) => void;
+  deleteTab: (id: string) => void;
+  clearTabs: () => void;
+  setColumnVisibility: (colKey: string, visible: boolean) => void;
+  batchSetColumnVisibility: (vis: Record<string, boolean>) => void;
+
+  // 行操作
+  addRow: (inheritCurrent?: boolean) => void;
+  deleteRows: (ids: string[]) => void;
+  duplicateRow: (id: string) => void;
+  reorderRow: (sourceIndex: number, targetIndex: number) => void;
+  updateRow: (id: string, patch: Partial<Row>) => void;
+  batchApplyToSelected: (patch: Partial<Row>) => void;
+  /** 把同一组参数应用到当前表格的所有行 */
+  applyPatchToTabRows: (patch: Partial<Row>) => void;
+  applyColumnValues: (colKey: string, values: string[], opts?: AssignOptions) => AssignResult;
+  /** 记录/更新某列的挂载素材池（文件夹或批量文件列表），供后续一键随机刷新使用 */
+  setColumnMediaPool: (colKey: string, files: string[], folderPath?: string) => void;
+  /** 保存/更新指定标签页（缺省当前）的批量混排配片中心配置（素材池、分槽位素材、画面布局轮配、预设轮配等），全按表格记忆隔离 */
+  setTabRandomAssignConfig: (patch: Partial<TabRandomAssignConfig>, tabId?: string) => void;
+  /** 清空指定标签页（缺省当前）已挂载/记忆的副视频素材池 */
+  clearTabSubVideoPools: (tabId?: string) => void;
+  /** 从挂载素材池或当前列重新随机洗牌刷新指定列（targetRowIds 缺省时：有勾选则仅刷新勾选行，无勾选则刷新全表） */
+  reshuffleColumnMedia: (colKey: string, targetRowIds?: string[] | null, explicitPool?: string[]) => number;
+  /** 极速随机更换视频：支持只换当前任务某一格 (含主视频 longVideo / 副视频 shortLoop..5)、换当前任务全部副视频、或批量换勾选/全表所有副视频 */
+  quickShuffleSubVideos: (options?: {
+    rowId?: string | null;
+    slotKey?: SubVideoSlotKey | 'longVideo' | null;
+    allRows?: boolean;
+  }) => Promise<number>;
+  /** 排除指定主/副视频：物理移入当前目录下的「已排除」文件夹，永久从素材池中剔除，并自动为当前行换入新素材 */
+  excludeSubVideo: (options: {
+    rowId?: string | null;
+    slotKey: SubVideoSlotKey | 'longVideo' | string;
+    filePath?: string | null;
+    confirmPrompt?: boolean;
+  }) => Promise<{ ok: boolean; fileName?: string; replacedWith?: string; error?: string }>;
+  /** 全表批量替换特定素材：将全表中（或指定列中）所有使用 oldPath 的地方一键批量替换为 newPath */
+  replaceMediaAcrossProject: (oldPath: string, newPath: string, targetColKey?: string) => number;
+  /** 在当前批量表格内批量替换指定覆层媒体（如号码图），严格保持配置好的尺寸、位置、出入点参数（支持1个文件统一替换或多个文件按行轮换分配） */
+  batchReplaceOverlayMedia: (options: {
+    templateLayer: MediaLayer;
+    newFiles: string[];
+    scope?: 'all' | 'selected';
+  }) => Promise<number>;
+  /** 清空本列（有选中行时只清选中行） */
+  clearColumn: (colKey: string) => void;
+  /** 从1号视频重新提取标题文案（支持针对指定行/选中行/全部行） */
+  reextractTitlesFromLongVideo: (rowIds?: string[] | null) => number;
+  /** 批量为标题文案智能补全问号与子句标点（支持指定行/选中行/全部行） */
+  batchSmartPunctuateTitles: (rowIds?: string[] | null) => number;
+  // 选择与聚焦 (VideoKit 极速选中机制)
+  lastSelectedRowId: string | null;
+  toggleRowSelection: (id: string, isShift?: boolean, isCtrl?: boolean, isCheckbox?: boolean) => void;
+  selectAllRows: (select: boolean) => void;
+  setSelectedRows: (ids: string[]) => void;
+  selectRowsByLayout: (layout: TabLayout, mode?: 'replace' | 'add' | 'toggle') => number;
+  selectRowsByRatio: (ratio: CanvasRatio, mode?: 'replace' | 'add' | 'toggle') => number;
+  selectRowsByRange: (rangeStr: string, mode?: 'replace' | 'add') => number;
+  invertSelection: () => void;
+  fillDownSelected: () => void;
+  setActiveRow: (id: string | null) => void;
+  setPreviewTime: (t: number) => void;
+  selectedLayerId: string | null;
+  setSelectedLayerId: (id: string | null) => void;
+
+  // 预设（图层组模板）
+  reloadPresets: () => Promise<void>;
+  /** 保存图层组模板；内置模板会自动另存为「我的模板」，返回实际保存的模板 */
+  saveCurrentPreset: (preset: Preset) => Promise<Preset>;
+  updatePresetInMemory: (preset: Preset) => void;
+
+  // 文字样式模板（仅用户模板；内置样式见 BUILTIN_TEXT_STYLES）
+  textStyles: TextStyleTemplate[];
+  reloadTextStyles: () => Promise<void>;
+  saveTextStyle: (tpl: TextStyleTemplate) => Promise<TextStyleTemplate>;
+  deleteTextStyle: (id: string) => Promise<void>;
+  /** 导入模板文件（图层组模板 + 文字样式），全部作为新的「我的模板」 */
+  importTemplates: (json: unknown) => Promise<{ presets: number; textStyles: number; skipped: number }>;
+
+  // 素材探测
+  probePaths: (paths: string[], force?: boolean) => Promise<void>;
+  updateProbeInfo: (path: string, info: Partial<MediaInfo>) => void;
+
+  // 水印 (VideoKit 架构移植)
+  watermarks: WatermarkItem[];
+  setWatermarks: (wms: WatermarkItem[]) => void;
+  updateWatermark: (index: number, patch: Partial<WatermarkItem>) => void;
+  addWatermark: (item?: Partial<WatermarkItem>) => void;
+  removeWatermark: (index: number) => void;
+
+  // 模态输入弹窗 (替代 Electron 下失效的 window.prompt)
+  promptModal: PromptModalState | null;
+  showPrompt: (options: PromptOptions) => Promise<string | null>;
+  closePrompt: () => void;
+
+  // 画布锁定 (防误触拖拽图层)
+  previewLocked: boolean;
+  togglePreviewLock: () => void;
+
+  // 历史撤销与重做
+  undo: () => void;
+  redo: () => void;
+  canUndo: boolean;
+  canRedo: boolean;
+}
+
+/** 合并后端拉取的自定义预设与最新前端 BUILTIN_PRESETS，并对自定义预设图层执行旧版样式迁移 */
+function mergeLoadedPresets(fetched: Preset[] | undefined | null): Preset[] {
+  const customPresets = (fetched || [])
+    .filter((p) => p && !isBuiltinPreset(p.id))
+    .map((p) => ({
+      ...p,
+      layers: Array.isArray(p.layers) ? p.layers.map((l) => normalizeLegacyLayer(l)) : p.layers,
+    }));
+  return [...customPresets, ...BUILTIN_PRESETS];
+}
+
+/** 同步更新任务行内未锁定自定义标题覆层的默认文案，避免与 1 号主视频新提取的标题脱节 */
+function syncCustomTitleLayersFromTitle(row: Row, nextTitle: string): void {
+  if (!Array.isArray(row.customLayers)) return;
+  for (const l of row.customLayers) {
+    if (
+      l &&
+      l.type === 'textCard' &&
+      !l.fixedText &&
+      (l.slot === 'title' || l.id === 'layer-title' || /^layer-title/i.test(String(l.id || '')))
+    ) {
+      l.defaultText = nextTitle;
+    }
+  }
+}
+
+// 工程编辑历史：由文件末尾的 useStore.subscribe 自动记录所有 project 变化（见 history.ts / T002）
+const editHistory = new EditHistory<Project>();
+// >0 时不记录历史（撤销/重做/加载工程本身产生的变化）
+let suppressHistory = 0;
+// 加载工程时置为 true：订阅器据此清空历史而不是记录一步
+let pendingHistoryReset = false;
+
+let autoSaveTimer: any = null;
+// 标记当前内存中的工程是否有尚未成功落盘到后端服务器的改动（断连/异常时防丢保护）
+let hasUnsavedServerChanges = false;
+let activeQueueUnsub: (() => void) | null = null;
+let initInFlight: Promise<void> | null = null;
+
+export const useStore = create<AppStore>()(
+  immer((set, get) => ({
+    project: createDefaultProject(),
+    watermarks: structuredClone(DEFAULT_WATERMARKS),
+    presets: BUILTIN_PRESETS,
+    textStyles: [],
+    probeMap: {},
+    probingPaths: {},
+    activeTabId: 'tab-default',
+    selectedRowIds: [],
+    lastSelectedRowId: null,
+    activeRowId: null,
+    selectedLayerId: null,
+    previewTime: 0,
+    queueState: null,
+    settings: null,
+    isSaving: false,
+    lastSavedTime: null,
+    dialogs: {
+      settings: false,
+      render: false,
+      import: false,
+      assign: false,
+      presetEditor: false,
+      columnSettings: false,
+      cycleAssign: false,
+      multiPaste: false,
+      projectManager: false,
+      batchTable: false,
+      batchDrop: false,
+      bulkCreate: false,
+      autoMatch: false,
+      presetGallery: false,
+      mountChoice: false,
+      multiPresetAssign: false,
+      findReplace: false,
+      relinkMedia: false,
+    },
+    findReplaceSnapshot: null,
+    assignColumnKey: null,
+    assignInitialFiles: [],
+    isPreviewCollapsed: false,
+    togglePreview: () => {
+      set((state) => {
+        state.isPreviewCollapsed = !state.isPreviewCollapsed;
+      });
+    },
+    isLeftSidebarCollapsed: false,
+    toggleLeftSidebar: () => {
+      set((state) => {
+        state.isLeftSidebarCollapsed = !state.isLeftSidebarCollapsed;
+      });
+    },
+    isActionPanelCollapsed: false,
+    toggleActionPanel: () => {
+      set((state) => {
+        state.isActionPanelCollapsed = !state.isActionPanelCollapsed;
+      });
+    },
+    multiPasteData: null,
+    openMultiPaste: (rows: string[][]) => {
+      set((state) => {
+        state.multiPasteData = { rows };
+        state.dialogs.multiPaste = true;
+      });
+    },
+    dropFilesData: null,
+    openDropDialog: (files: string[], kind = 'video') => {
+      set((state) => {
+        state.dropFilesData = { files, kind };
+        state.dialogs.batchDrop = true;
+      });
+    },
+    closeDropDialog: () => {
+      set((state) => {
+        state.dialogs.batchDrop = false;
+        state.dropFilesData = null;
+      });
+    },
+    mountChoiceData: null,
+    openMountChoice: (data) => {
+      set((state) => {
+        state.mountChoiceData = data;
+        state.dialogs.mountChoice = true;
+      });
+    },
+    closeMountChoice: () => {
+      set((state) => {
+        state.dialogs.mountChoice = false;
+        state.mountChoiceData = null;
+      });
+    },
+    textEditorData: null,
+    openTextEditor: (data) => {
+      set((state) => {
+        state.textEditorData = data;
+      });
+    },
+    closeTextEditor: () => {
+      set((state) => {
+        state.textEditorData = null;
+      });
+    },
+
+    // 模态输入弹窗
+    promptModal: null,
+    showPrompt: (options) => {
+      return new Promise<string | null>((resolve) => {
+        set((state) => {
+          state.promptModal = {
+            title: options.title,
+            message: options.message,
+            defaultValue: options.defaultValue || '',
+            placeholder: options.placeholder || '',
+            confirmText: options.confirmText,
+            onConfirm: (val) => {
+              resolve(val);
+            },
+            onCancel: () => {
+              resolve(null);
+            },
+          };
+        });
+      });
+    },
+    closePrompt: () => {
+      set((state) => {
+        state.promptModal = null;
+      });
+    },
+
+    // 画布锁定
+    previewLocked: false,
+    togglePreviewLock: () => {
+      set((state) => {
+        state.previewLocked = !state.previewLocked;
+      });
+    },
+
+    // 撤销 / 重做（历史由文件末尾的 subscribe 自动记录）
+    canUndo: false,
+    canRedo: false,
+    undo: () => {
+      const prev = editHistory.undo(get().project);
+      if (!prev) return;
+      restoreProjectFromHistory(prev);
+    },
+    redo: () => {
+      const next = editHistory.redo(get().project);
+      if (!next) return;
+      restoreProjectFromHistory(next);
+    },
+    executeDropRoute: (mode) => {
+      const { dropFilesData, activeTabId } = get();
+      if (!dropFilesData || !dropFilesData.files.length) return;
+      const files = [...dropFilesData.files];
+      const isAudio = dropFilesData.kind === 'audio';
+
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === activeTabId) || state.project.tabs[0];
+        if (!tab) return;
+
+        if (mode === 'applyall') {
+          const file = files[0];
+          tab.rows.forEach((r) => {
+            if (isAudio) r.bgm = file;
+            else r.longVideo = file;
+          });
+        } else if (mode === 'append') {
+          files.forEach((file) => {
+            const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '任务';
+            const cleanTitle = cleanTitleFromFilename(file) || baseName;
+            const newRow = createEmptyRow(
+              isAudio
+                ? { bgm: file, exportName: baseName }
+                : { longVideo: file, exportName: cleanTitle, texts: { title: cleanTitle } }
+            );
+            tab.rows.push(newRow);
+          });
+        } else if (mode === 'overwrite') {
+          files.forEach((file, idx) => {
+            const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '任务';
+            const cleanTitle = cleanTitleFromFilename(file) || baseName;
+            if (idx < tab.rows.length) {
+              const r = tab.rows[idx];
+              if (isAudio) {
+                r.bgm = file;
+              } else {
+                r.longVideo = file;
+                r.duration = null;
+                r.exportName = cleanTitle;
+                r.texts.title = cleanTitle;
+              }
+            } else {
+              const newRow = createEmptyRow(
+                isAudio
+                  ? { bgm: file, exportName: baseName }
+                  : { longVideo: file, exportName: cleanTitle, texts: { title: cleanTitle } }
+              );
+              tab.rows.push(newRow);
+            }
+          });
+        } else if (mode === 'fill') {
+          let targetIdx = 0;
+          files.forEach((file) => {
+            const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '任务';
+            const cleanTitle = cleanTitleFromFilename(file) || baseName;
+            while (targetIdx < tab.rows.length) {
+              const r = tab.rows[targetIdx];
+              const isOccupied = isAudio ? !!r.bgm : !!r.longVideo;
+              if (!isOccupied) break;
+              targetIdx++;
+            }
+            if (targetIdx < tab.rows.length) {
+              const r = tab.rows[targetIdx];
+              if (isAudio) {
+                r.bgm = file;
+              } else {
+                r.longVideo = file;
+                r.duration = null;
+                r.exportName = cleanTitle;
+                r.texts.title = cleanTitle;
+              }
+              targetIdx++;
+            } else {
+              const newRow = createEmptyRow(
+                isAudio
+                  ? { bgm: file, exportName: baseName }
+                  : { longVideo: file, exportName: cleanTitle, texts: { title: cleanTitle } }
+              );
+              tab.rows.push(newRow);
+              targetIdx++;
+            }
+          });
+        } else if (mode === 'loop_pool') {
+          tab.rows.forEach((r, idx) => {
+            const file = files[idx % files.length];
+            r.shortLoop = file;
+          });
+        } else if (mode === 'as_long') {
+          tab.rows.forEach((r, idx) => {
+            if (idx < files.length) {
+              const file = files[idx];
+              const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '任务';
+              const cleanTitle = cleanTitleFromFilename(file) || baseName;
+              r.longVideo = file;
+              r.duration = null;
+              r.exportName = cleanTitle;
+              r.texts.title = cleanTitle;
+            }
+          });
+        } else if (mode === 'as_audio') {
+          tab.rows.forEach((r, idx) => {
+            if (idx < files.length) {
+              r.bgm = files[idx];
+            }
+          });
+        }
+
+        if (tab.rows.length > 0 && !state.activeRowId) {
+          state.activeRowId = tab.rows[0].id;
+        }
+        state.dialogs.batchDrop = false;
+        state.dropFilesData = null;
+      });
+
+      get().probePaths(files);
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    init: async () => {
+      if (initInFlight) return initInFlight;
+      initInFlight = (async () => {
+      try {
+        const [settings, presetList, projectList, styleList] = await Promise.all([
+          api.fetchSettings(),
+          api.fetchPresets(),
+          api.fetchProjects(),
+          api.fetchTextStyles().catch(() => [] as TextStyleTemplate[]),
+        ]);
+
+        set((state) => {
+          state.settings = settings;
+          if (presetList && presetList.length > 0) {
+            state.presets = mergeLoadedPresets(presetList);
+          }
+          state.textStyles = styleList;
+        });
+
+        // 优先载入上次处于活跃状态的项目，或最新修改的项目
+        if (projectList && projectList.length > 0) {
+          const lastActiveId = localStorage.getItem('split_studio_active_project_id');
+          const targetMeta =
+            (lastActiveId && projectList.find((p) => p.id === lastActiveId || p.name === lastActiveId)) ||
+            projectList[0];
+          const raw = await api.fetchProject(targetMeta.id);
+          let fullProj = sanitizeAndMigrateProject(raw);
+          // 若上次因后端重启或网络异常存在未成功落盘的本地编辑备份，优先恢复并立即同步写回后端
+          try {
+            const unsavedFor = localStorage.getItem('split_studio_unsaved_backup_for');
+            if (unsavedFor && (unsavedFor === targetMeta.id || unsavedFor === fullProj.name)) {
+              const cached = localStorage.getItem('split_studio_project_backup');
+              if (cached) {
+                const recovered = sanitizeAndMigrateProject(JSON.parse(cached));
+                if (recovered && Array.isArray(recovered.tabs) && recovered.tabs.length > 0) {
+                  fullProj = recovered;
+                  await api.saveProject(fullProj.name || targetMeta.id, fullProj);
+                }
+              }
+              localStorage.removeItem('split_studio_unsaved_backup_for');
+            }
+          } catch {}
+          const wms = fullProj.watermarks || structuredClone(DEFAULT_WATERMARKS);
+          localStorage.setItem('split_studio_active_project_id', fullProj.name || targetMeta.id);
+          try {
+            localStorage.setItem('split_studio_project_backup', JSON.stringify(fullProj));
+          } catch {}
+          set((state) => {
+            const initTab =
+              fullProj.tabs.find((t) => t.id === fullProj.activeTabId) || fullProj.tabs[0];
+            state.project = fullProj;
+            pendingHistoryReset = true; // 加载工程：清空撤销历史
+            state.watermarks = wms;
+            state.activeTabId = initTab?.id || 'tab-default';
+            state.activeRowId = initTab?.rows[0]?.id || null;
+          });
+        } else {
+          // 检查是否有本地缓存备份
+          let defProj: Project | null = null;
+          try {
+            const cached = localStorage.getItem('split_studio_project_backup');
+            if (cached) defProj = sanitizeAndMigrateProject(JSON.parse(cached));
+          } catch {}
+          if (!defProj) {
+            defProj = createDefaultProject('默认工程', settings.outputDir);
+          }
+          await api.saveProject(defProj.name || 'default', defProj);
+          localStorage.setItem('split_studio_active_project_id', defProj.name || 'default');
+          set((state) => {
+            const initTab =
+              defProj!.tabs.find((t) => t.id === defProj!.activeTabId) || defProj!.tabs[0];
+            state.project = defProj!;
+            pendingHistoryReset = true; // 加载工程：清空撤销历史
+            state.watermarks = defProj!.watermarks || structuredClone(DEFAULT_WATERMARKS);
+            state.activeTabId = initTab?.id || 'tab-default';
+            state.activeRowId = initTab?.rows[0]?.id || null;
+          });
+        }
+
+        // 订阅渲染队列 SSE（防止 React StrictMode / HMR 重复挂载产生多个连接）
+        if (activeQueueUnsub) {
+          activeQueueUnsub();
+          activeQueueUnsub = null;
+        }
+        activeQueueUnsub = api.subscribeQueueEvents((queueState) => {
+          set((state) => {
+            state.queueState = queueState;
+          });
+        });
+
+        // 对现有行媒体素材执行一次探查
+        const currentTab = get().project.tabs.find((t) => t.id === get().activeTabId);
+        if (currentTab) {
+          const paths: string[] = [];
+          for (const r of currentTab.rows) {
+            if (r.longVideo) paths.push(r.longVideo);
+            if (r.shortIntro) paths.push(r.shortIntro);
+            if (r.shortOutro) paths.push(r.shortOutro);
+            if (r.shortLoop) paths.push(r.shortLoop);
+            if (Array.isArray(r.shortExtraClips)) {
+              for (const c of r.shortExtraClips) {
+                if (c?.path) paths.push(c.path);
+              }
+            }
+            if (r.shortLoopRight) paths.push(r.shortLoopRight);
+            if (r.shortLoop3) paths.push(r.shortLoop3);
+            if (r.shortLoop4) paths.push(r.shortLoop4);
+            if (r.shortLoop5) paths.push(r.shortLoop5);
+            if (r.bgm) paths.push(r.bgm);
+          }
+          if (paths.length > 0) {
+            get().probePaths(paths);
+          }
+        }
+      } catch (err) {
+        console.error('Store init failed:', err);
+      } finally {
+        initInFlight = null;
+      }
+      })();
+      return initInFlight;
+    },
+
+    saveProjectNow: async () => {
+      const { project } = get();
+      const projName = project.name || 'default';
+      set((state) => {
+        state.isSaving = true;
+      });
+      // 单次序列化复用于本地缓存与网络请求，避免大型工程双倍 JSON.stringify 阻塞主线程
+      const serialized = JSON.stringify(project);
+      try {
+        localStorage.setItem('split_studio_active_project_id', projName);
+        localStorage.setItem('split_studio_project_backup', serialized);
+      } catch {}
+      try {
+        await api.saveProject(projName, project, serialized);
+        hasUnsavedServerChanges = false;
+        try {
+          localStorage.removeItem('split_studio_unsaved_backup_for');
+        } catch {}
+        set((state) => {
+          state.isSaving = false;
+          state.lastSavedTime = new Date();
+        });
+      } catch (err) {
+        hasUnsavedServerChanges = true;
+        try {
+          localStorage.setItem('split_studio_unsaved_backup_for', projName);
+        } catch {}
+        console.error('Auto-save failed:', err);
+        set((state) => {
+          state.isSaving = false;
+        });
+      }
+    },
+
+    openDialog: (name, assignCol, initialFiles) => {
+      set((state) => {
+        state.dialogs[name] = true;
+        if (assignCol) state.assignColumnKey = assignCol;
+        if (initialFiles) state.assignInitialFiles = initialFiles;
+      });
+    },
+
+    closeDialog: (name) => {
+      set((state) => {
+        state.dialogs[name] = false;
+        if (name === 'assign') {
+          state.assignColumnKey = null;
+          state.assignInitialFiles = [];
+        }
+      });
+    },
+
+    applyFindReplaceToProject: (options) => {
+      const state = get();
+      const currentTab = state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
+      if (!currentTab || currentTab.rows.length === 0) return { count: 0, affectedRows: 0 };
+
+      // 保存快照用于一键秒撤销
+      const snapshot = JSON.parse(JSON.stringify(currentTab.rows));
+
+      const { updatedRows, count, affectedRows } = executeFindReplace(
+        currentTab.rows,
+        options,
+        state.selectedRowIds
+      );
+
+      if (count > 0) {
+        set((draft) => {
+          draft.findReplaceSnapshot = snapshot;
+          const tab = draft.project.tabs.find((t) => t.id === draft.activeTabId) || draft.project.tabs[0];
+          if (tab) {
+            tab.rows = updatedRows;
+          }
+        });
+        state.saveProjectNow();
+      }
+
+      return { count, affectedRows };
+    },
+
+    undoFindReplace: () => {
+      const state = get();
+      if (!state.findReplaceSnapshot) return false;
+      const snapshot = state.findReplaceSnapshot;
+
+      set((draft) => {
+        const tab = draft.project.tabs.find((t) => t.id === draft.activeTabId) || draft.project.tabs[0];
+        if (tab) {
+          tab.rows = snapshot;
+        }
+        draft.findReplaceSnapshot = null;
+      });
+
+      state.saveProjectNow();
+      return true;
+    },
+
+    setProject: (project) => {
+      const clean = sanitizeAndMigrateProject(project);
+      const wms = clean.watermarks || structuredClone(DEFAULT_WATERMARKS);
+      try {
+        localStorage.setItem('split_studio_active_project_id', clean.name || 'default');
+        localStorage.setItem('split_studio_project_backup', JSON.stringify(clean));
+      } catch {}
+      const activeTab = clean.tabs.find((t) => t.id === clean.activeTabId) || clean.tabs[0];
+      set((state) => {
+        state.project = clean;
+        pendingHistoryReset = true; // 加载工程：清空撤销历史
+        state.watermarks = wms;
+        state.activeTabId = activeTab?.id || 'tab-default';
+        state.activeRowId = activeTab?.rows[0]?.id || null;
+      });
+      // 加载工程时，探测当前标签页的所有媒体
+      if (activeTab) {
+        const paths: string[] = [];
+        for (const r of activeTab.rows) {
+          if (r.longVideo) paths.push(r.longVideo);
+          if (r.shortLoop) paths.push(r.shortLoop);
+          if (r.shortLoopRight) paths.push(r.shortLoopRight);
+          if (r.shortLoop3) paths.push(r.shortLoop3);
+          if (r.shortLoop4) paths.push(r.shortLoop4);
+          if (r.shortLoop5) paths.push(r.shortLoop5);
+          if (r.shortIntro) paths.push(r.shortIntro);
+          if (r.shortOutro) paths.push(r.shortOutro);
+          if (r.bgm) paths.push(r.bgm);
+        }
+        if (paths.length > 0) {
+          get().probePaths(paths);
+        }
+      }
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    setOutputDir: (outputDir: string) => {
+      set((state) => {
+        state.project.outputDir = outputDir;
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    updateProjectDefaults: (defaultsPatch) => {
+      set((state) => {
+        state.project.defaults = { ...state.project.defaults, ...defaultsPatch };
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    setActiveTab: (tabId) => {
+      set((state) => {
+        state.activeTabId = tabId;
+        state.project.activeTabId = tabId;
+        const tab = state.project.tabs.find((t) => t.id === tabId);
+        state.activeRowId = tab?.rows[0]?.id || null;
+        state.selectedRowIds = [];
+      });
+      // 切换标签页时，自动探测新标签页中的所有媒体文件时长，避免时长回退至 10s
+      const tab = get().project.tabs.find((t) => t.id === tabId);
+      if (tab) {
+        const paths: string[] = [];
+        for (const r of tab.rows) {
+          if (r.longVideo) paths.push(r.longVideo);
+          if (r.shortLoop) paths.push(r.shortLoop);
+          if (r.shortLoopRight) paths.push(r.shortLoopRight);
+          if (r.shortLoop3) paths.push(r.shortLoop3);
+          if (r.shortLoop4) paths.push(r.shortLoop4);
+          if (r.shortLoop5) paths.push(r.shortLoop5);
+          if (r.shortIntro) paths.push(r.shortIntro);
+          if (r.shortOutro) paths.push(r.shortOutro);
+          if (r.bgm) paths.push(r.bgm);
+        }
+        if (paths.length > 0) {
+          get().probePaths(paths);
+        }
+      }
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    addTab: (name?: string, layout?: TabLayout, canvasRatio?: CanvasRatio) => {
+      const newTabId = `tab-${nanoid(6)}`;
+      const newTabName = name || `批次${get().project.tabs.length + 1}`;
+      const activeTab = get().project.tabs.find((t) => t.id === get().activeTabId);
+      const targetLayout = layout || activeTab?.layout || 'split2';
+      const targetRatio = canvasRatio || activeTab?.canvasRatio || '9:16';
+      set((state) => {
+        state.project.tabs.push({
+          id: newTabId,
+          name: newTabName,
+          layout: targetLayout,
+          canvasRatio: targetRatio,
+          rows: [createEmptyRow()],
+        });
+        state.activeTabId = newTabId;
+        state.project.activeTabId = newTabId;
+        state.activeRowId = state.project.tabs[state.project.tabs.length - 1].rows[0].id;
+        state.selectedRowIds = [];
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    duplicateTab: (tabId?: string, customName?: string) => {
+      const curState = get();
+      const sourceIdx = curState.project.tabs.findIndex(
+        (t) => t.id === (tabId || curState.activeTabId)
+      );
+      const effectiveIdx = sourceIdx >= 0 ? sourceIdx : 0;
+      const sourceTab = curState.project.tabs[effectiveIdx];
+      if (!sourceTab) return null;
+
+      const cloned = cloneBatchTab(
+        sourceTab,
+        curState.project.tabs.map((t) => t.name),
+        customName
+      );
+
+      set((state) => {
+        state.project.tabs.splice(effectiveIdx + 1, 0, cloned);
+        state.activeTabId = cloned.id;
+        state.project.activeTabId = cloned.id;
+        state.activeRowId = cloned.rows[0]?.id || null;
+        state.selectedRowIds = [];
+      });
+      scheduleAutoSave(get().saveProjectNow);
+      return cloned.id;
+    },
+
+    setTabLayout: (id, layout) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === id);
+        if (tab) {
+          tab.layout = layout;
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    setTabCanvasRatio: (id, canvasRatio) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === id);
+        if (tab) {
+          tab.canvasRatio = canvasRatio;
+          if (canvasRatio === '1:1') {
+            for (const r of tab.rows) {
+              if (r.layout === 'duet' || tab.layout === 'duet') {
+                r.duetWindowY = 0;
+                r.duetWindowH = 1080;
+              }
+            }
+          }
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    applyCanvasRatioToAllRows: (canvasRatio) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        tab.canvasRatio = canvasRatio;
+        for (const r of tab.rows) {
+          r.canvasRatio = null;
+          r.canvasWidth = null;
+          r.canvasHeight = null;
+          if (canvasRatio === '1:1' && (r.layout === 'duet' || tab.layout === 'duet')) {
+            r.duetWindowY = 0;
+            r.duetWindowH = 1080;
+          }
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    setTabGridLayout: (id, gridLayout) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === id);
+        if (tab) {
+          tab.layout = 'grid';
+          tab.gridLayout = JSON.parse(JSON.stringify(gridLayout));
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    applyLayoutToAllRows: (layout, gridLayout, syncFramingFromRow) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        tab.layout = layout;
+        if (gridLayout) {
+          tab.gridLayout = JSON.parse(JSON.stringify(gridLayout));
+        }
+        for (const r of tab.rows) {
+          r.layout = null; // 恢复跟随整表统一版式
+          r.gridLayout = null; // 恢复跟随整表统一网格树
+          if (syncFramingFromRow) {
+            r.splitY = syncFramingFromRow.splitY;
+            r.longPosition = syncFramingFromRow.longPosition;
+            r.longFraming = { ...syncFramingFromRow.longFraming };
+            r.shortFraming = { ...syncFramingFromRow.shortFraming };
+            if (syncFramingFromRow.shortRightFraming) {
+              r.shortRightFraming = { ...syncFramingFromRow.shortRightFraming };
+            }
+            if (syncFramingFromRow.short3Framing) {
+              r.short3Framing = { ...syncFramingFromRow.short3Framing };
+            }
+            if (syncFramingFromRow.short4Framing) {
+              r.short4Framing = { ...syncFramingFromRow.short4Framing };
+            }
+            if (syncFramingFromRow.short5Framing) {
+              r.short5Framing = { ...syncFramingFromRow.short5Framing };
+            }
+          }
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    saveCustomGridPreset: (name, tree) => {
+      const preset: GridPreset = {
+        id: `grid-custom-${nanoid(6)}`,
+        name: name.trim() || '自定义切割版式',
+        tree: JSON.parse(JSON.stringify(tree)),
+        isBuiltin: false,
+      };
+      set((state) => {
+        if (!state.project.customGridPresets) {
+          state.project.customGridPresets = [];
+        }
+        state.project.customGridPresets.push(preset);
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    deleteCustomGridPreset: (id) => {
+      set((state) => {
+        if (!state.project.customGridPresets) return;
+        state.project.customGridPresets = state.project.customGridPresets.filter((p) => p.id !== id);
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    distributeFolderToMultiShorts: (files, randomOrder = true) => {
+      const cleanFiles = files.map((f) => f.trim()).filter(Boolean);
+      if (cleanFiles.length === 0) return;
+
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const firstDir = cleanFiles[0]?.replace(/[\\/][^\\/]+$/, '');
+        tab.mediaPools = {
+          ...(tab.mediaPools || {}),
+          shortLoop: {
+            folderPath: firstDir,
+            files: Array.from(new Set(cleanFiles)),
+          },
+        };
+        const targetIds = state.selectedRowIds.length > 1 ? new Set(state.selectedRowIds) : null;
+        let cursor = 0;
+
+        for (let rIdx = 0; rIdx < tab.rows.length; rIdx++) {
+          const row = tab.rows[rIdx];
+          if (targetIds && !targetIds.has(row.id)) continue;
+
+          // 确保同一行的 5 个副视频格子拿到不同的反应人物素材
+          const pool = randomOrder && cleanFiles.length >= 5 ? shuffleArray(cleanFiles) : cleanFiles;
+          if (randomOrder && cleanFiles.length >= 5) {
+            row.shortLoop = pool[0];
+            row.shortLoopRight = pool[1];
+            row.shortLoop3 = pool[2];
+            row.shortLoop4 = pool[3];
+            row.shortLoop5 = pool[4];
+          } else {
+            row.shortLoop = cleanFiles[cursor % cleanFiles.length];
+            row.shortLoopRight = cleanFiles[(cursor + 1) % cleanFiles.length];
+            row.shortLoop3 = cleanFiles[(cursor + 2) % cleanFiles.length];
+            row.shortLoop4 = cleanFiles[(cursor + 3) % cleanFiles.length];
+            row.shortLoop5 = cleanFiles[(cursor + 4) % cleanFiles.length];
+            cursor += 5;
+          }
+        }
+      });
+
+      get().probePaths(cleanFiles);
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    renameTab: (id, name) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === id);
+        if (tab) tab.name = name;
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    deleteTab: (id) => {
+      set((state) => {
+        if (state.project.tabs.length <= 1) return;
+        state.project.tabs = state.project.tabs.filter((t) => t.id !== id);
+        if (state.activeTabId === id) {
+          state.activeTabId = state.project.tabs[0].id;
+          state.project.activeTabId = state.project.tabs[0].id;
+          state.activeRowId = state.project.tabs[0].rows[0]?.id || null;
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    clearTabs: () => {
+      set((state) => {
+        const defaultTab = {
+          id: 'tab-default',
+          name: '批次1',
+          rows: [createEmptyRow()],
+        };
+        state.project.tabs = [defaultTab];
+        state.activeTabId = defaultTab.id;
+        state.project.activeTabId = defaultTab.id;
+        state.activeRowId = defaultTab.rows[0].id;
+        state.selectedRowIds = [];
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    updateNamingSettings: (patch) => {
+      set((state) => {
+        state.project.naming = {
+          ...DEFAULT_NAMING,
+          ...(state.project.naming || {}),
+          ...patch,
+        };
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    setColumnVisibility: (colKey, visible) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (tab) {
+          tab.columnVisibility = {
+            ...(tab.columnVisibility || {}),
+            [colKey]: visible,
+          };
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    batchSetColumnVisibility: (vis) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (tab) {
+          tab.columnVisibility = {
+            ...(tab.columnVisibility || {}),
+            ...vis,
+          };
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    reorderRow: (sourceIndex, targetIndex) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        if (
+          sourceIndex < 0 ||
+          sourceIndex >= tab.rows.length ||
+          targetIndex < 0 ||
+          targetIndex >= tab.rows.length ||
+          sourceIndex === targetIndex
+        ) {
+          return;
+        }
+        const [moved] = tab.rows.splice(sourceIndex, 1);
+        tab.rows.splice(targetIndex, 0, moved);
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    addRow: (inheritCurrent = true) => {
+      const { activeRowId, activeTabId, project } = get();
+      const currentTab = project.tabs.find((t) => t.id === activeTabId);
+      const activeRow = currentTab?.rows.find((r) => r.id === activeRowId);
+
+      const overrides: Partial<Row> = {};
+      if (inheritCurrent && activeRow) {
+        overrides.presetId = activeRow.presetId;
+        overrides.longPosition = activeRow.longPosition;
+        overrides.splitY = activeRow.splitY;
+        overrides.splitFeather = activeRow.splitFeather;
+        overrides.longFraming = { ...activeRow.longFraming };
+        overrides.shortFraming = { ...activeRow.shortFraming };
+        overrides.longVolume = activeRow.longVolume;
+        overrides.shortVolume = activeRow.shortVolume;
+        overrides.bgmVolume = activeRow.bgmVolume;
+        overrides.layout = activeRow.layout;
+        overrides.canvasRatio = activeRow.canvasRatio;
+        overrides.gridLayout = activeRow.gridLayout ? JSON.parse(JSON.stringify(activeRow.gridLayout)) : null;
+        overrides.pipX = activeRow.pipX;
+        overrides.pipY = activeRow.pipY;
+        overrides.pipW = activeRow.pipW;
+        overrides.pipH = activeRow.pipH;
+        overrides.pipBorderWidth = activeRow.pipBorderWidth;
+        overrides.pipBorderColor = activeRow.pipBorderColor;
+        overrides.pipSwapVideos = activeRow.pipSwapVideos;
+        overrides.introStage = activeRow.introStage;
+        overrides.outroStage = activeRow.outroStage;
+        overrides.stageFramingSync = activeRow.stageFramingSync;
+        overrides.stageTransition = activeRow.stageTransition;
+        overrides.stageTransDuration = activeRow.stageTransDuration;
+      }
+
+      const newRow = createEmptyRow(overrides);
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (tab) {
+          tab.rows.push(newRow);
+          state.activeRowId = newRow.id;
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    deleteRows: (ids) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (tab) {
+          tab.rows = tab.rows.filter((r) => !ids.includes(r.id));
+          if (tab.rows.length === 0) {
+            tab.rows.push(createEmptyRow());
+          }
+          state.selectedRowIds = state.selectedRowIds.filter((id) => !ids.includes(id));
+          if (state.activeRowId && ids.includes(state.activeRowId)) {
+            state.activeRowId = tab.rows[0].id;
+          }
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    duplicateRow: (id) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const idx = tab.rows.findIndex((r) => r.id === id);
+        if (idx === -1) return;
+        const cloned: Row = {
+          ...JSON.parse(JSON.stringify(tab.rows[idx])),
+          id: nanoid(),
+        };
+        tab.rows.splice(idx + 1, 0, cloned);
+        state.activeRowId = cloned.id;
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    updateRow: (id, patch) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const row = tab.rows.find((r) => r.id === id);
+        if (row) {
+          // 当更换1号长视频母本素材且未显式指定 duration 时，自动重置 duration 为 null，始终以1号视频实际时长为准
+          if (patch.longVideo !== undefined && patch.longVideo !== row.longVideo && patch.duration === undefined) {
+            row.duration = null;
+            if (patch.longVideo) {
+              const base = patch.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+              const clean = cleanTitleFromFilename(patch.longVideo) || base;
+              if (clean) {
+                // 更换1号视频时同步刷新标题文案与安全导出名（未在 patch 中显式自定义时）
+                if (patch.exportName === undefined) {
+                  row.exportName = sanitizeFilename(clean);
+                }
+                if (!patch.texts || patch.texts.title === undefined) {
+                  row.texts = { ...row.texts, title: clean };
+                  if (patch.customLayers === undefined) {
+                    syncCustomTitleLayersFromTitle(row, clean);
+                  }
+                }
+              }
+            }
+          }
+          // 当填入前置开场或后置收尾视频且未显式关闭开关时，自动开启对应单段开关；
+          // 若旧行曾设 enableIntroOutro=false，则在单独开启某一段时解开总开关并保持另一段关闭
+          const wantEnableIntro =
+            patch.enableIntro === true || Boolean(patch.shortIntro && patch.enableIntro === undefined);
+          const wantEnableOutro =
+            patch.enableOutro === true || Boolean(patch.shortOutro && patch.enableOutro === undefined);
+          if ((wantEnableIntro || wantEnableOutro) && row.enableIntroOutro === false && patch.enableIntroOutro !== false) {
+            row.enableIntroOutro = null;
+            row.enableIntro = false;
+            row.enableOutro = false;
+          }
+          if (patch.shortIntro && patch.enableIntro === undefined) {
+            row.enableIntro = true;
+          }
+          if (patch.shortOutro && patch.enableOutro === undefined) {
+            row.enableOutro = true;
+          }
+          if (patch.texts?.title && hasRawFilenameArtifacts(patch.texts.title)) {
+            patch = {
+              ...patch,
+              texts: {
+                ...patch.texts,
+                title: cleanTitleFromFilename(patch.texts.title) || patch.texts.title,
+              },
+            };
+          }
+          Object.assign(row, patch);
+          if (patch.canvasRatio !== undefined) {
+            row.canvasRatio = patch.canvasRatio;
+            row.canvasWidth = null;
+            row.canvasHeight = null;
+          }
+          const effectiveRatio = row.canvasRatio || tab.canvasRatio || '9:16';
+          const effectiveLayout = row.layout || tab.layout || 'split2';
+          if (effectiveRatio === '1:1' && effectiveLayout === 'duet') {
+            if (patch.canvasRatio === '1:1' || patch.layout === 'duet') {
+              row.duetWindowY = 0;
+              row.duetWindowH = 1080;
+            }
+          }
+          if ('customLayers' in patch && (patch.customLayers === undefined || patch.customLayers === null)) {
+            delete (row as any).customLayers;
+            if (!row.texts?.title?.trim() && row.longVideo) {
+              row.texts = {
+                ...row.texts,
+                invite: row.texts?.invite ?? '',
+                title: cleanTitleFromFilename(row.longVideo) || '',
+              };
+            }
+          }
+        }
+      });
+
+      // 如果更新了媒体路径，触发异步探测
+      const extraClipPaths = Array.isArray(patch.shortExtraClips)
+        ? patch.shortExtraClips.map((c) => c.path).filter(Boolean)
+        : [];
+      const mediaPaths = [
+        patch.longVideo,
+        patch.shortIntro,
+        patch.shortOutro,
+        patch.shortLoop,
+        ...extraClipPaths,
+        patch.shortLoopRight,
+        patch.shortLoop3,
+        patch.shortLoop4,
+        patch.shortLoop5,
+        patch.bgm,
+      ].filter(Boolean) as string[];
+
+      if (mediaPaths.length > 0) {
+        get().probePaths(mediaPaths);
+      }
+
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    applyPatchToTabRows: (patch) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        for (const row of tab.rows) {
+          for (const [key, val] of Object.entries(patch)) {
+            if (val === undefined) continue;
+            (row as any)[key] = val !== null && typeof val === 'object' ? JSON.parse(JSON.stringify(val)) : val;
+          }
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    batchApplyToSelected: (patch) => {
+      const { selectedRowIds } = get();
+      if (selectedRowIds.length === 0) return;
+
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        for (const row of tab.rows) {
+          if (selectedRowIds.includes(row.id)) {
+            for (const [key, val] of Object.entries(patch)) {
+              if (key === 'customLayers') {
+                if (val === undefined || val === null) {
+                  delete (row as any).customLayers;
+                  if (!row.texts?.title?.trim() && row.longVideo) {
+                    row.texts = {
+                      ...row.texts,
+                      invite: row.texts?.invite ?? '',
+                      title: cleanTitleFromFilename(row.longVideo) || '',
+                    };
+                  }
+                } else {
+                  row.customLayers = JSON.parse(JSON.stringify(val));
+                }
+              } else if (val === null) {
+                (row as any)[key] = null;
+                if (key === 'canvasRatio') {
+                  row.canvasWidth = null;
+                  row.canvasHeight = null;
+                }
+              } else if (val !== undefined) {
+                if (
+                  key === 'longFraming' ||
+                  key === 'shortFraming' ||
+                  key === 'introFraming' ||
+                  key === 'outroFraming' ||
+                  key === 'shortRightFraming' ||
+                  key === 'short3Framing' ||
+                  key === 'short4Framing' ||
+                  key === 'short5Framing'
+                ) {
+                  (row as any)[key] = { ...(row as any)[key], ...(val as object) };
+                } else {
+                  (row as any)[key] =
+                    val !== null && typeof val === 'object' ? JSON.parse(JSON.stringify(val)) : val;
+                  if (key === 'canvasRatio') {
+                    row.canvasWidth = null;
+                    row.canvasHeight = null;
+                  }
+                  if (key === 'longVideo') {
+                    row.duration = null;
+                    if (val) {
+                      const base = (val as string).split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+                      const clean = cleanTitleFromFilename(val as string) || base;
+                      if (clean) {
+                        if (!patch.exportName) row.exportName = clean;
+                        if (!patch.texts?.title) row.texts = { ...row.texts, title: clean };
+                      }
+                    }
+                  }
+                  if (key === 'shortIntro' && val) {
+                    if (patch.enableIntro === undefined) row.enableIntro = true;
+                    row.enableIntroOutro = true;
+                  }
+                  if (key === 'shortOutro' && val) {
+                    if (patch.enableOutro === undefined) row.enableOutro = true;
+                    row.enableIntroOutro = true;
+                  }
+                }
+              }
+            }
+
+            // 对播模式自动适配 1:1 方形满幅
+            const effectiveRatio = row.canvasRatio || tab.canvasRatio || '9:16';
+            const effectiveLayout = row.layout || tab.layout || 'split2';
+            if (effectiveRatio === '1:1' && effectiveLayout === 'duet') {
+              if (patch.canvasRatio === '1:1' || patch.layout === 'duet') {
+                row.duetWindowY = 0;
+                row.duetWindowH = 1080;
+              }
+            }
+          }
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    replaceMediaAcrossProject: (oldPath: string, newPath: string, targetColKey?: string) => {
+      const { probePaths } = get();
+      const normOld = oldPath.trim();
+      const normNew = newPath.trim();
+      if (!normOld || !normNew || normOld === normNew) return 0;
+
+      let count = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const targetCols = targetColKey ? [targetColKey] : MEDIA_COLUMNS;
+
+        for (const row of tab.rows) {
+          let rowUpdated = false;
+          for (const col of targetCols) {
+            if (String((row as any)[col] || '').trim() === normOld) {
+              (row as any)[col] = normNew;
+              rowUpdated = true;
+              if (col === 'longVideo') {
+                row.duration = null;
+                const base = normNew.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+                const clean = cleanTitleFromFilename(normNew) || base;
+                if (clean) {
+                  row.exportName = clean;
+                  row.texts = { ...row.texts, title: clean };
+                }
+              }
+              if (col === 'shortIntro' && normNew) {
+                row.enableIntro = true;
+                row.enableIntroOutro = true;
+              } else if (col === 'shortOutro' && normNew) {
+                row.enableOutro = true;
+                row.enableIntroOutro = true;
+              }
+            }
+          }
+          if (rowUpdated) count++;
+        }
+      });
+
+      if (count > 0) {
+        probePaths([normNew], true);
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return count;
+    },
+
+    applyColumnValues: (rawColKey, values, opts = {}) => {
+      const colKey = rawColKey.startsWith('texts.') ? `text:${rawColKey.slice(6)}` : rawColKey;
+      const result: AssignResult = { filled: 0, added: 0, ignored: 0 };
+      const readCell = (row: Row): string =>
+        colKey.startsWith('text:') ? row.texts[colKey.slice(5)] ?? '' : String((row as any)[colKey] ?? '');
+      const writeCell = (row: Row, val: string) => {
+        if (colKey.startsWith('text:')) {
+          const slot = colKey.slice(5);
+          const finalVal =
+            slot === 'title' && hasRawFilenameArtifacts(val)
+              ? cleanTitleFromFilename(val) || val
+              : val;
+          row.texts[slot] = finalVal;
+        } else {
+          const finalVal =
+            colKey === 'exportName' && hasRawFilenameArtifacts(val)
+              ? cleanTitleFromFilename(val) || val
+              : val;
+          (row as any)[colKey] = finalVal;
+          if (colKey === 'shortIntro' && val) {
+            row.enableIntro = true;
+            row.enableIntroOutro = true;
+          } else if (colKey === 'shortOutro' && val) {
+            row.enableOutro = true;
+            row.enableIntroOutro = true;
+          }
+        }
+      };
+
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+
+        const plan = planColumnAssign({
+          rows: tab.rows.map((r) => ({ id: r.id, current: readCell(r as Row) })),
+          values,
+          mode: opts.mode ?? 'overwrite',
+          selectedIds: opts.ignoreSelection ? [] : state.selectedRowIds,
+          startRowId: opts.startRowId ?? null,
+          randomOrder: opts.randomOrder,
+        });
+
+        for (const u of plan.updates) {
+          writeCell(tab.rows[u.rowIndex] as Row, u.value);
+          if (colKey === 'longVideo') {
+            tab.rows[u.rowIndex].duration = null;
+            const base = u.value.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+            const clean = cleanTitleFromFilename(u.value) || base;
+            if (clean) {
+              tab.rows[u.rowIndex].exportName = clean;
+              tab.rows[u.rowIndex].texts = { ...tab.rows[u.rowIndex].texts, title: clean };
+            }
+          }
+        }
+
+        // 新行继承最后一行的模板/位置/取景/音量设置
+        const last = tab.rows[tab.rows.length - 1] as Row | undefined;
+        for (const v of plan.newRows) {
+          const row = createEmptyRow(
+            last
+              ? {
+                  presetId: last.presetId,
+                  longPosition: last.longPosition,
+                  longFraming: { ...last.longFraming },
+                  shortFraming: { ...last.shortFraming },
+                  longVolume: last.longVolume,
+                  shortVolume: last.shortVolume,
+                  bgmVolume: last.bgmVolume,
+                }
+              : undefined,
+          );
+          writeCell(row, v);
+          if (colKey === 'longVideo') {
+            const base = v.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+            const clean = cleanTitleFromFilename(v) || base;
+            if (base) {
+              row.exportName = clean;
+              row.texts.title = clean;
+            }
+          }
+          tab.rows.push(row);
+        }
+
+        result.filled = plan.updates.length;
+        result.added = plan.newRows.length;
+        result.ignored = plan.ignored;
+
+        // 当向媒体列批量导入多个素材文件时，自动记录到该标签页的素材池，便于后续「🎲 一键重新随机刷新/换一批」
+        if (MEDIA_COLUMNS.includes(colKey)) {
+          const uniqueIncoming = Array.from(new Set(values.map((v) => v?.trim()).filter(Boolean)));
+          if (uniqueIncoming.length >= 2) {
+            const existingPool = tab.mediaPools?.[colKey];
+            const firstDir = uniqueIncoming[0].replace(/[\\/][^\\/]+$/, '');
+            const allSameDir = uniqueIncoming.every((p) => p.replace(/[\\/][^\\/]+$/, '') === firstDir);
+            tab.mediaPools = {
+              ...(tab.mediaPools || {}),
+              [colKey]: {
+                folderPath: allSameDir ? firstDir : existingPool?.folderPath,
+                files: uniqueIncoming,
+              },
+            };
+          }
+        }
+      });
+
+      // 自动探查可能的媒体列
+      if (MEDIA_COLUMNS.includes(colKey)) {
+        get().probePaths(values.filter(Boolean));
+      }
+
+      scheduleAutoSave(get().saveProjectNow);
+      return result;
+    },
+
+    setColumnMediaPool: (colKey, files, folderPath) => {
+      const uniqueFiles = Array.from(new Set(files.map((f) => f?.trim()).filter(Boolean)));
+      if (uniqueFiles.length === 0) return;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const inferredFolder =
+          folderPath ||
+          (uniqueFiles[0] ? uniqueFiles[0].replace(/[\\/][^\\/]+$/, '') : undefined);
+        tab.mediaPools = {
+          ...(tab.mediaPools || {}),
+          [colKey]: {
+            folderPath: inferredFolder,
+            files: uniqueFiles,
+          },
+        };
+        // 若设置的是副视频槽位，同时同步到当前标签页的 randomAssignConfig，确保在批量配片弹窗中立即可用
+        if (colKey === 'shortLoop') {
+          const folderName = inferredFolder ? inferredFolder.split(/[\\/]/).pop() || '副视频文件夹' : '副视频文件夹';
+          tab.randomAssignConfig = {
+            ...(tab.randomAssignConfig || {}),
+            subVideoFiles: uniqueFiles,
+            enableSubVideo: true,
+            mountedFolders: inferredFolder
+              ? [{ folderPath: inferredFolder, folderName, files: uniqueFiles }]
+              : tab.randomAssignConfig?.mountedFolders,
+          };
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    setTabRandomAssignConfig: (patch, tabId) => {
+      set((state) => {
+        const targetId = tabId || state.activeTabId;
+        const tab = state.project.tabs.find((t) => t.id === targetId);
+        if (!tab) return;
+        tab.randomAssignConfig = {
+          ...(tab.randomAssignConfig || {}),
+          ...patch,
+        };
+        if (!tab.mediaPools) tab.mediaPools = {};
+
+        // 若更新了 mainVideoFiles 或 mainMountedFolders，同步写入 mediaPools.longVideo
+        if (patch.mainVideoFiles !== undefined) {
+          const mFiles = patch.mainVideoFiles;
+          const mFolder =
+            patch.mainMountedFolders?.[0]?.folderPath ||
+            (mFiles[0] ? mFiles[0].replace(/[\\/][^\\/]+$/, '') : undefined);
+          if (mFiles.length > 0) {
+            tab.mediaPools.longVideo = {
+              folderPath: mFolder,
+              files: mFiles,
+              folders: patch.mainMountedFolders,
+            };
+          } else if (patch.includeMainVideo === false) {
+            delete tab.mediaPools.longVideo;
+          }
+        }
+
+        // 若更新了 subVideoFiles 或 mountedFolders，同步写入 mediaPools.shortLoop
+        if (patch.subVideoFiles !== undefined) {
+          const files = patch.subVideoFiles;
+          const firstFolder =
+            patch.mountedFolders?.[0]?.folderPath ||
+            (files[0] ? files[0].replace(/[\\/][^\\/]+$/, '') : undefined);
+          if (files.length > 0) {
+            tab.mediaPools.shortLoop = {
+              folderPath: firstFolder,
+              files,
+              folders: patch.mountedFolders,
+            };
+          } else if (patch.enableSubVideo === false) {
+            delete tab.mediaPools.shortLoop;
+          }
+        }
+
+        // 若更新了 slotFiles，同步写入 mediaPools 各副视频槽位
+        if (patch.slotFiles) {
+          for (const k of ALL_SUB_SLOTS) {
+            const sFiles = patch.slotFiles[k];
+            if (sFiles && sFiles.length > 0) {
+              const sFolder =
+                patch.slotFolders?.[k]?.[0]?.folderPath ||
+                sFiles[0].replace(/[\\/][^\\/]+$/, '');
+              tab.mediaPools[k] = {
+                folderPath: sFolder,
+                files: sFiles,
+                folders: patch.slotFolders?.[k],
+              };
+            }
+          }
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    clearTabSubVideoPools: (tabId) => {
+      set((state) => {
+        const targetId = tabId || state.activeTabId;
+        const tab = state.project.tabs.find((t) => t.id === targetId);
+        if (!tab) return;
+        if (tab.mediaPools) {
+          for (const k of ALL_SUB_SLOTS) {
+            delete tab.mediaPools[k];
+          }
+        }
+        if (tab.randomAssignConfig) {
+          tab.randomAssignConfig.subVideoFiles = [];
+          tab.randomAssignConfig.mountedFolders = [];
+          tab.randomAssignConfig.mainVideoFiles = [];
+          tab.randomAssignConfig.mainMountedFolders = [];
+          tab.randomAssignConfig.slotFiles = undefined;
+          tab.randomAssignConfig.slotFolders = undefined;
+          tab.randomAssignConfig.enableSubVideo = false;
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    reshuffleColumnMedia: (colKey, targetRowIds, explicitPool) => {
+      let updatedCount = 0;
+      const touchedPaths: string[] = [];
+
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab || tab.rows.length === 0) return;
+
+        // 1. 构建候选素材池：优先使用传入的 explicitPool -> 标签页已记忆的 mediaPools -> 当前列已有的不重复文件
+        const savedPool = tab.mediaPools?.[colKey]?.files || [];
+        const currentColumnFiles = tab.rows
+          .map((r) => String((r as any)[colKey] || '').trim())
+          .filter(Boolean);
+        const mergedPool = Array.from(
+          new Set(
+            explicitPool && explicitPool.length > 0
+              ? explicitPool
+              : savedPool.length > 0
+              ? [...savedPool, ...currentColumnFiles]
+              : currentColumnFiles
+          )
+        ).filter(Boolean);
+
+        if (mergedPool.length === 0) return;
+
+        // 同步写回最新的素材池
+        const firstDir = mergedPool[0].replace(/[\\/][^\\/]+$/, '');
+        tab.mediaPools = {
+          ...(tab.mediaPools || {}),
+          [colKey]: {
+            folderPath: tab.mediaPools?.[colKey]?.folderPath || firstDir,
+            files: mergedPool,
+          },
+        };
+
+        // 2. 确定要刷新的目标行：显式传入 targetRowIds > 已勾选行 > 全表所有行
+        const effectiveIds =
+          targetRowIds && targetRowIds.length > 0
+            ? targetRowIds
+            : state.selectedRowIds.length > 0
+            ? state.selectedRowIds
+            : null;
+
+        const targetRows = effectiveIds
+          ? tab.rows.filter((r) => effectiveIds.includes(r.id))
+          : tab.rows;
+
+        if (targetRows.length === 0) return;
+
+        // 3. 洗牌分配算法：打乱候选池，且当池内素材 >= 2 个时，强制避开每行原有的同一个视频，保证每次点击都一定换新！
+        let deck = shuffleArray([...mergedPool]);
+        let deckCursor = 0;
+
+        for (const row of targetRows) {
+          const prevVal = String((row as any)[colKey] || '').trim();
+          if (mergedPool.length === 1) {
+            (row as any)[colKey] = mergedPool[0];
+            touchedPaths.push(mergedPool[0]);
+            updatedCount++;
+            continue;
+          }
+
+          if (deckCursor >= deck.length) {
+            deck = shuffleArray([...mergedPool]);
+            deckCursor = 0;
+          }
+
+          let chosen = deck[deckCursor++];
+          // 如果抽到的刚好和当前行原来的视频一样，与牌堆下一张交换或从池中另选一张不同的
+          if (chosen === prevVal) {
+            const altIdx = deck.findIndex((p, idx) => idx >= deckCursor && p !== prevVal);
+            if (altIdx !== -1) {
+              const tmp = deck[altIdx];
+              deck[altIdx] = chosen;
+              chosen = tmp;
+            } else {
+              const diffPool = mergedPool.filter((p) => p !== prevVal);
+              if (diffPool.length > 0) {
+                chosen = diffPool[Math.floor(Math.random() * diffPool.length)];
+              }
+            }
+          }
+
+          (row as any)[colKey] = chosen;
+          if (colKey === 'shortIntro' && chosen) {
+            row.enableIntro = true;
+            row.enableIntroOutro = true;
+          } else if (colKey === 'shortOutro' && chosen) {
+            row.enableOutro = true;
+            row.enableIntroOutro = true;
+          }
+          touchedPaths.push(chosen);
+          updatedCount++;
+        }
+      });
+
+      if (touchedPaths.length > 0) {
+        get().probePaths(Array.from(new Set(touchedPaths)));
+        scheduleAutoSave(get().saveProjectNow);
+      }
+
+      return updatedCount;
+    },
+
+    quickShuffleSubVideos: async (options = {}) => {
+      const { rowId, slotKey = null, allRows = false } = options;
+      const exts = ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'];
+      const curState = get();
+      const curTab = curState.project.tabs.find((t) => t.id === curState.activeTabId) || curState.project.tabs[0];
+      if (!curTab || curTab.rows.length === 0) return 0;
+
+      const isMainSlot = slotKey === 'longVideo';
+      const isExcludedPath = (p: string) => p.includes('/已排除/') || p.includes('\\已排除\\');
+
+      // 1. 构建候选视频池（主视频与副视频分池处理，绝不混用）
+      const collectPoolForSlot = (targetSlot?: SubVideoSlotKey | 'longVideo' | null): string[] => {
+        if (targetSlot === 'longVideo') {
+          const combined = new Set<string>();
+          for (const f of curTab.mediaPools?.['longVideo']?.files || []) {
+            if (f?.trim() && !isExcludedPath(f)) combined.add(f.trim());
+          }
+          for (const r of curTab.rows) {
+            const v = String(r.longVideo || '').trim();
+            if (v && !isExcludedPath(v)) combined.add(v);
+          }
+          const mainFiles = (curTab.randomAssignConfig as any)?.mainVideoFiles;
+          if (Array.isArray(mainFiles)) {
+            for (const f of mainFiles) {
+              if (typeof f === 'string' && f.trim() && !isExcludedPath(f)) combined.add(f.trim());
+            }
+          }
+          return Array.from(combined);
+        }
+
+        if (targetSlot && (curTab.mediaPools?.[targetSlot]?.files?.length || 0) >= 2) {
+          return curTab.mediaPools![targetSlot].files.filter((f) => f && !isExcludedPath(f));
+        }
+        const combined = new Set<string>();
+        for (const k of ALL_SUB_SLOTS) {
+          for (const f of curTab.mediaPools?.[k]?.files || []) {
+            if (f?.trim() && !isExcludedPath(f)) combined.add(f.trim());
+          }
+          for (const r of curTab.rows) {
+            const v = String((r as any)[k] || '').trim();
+            if (v && !isExcludedPath(v)) combined.add(v);
+          }
+        }
+        if (curTab.randomAssignConfig?.subVideoFiles) {
+          for (const f of curTab.randomAssignConfig.subVideoFiles) {
+            if (f?.trim() && !isExcludedPath(f)) combined.add(f.trim());
+          }
+        }
+        if (curTab.randomAssignConfig?.slotFiles) {
+          for (const k of ALL_SUB_SLOTS) {
+            for (const f of curTab.randomAssignConfig.slotFiles[k] || []) {
+              if (f?.trim() && !isExcludedPath(f)) combined.add(f.trim());
+            }
+          }
+        }
+        return Array.from(combined);
+      };
+
+      let sharedPool = collectPoolForSlot(slotKey);
+
+      // 若候选池不足 2 个，自动扫描对应视频所在的同级目录获取完整文件夹素材
+      if (sharedPool.length < 2) {
+        const targetRow = curTab.rows.find((r) => r.id === (rowId || curState.activeRowId));
+        const samplePath = isMainSlot
+          ? String(targetRow?.longVideo || '').trim() ||
+            sharedPool[0] ||
+            curTab.rows.map((r) => String(r.longVideo || '').trim()).find(Boolean) ||
+            ''
+          : sharedPool[0] ||
+            curTab.rows
+              .flatMap((r) => ALL_SUB_SLOTS.map((k) => String((r as any)[k] || '').trim()))
+              .find(Boolean) ||
+            '';
+        if (samplePath) {
+          const parentDir = samplePath.replace(/[\\/][^\\/]+$/, '');
+          if (parentDir && parentDir !== samplePath) {
+            try {
+              const items = await api.listDirectory(parentDir, exts);
+              const diskFiles = items.filter((i) => !i.isDir).map((i) => i.path);
+              if (diskFiles.length >= 2) {
+                sharedPool = diskFiles;
+                get().setColumnMediaPool(slotKey || 'shortLoop', diskFiles, parentDir);
+              }
+            } catch {}
+          }
+        }
+      }
+
+      // 若整个批次还没有任何可用视频，弹出一次文件夹选择框挂载素材池
+      if (sharedPool.length === 0) {
+        const dir = await api.pickFolder();
+        if (!dir) return 0;
+        try {
+          const items = await api.listDirectory(dir, exts);
+          const diskFiles = items.filter((i) => !i.isDir).map((i) => i.path);
+          if (diskFiles.length === 0) {
+            alert('所选文件夹内未找到视频文件！');
+            return 0;
+          }
+          sharedPool = diskFiles;
+          get().setColumnMediaPool(slotKey || 'shortLoop', diskFiles, dir);
+        } catch {
+          return 0;
+        }
+      }
+
+      const touchedPaths: string[] = [];
+      let updatedCount = 0;
+
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
+        if (!tab) return;
+
+        // 确定目标行
+        const targetRowId = rowId || state.activeRowId || tab.rows[0]?.id;
+        const targetRows = allRows
+          ? state.selectedRowIds.length > 0
+            ? tab.rows.filter((r) => state.selectedRowIds.includes(r.id))
+            : tab.rows
+          : tab.rows.filter((r) => r.id === targetRowId);
+
+        for (const row of targetRows) {
+          if (isMainSlot) {
+            const prevVal = String(row.longVideo || '').trim();
+            const mainPool =
+              (tab.mediaPools?.['longVideo']?.files?.length || 0) >= 2
+                ? tab.mediaPools!['longVideo'].files.filter((p) => p && !isExcludedPath(p))
+                : sharedPool;
+            let candidates = mainPool.filter((p) => p !== prevVal);
+            if (candidates.length === 0) {
+              candidates = mainPool;
+            }
+            if (candidates.length > 0) {
+              const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+              row.longVideo = chosen;
+              touchedPaths.push(chosen);
+              updatedCount++;
+            }
+          } else if (slotKey) {
+            // 仅更换指定单个副视频槽位（如只换副1）：同时避开原视频 + 本行其他格子正在使用的视频
+            const prevVal = String((row as any)[slotKey] || '').trim();
+            const otherUsed = new Set<string>(
+              ALL_SUB_SLOTS.filter((k) => k !== slotKey)
+                .map((k) => String((row as any)[k] || '').trim())
+                .filter(Boolean)
+            );
+            const slotPool =
+              (tab.mediaPools?.[slotKey]?.files?.length || 0) >= 2
+                ? tab.mediaPools![slotKey].files
+                : sharedPool;
+
+            let candidates = slotPool.filter((p) => p !== prevVal && !otherUsed.has(p));
+            if (candidates.length === 0) {
+              candidates = slotPool.filter((p) => p !== prevVal);
+            }
+            if (candidates.length === 0) {
+              candidates = slotPool;
+            }
+            if (candidates.length > 0) {
+              const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+              (row as any)[slotKey] = chosen;
+              touchedPaths.push(chosen);
+              updatedCount++;
+            }
+          } else {
+            // 更换该行所有需要的副视频槽位（保证同行各格互不重复，且尽量全部换新不与原先相同）
+            const effLayout = row.layout || tab.layout || 'split2';
+            const effGrid = row.gridLayout || tab.gridLayout || null;
+            const neededSlots = getRequiredSubVideoSlots(effLayout, effGrid);
+            const usedInThisRow = new Set<string>();
+
+            for (const sKey of neededSlots) {
+              const prevVal = String((row as any)[sKey] || '').trim();
+              const slotPool =
+                (tab.mediaPools?.[sKey]?.files?.length || 0) >= 2
+                  ? tab.mediaPools![sKey].files
+                  : sharedPool;
+
+              let candidates = slotPool.filter((p) => p !== prevVal && !usedInThisRow.has(p));
+              if (candidates.length === 0) {
+                candidates = slotPool.filter((p) => !usedInThisRow.has(p));
+              }
+              if (candidates.length === 0) {
+                candidates = slotPool.filter((p) => p !== prevVal);
+              }
+              if (candidates.length === 0) {
+                candidates = slotPool;
+              }
+              if (candidates.length > 0) {
+                const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+                (row as any)[sKey] = chosen;
+                usedInThisRow.add(chosen);
+                touchedPaths.push(chosen);
+              }
+            }
+            updatedCount++;
+          }
+        }
+      });
+
+      if (touchedPaths.length > 0) {
+        get().probePaths(Array.from(new Set(touchedPaths)));
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return updatedCount;
+    },
+
+    excludeSubVideo: async (options) => {
+      const curState = get();
+      const curTab = curState.project.tabs.find((t) => t.id === curState.activeTabId) || curState.project.tabs[0];
+      if (!curTab) return { ok: false, error: '未找到当前标签页' };
+
+      const isMainSlot = options.slotKey === 'longVideo';
+      const roleLabel = isMainSlot ? '主视频' : '副视频';
+      const targetRowId = options.rowId || curState.activeRowId || curTab.rows[0]?.id;
+      const targetRow = curTab.rows.find((r) => r.id === targetRowId);
+      const targetPath = (
+        options.filePath ||
+        (targetRow ? String((targetRow as any)[options.slotKey] || '') : '')
+      ).trim();
+
+      if (!targetPath) {
+        alert('当前格子未填充视频素材，无需排除');
+        return { ok: false, error: '未指定要排除的文件' };
+      }
+
+      const fileName = targetPath.split(/[\\/]/).pop() || targetPath;
+
+      if (options.confirmPrompt !== false) {
+        const ok = window.confirm(
+          `确定要排除${roleLabel}【${fileName}】吗？\n\n` +
+          `• 物理移动：该文件将移动到所在文件夹下的【已排除】子目录\n` +
+          `• 永久剔除：从当前素材库中移除，后续自动补充/随机分配绝不再抽中\n` +
+          `• 自动换新：当前格子将立刻换入下一个可用${roleLabel}`
+        );
+        if (!ok) return { ok: false, error: '用户取消' };
+      }
+
+      // 主视频往往直接拖自文件夹而未提前挂载池，提前扫描同目录以便自动替补
+      let scannedMainCandidates: string[] = [];
+      if (isMainSlot) {
+        const existingPool = (curTab.mediaPools?.['longVideo']?.files || []).filter(
+          (p) => p && p.trim() !== targetPath && !p.includes('/已排除/') && !p.includes('\\已排除\\')
+        );
+        if (existingPool.length < 2) {
+          const parentDir = targetPath.replace(/[\\/][^\\/]+$/, '');
+          if (parentDir && parentDir !== targetPath) {
+            try {
+              const items = await api.listDirectory(parentDir, ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v']);
+              scannedMainCandidates = items
+                .filter((i) => !i.isDir)
+                .map((i) => i.path)
+                .filter((p) => p && p.trim() !== targetPath && !p.includes('/已排除/') && !p.includes('\\已排除\\'));
+            } catch {}
+          }
+        }
+      }
+
+      let res: api.ExcludeFileResult;
+      try {
+        res = await api.excludeFile(targetPath, '已排除');
+      } catch (err) {
+        const msg = (err as Error).message;
+        alert(`排除失败：${msg}`);
+        return { ok: false, error: msg };
+      }
+
+      let replacedWith = '';
+      const touchedPaths: string[] = [];
+
+      set((state) => {
+        // 1. 清理所有标签页 mediaPools 与 randomAssignConfig 中的 targetPath
+        for (const t of state.project.tabs) {
+          if (t.mediaPools) {
+            for (const poolKey of Object.keys(t.mediaPools)) {
+              if (t.mediaPools[poolKey]?.files) {
+                t.mediaPools[poolKey].files = t.mediaPools[poolKey].files.filter(
+                  (f) => f && f.trim() !== targetPath
+                );
+              }
+            }
+          }
+          if (t.randomAssignConfig?.subVideoFiles) {
+            t.randomAssignConfig.subVideoFiles = t.randomAssignConfig.subVideoFiles.filter(
+              (f) => f && f.trim() !== targetPath
+            );
+          }
+          const mainFiles = (t.randomAssignConfig as any)?.mainVideoFiles;
+          if (Array.isArray(mainFiles)) {
+            (t.randomAssignConfig as any).mainVideoFiles = mainFiles.filter(
+              (f: string) => f && f.trim() !== targetPath
+            );
+          }
+          if (t.randomAssignConfig?.mountedFolders) {
+            for (const mf of t.randomAssignConfig.mountedFolders) {
+              if (mf.files) {
+                mf.files = mf.files.filter((f) => f && f.trim() !== targetPath);
+              }
+            }
+          }
+          if (t.randomAssignConfig?.slotFiles) {
+            for (const k of Object.keys(t.randomAssignConfig.slotFiles)) {
+              if (t.randomAssignConfig.slotFiles[k]) {
+                t.randomAssignConfig.slotFiles[k] = t.randomAssignConfig.slotFiles[k].filter(
+                  (f) => f && f.trim() !== targetPath
+                );
+              }
+            }
+          }
+        }
+
+        const activeTab = state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
+        if (!activeTab) return;
+
+        // 2. 为目标行挑选替补素材
+        const row = activeTab.rows.find((r) => r.id === targetRowId);
+        if (row) {
+          if (isMainSlot) {
+            const poolFromTab = activeTab.mediaPools?.['longVideo']?.files || [];
+            const otherRowLongs = activeTab.rows.map((r) => r.longVideo).filter(Boolean);
+            const candidatePool = Array.from(
+              new Set([...poolFromTab, ...scannedMainCandidates, ...otherRowLongs])
+            ).filter(
+              (p) => p && p.trim() !== targetPath && !p.includes('/已排除/') && !p.includes('\\已排除\\')
+            );
+            const usedSubs = new Set<string>(
+              ALL_SUB_SLOTS.map((k) => String((row as any)[k] || '').trim()).filter(Boolean)
+            );
+            let candidates = candidatePool.filter((p) => !usedSubs.has(p));
+            if (candidates.length === 0) candidates = candidatePool;
+
+            if (candidates.length > 0) {
+              const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+              row.longVideo = chosen;
+              replacedWith = chosen;
+              touchedPaths.push(chosen);
+            } else {
+              row.longVideo = '';
+            }
+          } else {
+            const slotPool = (activeTab.mediaPools?.[options.slotKey]?.files || []).filter(
+              (p) => p && p.trim() !== targetPath
+            );
+            const otherPools: string[] = [];
+            for (const k of ALL_SUB_SLOTS) {
+              for (const f of activeTab.mediaPools?.[k]?.files || []) {
+                if (f && f.trim() !== targetPath) otherPools.push(f.trim());
+              }
+            }
+            if (activeTab.randomAssignConfig?.subVideoFiles) {
+              for (const f of activeTab.randomAssignConfig.subVideoFiles) {
+                if (f && f.trim() !== targetPath) otherPools.push(f.trim());
+              }
+            }
+            const candidatePool = Array.from(new Set(slotPool.length > 0 ? slotPool : otherPools)).filter(
+              (p) => p !== targetPath && !p.includes('/已排除/') && !p.includes('\\已排除\\')
+            );
+
+            const usedInRow = new Set<string>(
+              ALL_SUB_SLOTS.filter((k) => k !== options.slotKey)
+                .map((k) => String((row as any)[k] || '').trim())
+                .filter(Boolean)
+            );
+
+            let candidates = candidatePool.filter((p) => !usedInRow.has(p));
+            if (candidates.length === 0) candidates = candidatePool;
+
+            if (candidates.length > 0) {
+              const chosen = candidates[Math.floor(Math.random() * candidates.length)];
+              (row as any)[options.slotKey] = chosen;
+              replacedWith = chosen;
+              touchedPaths.push(chosen);
+            } else {
+              (row as any)[options.slotKey] = '';
+            }
+          }
+        }
+
+        // 3. 检查当前 tab 其他行中是否也刚好引用了刚被移走的 targetPath
+        for (const r of activeTab.rows) {
+          if (r.id === targetRowId) continue;
+          if (isMainSlot) {
+            if (String(r.longVideo || '').trim() === targetPath) {
+              r.longVideo = '';
+            }
+          } else {
+            for (const k of ALL_SUB_SLOTS) {
+              if (String((r as any)[k] || '').trim() === targetPath) {
+                (r as any)[k] = '';
+              }
+            }
+          }
+        }
+      });
+
+      if (touchedPaths.length > 0) {
+        get().probePaths(Array.from(new Set(touchedPaths)));
+      }
+      scheduleAutoSave(get().saveProjectNow);
+
+      return {
+        ok: true,
+        fileName: res.fileName,
+        replacedWith,
+      };
+    },
+
+    batchReplaceOverlayMedia: async ({ templateLayer, newFiles, scope = 'all' }) => {
+      const cleanFiles = newFiles.map((f) => f.trim()).filter(Boolean);
+      if (cleanFiles.length === 0) return 0;
+
+      const probedDims: Record<string, { width?: number; height?: number }> = {};
+      const curProbe = get().probeMap;
+      for (const f of cleanFiles) {
+        if (curProbe[f]?.width && curProbe[f]?.height) {
+          probedDims[f] = { width: curProbe[f].width, height: curProbe[f].height };
+        }
+      }
+
+      const missingProbe = cleanFiles.filter((f) => !probedDims[f]);
+      let freshProbed: Record<string, MediaInfo> = {};
+      if (missingProbe.length > 0) {
+        try {
+          freshProbed = await api.probeMediaPaths(missingProbe);
+          for (const [p, info] of Object.entries(freshProbed)) {
+            if (info && info.width > 0 && info.height > 0) {
+              probedDims[p] = { width: info.width, height: info.height };
+            }
+          }
+        } catch {
+          // 离线或测试环境下回退为保持原框尺寸
+        }
+      }
+
+      let updatedCount = 0;
+      set((state) => {
+        if (Object.keys(freshProbed).length > 0) {
+          Object.assign(state.probeMap, freshProbed);
+        }
+        const tab =
+          state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
+        if (!tab) return;
+        const targetRowIds =
+          scope === 'selected' && state.selectedRowIds.length > 0
+            ? new Set(state.selectedRowIds)
+            : null;
+
+        const res = batchReplaceOverlayMediaInRows({
+          rows: tab.rows,
+          presets: state.presets,
+          defaultPresetId: state.project.defaults.presetId,
+          templateLayer,
+          newFiles: cleanFiles,
+          targetRowIds,
+          probedDims,
+        });
+        updatedCount = res.updatedCount;
+      });
+
+      if (updatedCount > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return updatedCount;
+    },
+
+    clearColumn: (colKey) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const onlySelected = state.selectedRowIds.length > 0;
+        for (const row of tab.rows) {
+          if (onlySelected && !state.selectedRowIds.includes(row.id)) continue;
+          if (colKey.startsWith('text:')) row.texts[colKey.slice(5)] = '';
+          else (row as any)[colKey] = '';
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    reextractTitlesFromLongVideo: (rowIds) => {
+      let count = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const targetIds =
+          rowIds && rowIds.length > 0
+            ? rowIds
+            : state.selectedRowIds.length > 0
+            ? state.selectedRowIds
+            : null;
+
+        for (const row of tab.rows) {
+          if (targetIds && !targetIds.includes(row.id)) continue;
+          if (row.longVideo) {
+            const base = row.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+            const clean = cleanTitleFromFilename(row.longVideo) || base;
+            if (clean) {
+              row.texts = { ...row.texts, title: clean };
+              row.exportName = sanitizeFilename(clean);
+              syncCustomTitleLayersFromTitle(row, clean);
+              count++;
+            }
+          }
+        }
+      });
+      if (count > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return count;
+    },
+
+    batchSmartPunctuateTitles: (rowIds) => {
+      let count = 0;
+      const formatTitle = (raw: string) =>
+        hasRawFilenameArtifacts(raw)
+          ? cleanTitleFromFilename(raw) || raw
+          : ensureQuestionPunctuation(raw);
+
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const targetIds =
+          rowIds && rowIds.length > 0
+            ? rowIds
+            : state.selectedRowIds.length > 0
+            ? state.selectedRowIds
+            : null;
+
+        for (const row of tab.rows) {
+          if (targetIds && !targetIds.includes(row.id)) continue;
+          const rawTitle = (row.texts?.title || '').trim();
+          const fromVideo = row.longVideo ? cleanTitleFromFilename(row.longVideo) : '';
+          const baseTitle = rawTitle || fromVideo;
+          const nextTitle = baseTitle ? formatTitle(baseTitle) : '';
+
+          let rowChanged = false;
+          if (nextTitle && nextTitle !== (row.texts?.title ?? '')) {
+            const prevExport = (row.exportName || '').trim();
+            const isDerivedExport =
+              !prevExport ||
+              prevExport === rawTitle ||
+              prevExport === sanitizeFilename(rawTitle) ||
+              (fromVideo &&
+                (prevExport === fromVideo || prevExport === sanitizeFilename(fromVideo)));
+            row.texts = { ...row.texts, title: nextTitle };
+            if (isDerivedExport) {
+              row.exportName = sanitizeFilename(nextTitle);
+            }
+            rowChanged = true;
+          }
+
+          if (Array.isArray(row.customLayers)) {
+            for (const l of row.customLayers) {
+              if (
+                l &&
+                l.type === 'textCard' &&
+                !l.fixedText &&
+                (l.slot === 'title' ||
+                  l.id === 'layer-title' ||
+                  /^layer-title/i.test(String(l.id || ''))) &&
+                typeof l.defaultText === 'string' &&
+                l.defaultText.trim()
+              ) {
+                const nextLayerText = formatTitle(l.defaultText);
+                if (nextLayerText && nextLayerText !== l.defaultText) {
+                  l.defaultText = nextLayerText;
+                  rowChanged = true;
+                }
+              }
+            }
+          }
+
+          if (rowChanged) count++;
+        }
+      });
+      if (count > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return count;
+    },
+
+    toggleRowSelection: (id, isShift = false, isCtrl = false, isCheckbox = false) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+
+        const curIdx = tab.rows.findIndex((r) => r.id === id);
+        if (curIdx === -1) return;
+
+        // Shift 连续范围选中（支持复选框与行点击）
+        if (isShift && state.lastSelectedRowId) {
+          const fromIdx = tab.rows.findIndex((r) => r.id === state.lastSelectedRowId);
+          if (fromIdx !== -1) {
+            const start = Math.min(fromIdx, curIdx);
+            const end = Math.max(fromIdx, curIdx);
+            const idsInRange = tab.rows.slice(start, end + 1).map((r) => r.id);
+            state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...idsInRange]));
+            state.activeRowId = id;
+            state.lastSelectedRowId = id;
+            return;
+          }
+        }
+
+        if (isCheckbox) {
+          // 点击复选框本身：切换选中状态，不影响其他行的已有选中
+          if (state.selectedRowIds.includes(id)) {
+            state.selectedRowIds = state.selectedRowIds.filter((x) => x !== id);
+          } else {
+            state.selectedRowIds.push(id);
+          }
+          state.activeRowId = id;
+          state.lastSelectedRowId = id;
+          return;
+        }
+
+        if (isCtrl) {
+          if (state.selectedRowIds.includes(id)) {
+            state.selectedRowIds = state.selectedRowIds.filter((x) => x !== id);
+          } else {
+            state.selectedRowIds.push(id);
+          }
+          state.activeRowId = id;
+          state.lastSelectedRowId = id;
+          return;
+        }
+
+        // 普通单击行主体：单选并聚焦该行
+        state.selectedRowIds = [id];
+        state.activeRowId = id;
+        state.lastSelectedRowId = id;
+      });
+    },
+
+    selectAllRows: (select) => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (tab && select) {
+          state.selectedRowIds = tab.rows.map((r) => r.id);
+          if (tab.rows[0]) state.lastSelectedRowId = tab.rows[0].id;
+        } else {
+          state.selectedRowIds = [];
+        }
+      });
+    },
+
+    setSelectedRows: (ids) => {
+      set((state) => {
+        state.selectedRowIds = ids;
+        if (ids.length > 0) {
+          state.activeRowId = ids[0];
+          state.lastSelectedRowId = ids[0];
+        }
+      });
+    },
+
+    selectRowsByLayout: (layout, mode = 'replace') => {
+      let matchedCount = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab || !tab.rows.length) return;
+        const matchedIds = tab.rows
+          .filter((r) => (r.layout || tab.layout || 'split2') === layout)
+          .map((r) => r.id);
+
+        matchedCount = matchedIds.length;
+        if (matchedIds.length === 0) return;
+
+        if (mode === 'add') {
+          state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...matchedIds]));
+        } else if (mode === 'toggle') {
+          const currentSet = new Set(state.selectedRowIds);
+          const allSelected = matchedIds.every((id) => currentSet.has(id));
+          if (allSelected) {
+            state.selectedRowIds = state.selectedRowIds.filter((id) => !matchedIds.includes(id));
+          } else {
+            state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...matchedIds]));
+          }
+        } else {
+          // replace
+          state.selectedRowIds = matchedIds;
+        }
+
+        if (state.selectedRowIds.length > 0 && !state.selectedRowIds.includes(state.activeRowId || '')) {
+          state.activeRowId = state.selectedRowIds[0];
+          state.lastSelectedRowId = state.selectedRowIds[0];
+        }
+      });
+      return matchedCount;
+    },
+
+    selectRowsByRatio: (ratio, mode = 'replace') => {
+      let matchedCount = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab || !tab.rows.length) return;
+        const matchedIds = tab.rows
+          .filter((r) => (r.canvasRatio || tab.canvasRatio || '9:16') === ratio)
+          .map((r) => r.id);
+
+        matchedCount = matchedIds.length;
+        if (matchedIds.length === 0) return;
+
+        if (mode === 'add') {
+          state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...matchedIds]));
+        } else if (mode === 'toggle') {
+          const currentSet = new Set(state.selectedRowIds);
+          const allSelected = matchedIds.every((id) => currentSet.has(id));
+          if (allSelected) {
+            state.selectedRowIds = state.selectedRowIds.filter((id) => !matchedIds.includes(id));
+          } else {
+            state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...matchedIds]));
+          }
+        } else {
+          // replace
+          state.selectedRowIds = matchedIds;
+        }
+
+        if (state.selectedRowIds.length > 0 && !state.selectedRowIds.includes(state.activeRowId || '')) {
+          state.activeRowId = state.selectedRowIds[0];
+          state.lastSelectedRowId = state.selectedRowIds[0];
+        }
+      });
+      return matchedCount;
+    },
+
+    selectRowsByRange: (rangeStr, mode = 'replace') => {
+      let matchedCount = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab || !tab.rows.length || !rangeStr.trim()) return;
+        const indices = parseRangeString(rangeStr, tab.rows.length);
+        if (indices.length === 0) return;
+        const matchedIds = indices
+          .map((idx) => tab.rows[idx - 1]?.id)
+          .filter(Boolean) as string[];
+
+        matchedCount = matchedIds.length;
+        if (mode === 'add') {
+          state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...matchedIds]));
+        } else {
+          state.selectedRowIds = matchedIds;
+        }
+        if (matchedIds[0]) {
+          state.activeRowId = matchedIds[0];
+          state.lastSelectedRowId = matchedIds[0];
+        }
+      });
+      return matchedCount;
+    },
+
+    invertSelection: () => {
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const currentSet = new Set(state.selectedRowIds);
+        state.selectedRowIds = tab.rows.filter((r) => !currentSet.has(r.id)).map((r) => r.id);
+      });
+    },
+
+    fillDownSelected: () => {
+      const { selectedRowIds } = get();
+      if (selectedRowIds.length < 2) {
+        alert('请至少勾选 2 行以执行向下填充（以选中的首行为母本向下复制设置）');
+        return;
+      }
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+
+        // 找到所选中在表格中出现的最上方第一行作为母本
+        const selectedIndices = tab.rows
+          .map((r, i) => (selectedRowIds.includes(r.id) ? i : -1))
+          .filter((i) => i !== -1)
+          .sort((a, b) => a - b);
+
+        if (selectedIndices.length < 2) return;
+        const masterRow = tab.rows[selectedIndices[0]];
+        if (!masterRow) return;
+
+        for (let k = 1; k < selectedIndices.length; k++) {
+          const targetRow = tab.rows[selectedIndices[k]];
+          targetRow.presetId = masterRow.presetId;
+          targetRow.layout = masterRow.layout;
+          targetRow.canvasRatio = masterRow.canvasRatio;
+          targetRow.gridLayout = masterRow.gridLayout ? JSON.parse(JSON.stringify(masterRow.gridLayout)) : null;
+          targetRow.duration = masterRow.duration;
+          targetRow.longPosition = masterRow.longPosition;
+          targetRow.splitY = masterRow.splitY;
+          targetRow.splitFeather = masterRow.splitFeather;
+          targetRow.longFraming = { ...masterRow.longFraming };
+          targetRow.shortFraming = { ...masterRow.shortFraming };
+          targetRow.introFraming = masterRow.introFraming ? { ...masterRow.introFraming } : undefined;
+          targetRow.outroFraming = masterRow.outroFraming ? { ...masterRow.outroFraming } : undefined;
+          targetRow.longVolume = masterRow.longVolume;
+          targetRow.shortVolume = masterRow.shortVolume;
+          targetRow.shortIntroOutroVolume = masterRow.shortIntroOutroVolume;
+          targetRow.bgmVolume = masterRow.bgmVolume;
+          targetRow.shortLoopMode = masterRow.shortLoopMode;
+          targetRow.shortMultiMode = masterRow.shortMultiMode;
+          targetRow.longEnhance = masterRow.longEnhance ? { ...masterRow.longEnhance } : masterRow.longEnhance;
+          targetRow.shortEnhance = masterRow.shortEnhance ? { ...masterRow.shortEnhance } : masterRow.shortEnhance;
+          targetRow.pipX = masterRow.pipX;
+          targetRow.pipY = masterRow.pipY;
+          targetRow.pipW = masterRow.pipW;
+          targetRow.pipH = masterRow.pipH;
+          targetRow.pipBorderWidth = masterRow.pipBorderWidth;
+          targetRow.pipBorderColor = masterRow.pipBorderColor;
+          targetRow.pipSwapVideos = masterRow.pipSwapVideos;
+          targetRow.duetBgSource = masterRow.duetBgSource;
+          targetRow.duetBgColor = masterRow.duetBgColor;
+          targetRow.duetWindowY = masterRow.duetWindowY;
+          targetRow.duetWindowH = masterRow.duetWindowH;
+          targetRow.duetSplitX = masterRow.duetSplitX;
+          targetRow.duetSwapVideos = masterRow.duetSwapVideos;
+          targetRow.enableIntro = masterRow.enableIntro;
+          targetRow.enableOutro = masterRow.enableOutro;
+          targetRow.enableIntroOutro = masterRow.enableIntroOutro;
+          targetRow.introStage = masterRow.introStage;
+          targetRow.outroStage = masterRow.outroStage;
+          targetRow.stageFramingSync = masterRow.stageFramingSync;
+          targetRow.stageTransition = masterRow.stageTransition;
+          targetRow.stageTransDuration = masterRow.stageTransDuration;
+          targetRow.shortTransitionType = masterRow.shortTransitionType;
+          targetRow.shortTransitionDuration = masterRow.shortTransitionDuration;
+          if (masterRow.shortExtraClips && masterRow.shortExtraClips.length > 0) {
+            targetRow.shortExtraClips = JSON.parse(JSON.stringify(masterRow.shortExtraClips));
+            targetRow.shortLoopStart = masterRow.shortLoopStart;
+            targetRow.shortLoopEnd = masterRow.shortLoopEnd;
+          }
+          if (masterRow.bgm) {
+            targetRow.bgm = masterRow.bgm;
+          }
+        }
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    setActiveRow: (id) => {
+      set((state) => {
+        state.activeRowId = id;
+      });
+      if (id) {
+        const currentTab = get().project.tabs.find((t) => t.id === get().activeTabId);
+        const row = currentTab?.rows.find((r) => r.id === id);
+        if (row) {
+          const extraPaths = Array.isArray(row.shortExtraClips)
+            ? row.shortExtraClips.map((c) => c.path).filter(Boolean)
+            : [];
+          const needed = [
+            row.longVideo,
+            row.shortLoop,
+            ...extraPaths,
+            row.shortLoopRight,
+            row.shortLoop3,
+            row.shortLoop4,
+            row.shortLoop5,
+            row.shortIntro,
+            row.shortOutro,
+            row.bgm,
+          ].filter((p) => Boolean(p) && !get().probeMap[p!]) as string[];
+          if (needed.length > 0) {
+            get().probePaths(needed);
+          }
+        }
+      }
+    },
+
+    setPreviewTime: (t) => {
+      set((state) => {
+        state.previewTime = Math.max(0, t);
+      });
+    },
+
+    setSelectedLayerId: (id) => {
+      set((state) => {
+        state.selectedLayerId = id;
+      });
+    },
+
+    reloadPresets: async () => {
+      const presets = await api.fetchPresets();
+      set((state) => {
+        state.presets = mergeLoadedPresets(presets);
+      });
+    },
+
+    saveCurrentPreset: async (preset) => {
+      // 内置模板只读：第一次修改时自动另存为「我的模板」
+      const toSave: Preset = isBuiltinPreset(preset.id)
+        ? {
+            ...preset,
+            id: `preset-${nanoid(6)}`,
+            name: `${preset.name}（我的）`,
+            isBuiltin: false,
+            category: 'custom',
+          }
+        : preset;
+      const saved = await api.savePreset(toSave.id, toSave);
+      set((state) => {
+        const idx = state.presets.findIndex((p) => p.id === saved.id);
+        if (idx !== -1) state.presets[idx] = saved;
+        else state.presets.unshift(saved);
+      });
+      return saved;
+    },
+
+    updatePresetInMemory: (preset) => {
+      set((state) => {
+        const idx = state.presets.findIndex((p) => p.id === preset.id);
+        if (idx !== -1) state.presets[idx] = preset;
+        else state.presets.push(preset);
+      });
+    },
+
+    reloadTextStyles: async () => {
+      const styles = await api.fetchTextStyles();
+      set((state) => {
+        state.textStyles = styles;
+      });
+    },
+
+    saveTextStyle: async (tpl) => {
+      const saved = await api.saveTextStyle(tpl.id, tpl);
+      set((state) => {
+        const idx = state.textStyles.findIndex((s) => s.id === saved.id);
+        if (idx !== -1) state.textStyles[idx] = saved;
+        else state.textStyles.unshift(saved);
+      });
+      return saved;
+    },
+
+    deleteTextStyle: async (id) => {
+      await api.deleteTextStyle(id);
+      set((state) => {
+        state.textStyles = state.textStyles.filter((s) => s.id !== id);
+      });
+    },
+
+    importTemplates: async (json) => {
+      const { presets, textStyles, skipped } = parseTemplateFile(json, (kind) =>
+        kind === 'preset' ? `preset-${nanoid(6)}` : `style-${nanoid(6)}`
+      );
+      for (const p of presets) await get().saveCurrentPreset(p);
+      for (const s of textStyles) await get().saveTextStyle(s);
+      return { presets: presets.length, textStyles: textStyles.length, skipped };
+    },
+
+    probePaths: async (paths, force = false) => {
+      const unique = Array.from(new Set(paths.map((p) => (p || '').trim()).filter(Boolean)));
+      if (unique.length === 0) return;
+
+      // 优先探测尚未缓存的素材
+      const currentProbeMap = get().probeMap;
+      const currentProbing = get().probingPaths;
+      const toProbe = force
+        ? unique
+        : unique.filter((p) => {
+            const has = currentProbeMap[p] || currentProbeMap[p.replace(/\\/g, '/')] || currentProbeMap[p.replace(/\//g, '\\')];
+            const isProb = currentProbing[p] || currentProbing[p.replace(/\\/g, '/')] || currentProbing[p.replace(/\//g, '\\')];
+            return !has && !isProb;
+          });
+      const targets = toProbe.length > 0 ? toProbe : (force ? unique : unique.filter((p) => {
+        return !currentProbing[p] && !currentProbing[p.replace(/\\/g, '/')] && !currentProbing[p.replace(/\//g, '\\')];
+      }));
+      if (targets.length === 0) return;
+
+      set((state) => {
+        for (const p of targets) {
+          state.probingPaths[p] = true;
+          state.probingPaths[p.replace(/\\/g, '/')] = true;
+          state.probingPaths[p.replace(/\//g, '\\')] = true;
+        }
+      });
+
+      const CHUNK_SIZE = 8;
+      for (let i = 0; i < targets.length; i += CHUNK_SIZE) {
+        const chunk = targets.slice(i, i + CHUNK_SIZE);
+        try {
+          const res = await api.probeMediaPaths(chunk);
+          set((state) => {
+            const newMap = { ...state.probeMap };
+            for (const [k, v] of Object.entries(res)) {
+              newMap[k] = v;
+              newMap[k.replace(/\\/g, '/')] = v;
+              newMap[k.replace(/\//g, '\\')] = v;
+            }
+            state.probeMap = newMap;
+            for (const p of chunk) {
+              delete state.probingPaths[p];
+              delete state.probingPaths[p.replace(/\\/g, '/')];
+              delete state.probingPaths[p.replace(/\//g, '\\')];
+            }
+          });
+        } catch (err) {
+          console.error('Probe chunk failed:', err);
+          set((state) => {
+            for (const p of chunk) {
+              delete state.probingPaths[p];
+              delete state.probingPaths[p.replace(/\\/g, '/')];
+              delete state.probingPaths[p.replace(/\//g, '\\')];
+            }
+          });
+        }
+      }
+    },
+
+    updateProbeInfo: (path, partial) => {
+      if (!path) return;
+      set((state) => {
+        const existing = state.probeMap[path] || {
+          path,
+          durationSec: 0,
+          width: 1080,
+          height: 1920,
+          fps: 30,
+          hasAudio: true,
+        };
+        state.probeMap = {
+          ...state.probeMap,
+          [path]: { ...existing, ...partial },
+        };
+      });
+    },
+
+    setWatermarks: (wms) => {
+      set((state) => {
+        state.watermarks = wms;
+        state.project.watermarks = wms;
+      });
+      try {
+        localStorage.setItem('reels_watermarks', JSON.stringify(wms));
+      } catch {
+        // ignore
+      }
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    updateWatermark: (index, patch) => {
+      set((state) => {
+        if (state.watermarks[index]) {
+          state.watermarks[index] = { ...state.watermarks[index], ...patch };
+          state.project.watermarks = state.watermarks;
+        }
+      });
+      try {
+        localStorage.setItem('reels_watermarks', JSON.stringify(get().watermarks));
+      } catch {
+        // ignore
+      }
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    addWatermark: (item) => {
+      const newItem: WatermarkItem = {
+        id: `wm-${nanoid(6)}`,
+        enabled: true,
+        type: item?.type || 'text',
+        text: item?.text ?? 'AI Generated #CZ',
+        fontSize: item?.fontSize ?? 20,
+        color: item?.color ?? '#FFFFFF',
+        textOpacity: item?.textOpacity ?? 0.8,
+        bgColor: item?.bgColor ?? '#000000',
+        bgOpacity: item?.bgOpacity ?? 0.5,
+        position: item?.position ?? 'top-right',
+        x: item?.x ?? 0,
+        y: item?.y ?? 0,
+        imagePath: item?.imagePath ?? '',
+        imageScale: item?.imageScale ?? 100,
+        imageAnchor: item?.imageAnchor ?? 'center',
+        opacity: item?.opacity ?? 1.0,
+        flipH: item?.flipH ?? false,
+        flipV: item?.flipV ?? false,
+        ...item,
+      };
+      set((state) => {
+        state.watermarks.push(newItem);
+        state.project.watermarks = state.watermarks;
+      });
+      try {
+        localStorage.setItem('reels_watermarks', JSON.stringify(get().watermarks));
+      } catch {
+        // ignore
+      }
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    removeWatermark: (index) => {
+      set((state) => {
+        state.watermarks.splice(index, 1);
+        state.project.watermarks = state.watermarks;
+      });
+      try {
+        localStorage.setItem('reels_watermarks', JSON.stringify(get().watermarks));
+      } catch {
+        // ignore
+      }
+      scheduleAutoSave(get().saveProjectNow);
+    },
+  }))
+);
+
+let gestureActive = false;
+let deferredSaveFn: (() => Promise<void>) | null = null;
+
+function scheduleAutoSave(saveFn: () => Promise<void>) {
+  hasUnsavedServerChanges = true;
+  if (autoSaveTimer) {
+    clearTimeout(autoSaveTimer);
+    autoSaveTimer = null;
+  }
+  // 鼠标按住拖拽中（如拖分界线、拖图层、拖取景框）时，暂缓执行全量 JSON 序列化与落盘，待松开鼠标后再调度
+  if (gestureActive) {
+    deferredSaveFn = saveFn;
+    return;
+  }
+  deferredSaveFn = null;
+  autoSaveTimer = setTimeout(() => {
+    autoSaveTimer = null;
+    saveFn();
+  }, 400);
+}
+
+// 页面即将关闭或刷新时，若仍有未落盘到后端的编辑改动，执行最后一次实时状态持久化保护
+if (typeof window !== 'undefined') {
+  window.addEventListener('beforeunload', () => {
+    if (!hasUnsavedServerChanges) return;
+    try {
+      const proj = useStore.getState().project;
+      if (proj) {
+        const projName = proj.name || 'default';
+        localStorage.setItem('split_studio_active_project_id', projName);
+        localStorage.setItem('split_studio_project_backup', JSON.stringify(proj));
+        localStorage.setItem('split_studio_unsaved_backup_for', projName);
+      }
+    } catch {}
+  });
+}
+
+// ─── 撤销 / 重做：集中式历史记录（T002） ───────────────────────────────────
+
+/** 把历史中的某个工程状态恢复到 store，并修正界面上的当前标签页/行/选择 */
+function restoreProjectFromHistory(target: Project) {
+  suppressHistory++;
+  try {
+    useStore.setState((state) => {
+      state.project = target as any;
+      const tabs = target.tabs || [];
+      if (!tabs.some((t) => t.id === state.activeTabId)) {
+        state.activeTabId = tabs[0]?.id || 'tab-default';
+      }
+      const tab = tabs.find((t) => t.id === state.activeTabId);
+      const rowIds = new Set((tab?.rows || []).map((r) => r.id));
+      if (!state.activeRowId || !rowIds.has(state.activeRowId)) {
+        state.activeRowId = tab?.rows[0]?.id || null;
+      }
+      state.selectedRowIds = state.selectedRowIds.filter((id) => rowIds.has(id));
+      if (target.watermarks) {
+        state.watermarks = target.watermarks as any;
+      }
+      state.canUndo = editHistory.canUndo;
+      state.canRedo = editHistory.canRedo;
+    });
+  } finally {
+    suppressHistory--;
+  }
+  scheduleAutoSave(useStore.getState().saveProjectNow);
+}
+
+// 每次 store 变化后检查 project 是否被编辑；被编辑则自动记入历史。
+// 新增的任何功能只要改动 project，都会自动获得撤销能力，无需手动调用。
+useStore.subscribe((state, prev) => {
+  if (state.project === prev.project) return;
+  if (pendingHistoryReset) {
+    pendingHistoryReset = false;
+    editHistory.clear();
+  } else if (suppressHistory === 0 && isMeaningfulChange(prev.project, state.project)) {
+    editHistory.record(prev.project);
+  }
+  if (state.canUndo !== editHistory.canUndo || state.canRedo !== editHistory.canRedo) {
+    useStore.setState((s) => {
+      s.canUndo = editHistory.canUndo;
+      s.canRedo = editHistory.canRedo;
+    });
+  }
+});
+
+// 手势合并：鼠标/触控从按下到抬起期间的所有改动算一步（拖分界线、拖取景、拖滑块…）。
+// 采用捕获阶段全局监听，任何组件的拖拽都自动生效；按下时若上一次手势未正常结束（例如在窗口外松开），先自动结束。
+if (typeof window !== 'undefined') {
+  const endGesture = () => {
+    if (!gestureActive) return;
+    gestureActive = false;
+    editHistory.endGesture();
+    if (deferredSaveFn) {
+      const fn = deferredSaveFn;
+      deferredSaveFn = null;
+      scheduleAutoSave(fn);
+    }
+  };
+  window.addEventListener(
+    'pointerdown',
+    () => {
+      endGesture();
+      gestureActive = true;
+      editHistory.beginGesture();
+    },
+    true
+  );
+  window.addEventListener('pointerup', endGesture, true);
+  window.addEventListener('pointercancel', endGesture, true);
+  window.addEventListener('blur', endGesture);
+}
