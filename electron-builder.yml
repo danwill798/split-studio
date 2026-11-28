@@ -1,6 +1,7 @@
 appId: com.splitstudio.app
 productName: Split Studio
 artifactName: Split-Studio-${version}-${os}-${arch}.${ext}
+publish: null
 directories:
   app: app
   output: release
@@ -30,6 +31,8 @@ nsis:
 mac:
   category: public.app-category.video
   identity: null
+  hardenedRuntime: false
+  gatekeeperAssess: false
   target:
     - target: dmg
       arch:
@@ -37,3 +40,5 @@ mac:
         - x64
 dmg:
   artifactName: Split-Studio-${version}-mac-${arch}.${ext}
+  sign: false
+  writeUpdateInfo: false

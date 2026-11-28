@@ -39,6 +39,8 @@ const appPkg = {
   name: 'split-studio',
   version: rootPkg.version || '1.0.0',
   description: 'Split Studio lightweight desktop release',
+  author: 'Split Studio Contributors',
+  repository: 'https://github.com/danwill798/split-studio',
   license: 'MIT',
   main: 'electron/main.cjs',
   dependencies: {

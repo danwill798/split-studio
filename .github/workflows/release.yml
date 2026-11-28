@@ -29,7 +29,16 @@ jobs:
         run: npm run build:app
 
       - name: Package Windows installers (NSIS + ZIP)
-        run: npx electron-builder --win --config electron-builder.yml
+        shell: pwsh
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          npx electron-builder --win --config electron-builder.yml --publish never 2>&1 | Tee-Object -FilePath eb-win.log
+          $rc = $LASTEXITCODE
+          if ($rc -ne 0) {
+            node -e "const fs=require('fs');const lines=fs.readFileSync('eb-win.log','utf8').trim().split(/\r?\n/).slice(-25).join('%0A');console.log('::error::electron-builder win failed:%0A'+lines);"
+            exit $rc
+          }
 
       - name: Upload Windows artifacts
         uses: actions/upload-artifact@v4
@@ -58,7 +67,17 @@ jobs:
         run: npm run build:app
 
       - name: Package macOS installers (arm64 + x64 DMG)
-        run: npx electron-builder --mac --config electron-builder.yml
+        shell: bash
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: |
+          set +e
+          npx electron-builder --mac --config electron-builder.yml --publish never 2>&1 | tee eb-mac.log
+          rc=${PIPESTATUS[0]}
+          if [ "$rc" -ne 0 ]; then
+            node -e "const fs=require('fs');const lines=fs.readFileSync('eb-mac.log','utf8').trim().split(/\r?\n/).slice(-25).join('%0A');console.log('::error::electron-builder mac failed:%0A'+lines);"
+            exit "$rc"
+          fi
 
       - name: Upload macOS artifacts
         uses: actions/upload-artifact@v4
