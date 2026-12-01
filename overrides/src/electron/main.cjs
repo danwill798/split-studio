@@ -1,4 +1,5 @@
 const { app, BrowserWindow, Menu, ipcMain, dialog, shell } = require('electron');
+const fs = require('fs');
 const path = require('path');
 const { pathToFileURL } = require('url');
 
@@ -201,6 +202,7 @@ async function createApp() {
     return;
   }
 
+  const appIconPath = path.join(envInfo.resourcesDir, 'icon.png');
   mainWindow = new BrowserWindow({
     width: 1480,
     height: 920,
@@ -209,6 +211,7 @@ async function createApp() {
     title: 'Split Studio - 批量上下分屏视频工具',
     backgroundColor: '#090d16',
     autoHideMenuBar: true,
+    ...(fs.existsSync(appIconPath) ? { icon: appIconPath } : {}),
     webPreferences: {
       preload: path.join(__dirname, 'preload.cjs'),
       contextIsolation: true,
@@ -296,8 +299,24 @@ ipcMain.handle('dialog:openFiles', async (event, options = {}) => {
 });
 
 ipcMain.handle('shell:openPath', async (event, targetPath) => {
-  if (!targetPath || typeof targetPath !== 'string') return '';
-  return shell.openPath(targetPath);
+  if (!targetPath || typeof targetPath !== 'string') return 'Invalid path';
+  const trimmed = targetPath.trim().replace(/^"+|"+$/g, '').trim();
+  if (!trimmed || /[\x00-\x1F]/.test(trimmed) || /^(\\\\|\/\/)/.test(trimmed)) {
+    return 'Invalid or network path';
+  }
+  const resolved = path.resolve(trimmed);
+  if (/^(\\\\|\/\/)/.test(resolved)) {
+    return 'Invalid or network path';
+  }
+  try {
+    const stat = fs.statSync(resolved);
+    if (!stat.isDirectory()) {
+      return 'Invalid or non-directory path';
+    }
+  } catch {
+    return 'Invalid or non-directory path';
+  }
+  return shell.openPath(resolved);
 });
 
 app.whenReady().then(createApp).catch((err) => {

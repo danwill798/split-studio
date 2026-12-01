@@ -236,6 +236,35 @@ Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }
 `;
 
+export function validateOpenFolderPath(
+  rawPath: unknown
+): { ok: true; resolved: string } | { ok: false; error: string } {
+  if (typeof rawPath !== 'string') {
+    return { ok: false, error: 'Missing or invalid path parameter' };
+  }
+  const trimmed = rawPath.trim().replace(/^"+|"+$/g, '').trim();
+  if (!trimmed || /[\x00-\x1F]/.test(trimmed)) {
+    return { ok: false, error: 'Invalid folder path' };
+  }
+  if (/^(\\\\|\/\/)/.test(trimmed)) {
+    return { ok: false, error: 'Network UNC paths are not allowed' };
+  }
+  const resolved = path.resolve(trimmed);
+  if (/^(\\\\|\/\/)/.test(resolved)) {
+    return { ok: false, error: 'Network UNC paths are not allowed' };
+  }
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    return { ok: false, error: 'Path not found' };
+  }
+  if (!stat.isDirectory()) {
+    return { ok: false, error: 'Target path must be a directory' };
+  }
+  return { ok: true, resolved };
+}
+
 export const fsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.post<{ Body: { dir: string; exts?: string[]; recursive?: boolean } }>(
     '/api/fs/list',
@@ -644,23 +673,23 @@ $owner.Dispose()
     return { path: picked && fs.existsSync(picked) ? picked : null };
   });
 
-  fastify.post<{ Body: { path: string } }>('/api/fs/open-folder', async (req) => {
-    const targetPath = req.body?.path;
-    if (targetPath && fs.existsSync(targetPath)) {
-      try {
-        const cmd =
-          process.platform === 'win32'
-            ? 'explorer.exe'
-            : process.platform === 'darwin'
-            ? 'open'
-            : 'xdg-open';
-        spawn(cmd, [targetPath], { detached: true, stdio: 'ignore' });
-        return { ok: true };
-      } catch (err) {
-        return { ok: false, error: (err as Error).message };
-      }
+  fastify.post<{ Body: { path: string } }>('/api/fs/open-folder', async (req, reply) => {
+    const check = validateOpenFolderPath(req.body?.path);
+    if (!check.ok) {
+      return reply.status(400).send({ ok: false, error: check.error });
     }
-    return { ok: false, error: 'Path not found' };
+    try {
+      const cmd =
+        process.platform === 'win32'
+          ? 'explorer.exe'
+          : process.platform === 'darwin'
+          ? 'open'
+          : 'xdg-open';
+      spawn(cmd, [check.resolved], { detached: true, stdio: 'ignore' });
+      return { ok: true };
+    } catch (err) {
+      return reply.status(500).send({ ok: false, error: (err as Error).message });
+    }
   });
 
   fastify.post<{ Body: { paths?: string[] } }>('/api/fs/exists', async (req) => {

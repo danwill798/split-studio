@@ -246,7 +246,10 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
       }
       const absPath = path.join(stickerCacheDir, `fluent-${name}.svg`);
       if (!fs.existsSync(absPath) || fs.statSync(absPath).size === 0) {
-        writeFileAtomic(absPath, buildStandaloneSvg(icon.body, icon.width, icon.height, 512));
+        writeFileAtomic(
+          absPath,
+          sanitizeSvgMarkup(buildStandaloneSvg(icon.body, icon.width, icon.height, 512))
+        );
       }
       return { src: `data/sticker-cache/fluent-${name}.svg`, width: 512, height: 512 };
     }

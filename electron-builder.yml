@@ -17,19 +17,26 @@ extraResources:
     to: LICENSE
   - from: THIRD-PARTY-LICENSES.txt
     to: THIRD-PARTY-LICENSES.txt
+  - from: build/icon.png
+    to: icon.png
 win:
   target:
     - nsis
     - zip
-  signAndEditExecutable: false
+  icon: build/icon.ico
+  signExecutable: false
 nsis:
   oneClick: false
   allowToChangeInstallationDirectory: true
   createDesktopShortcut: true
   createStartMenuShortcut: true
+  installerIcon: build/icon.ico
+  uninstallerIcon: build/icon.ico
+  installerHeaderIcon: build/icon.ico
   artifactName: Split-Studio-${version}-win-${arch}-Setup.${ext}
 mac:
   category: public.app-category.video
+  icon: build/icon.icns
   identity: null
   hardenedRuntime: false
   gatekeeperAssess: false

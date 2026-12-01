@@ -1103,7 +1103,13 @@ export function buildFfmpegArgs(
         targetY = pip.y;
       } else {
         const bw = Math.max(0, Math.round(pip.borderWidth / 2) * 2);
-        const bColor = (pip.borderColor || '#ffffff').replace('#', '0x');
+        const rawBorder = (pip.borderColor || '#ffffff').trim();
+        const safeBorderHex = /^#[0-9a-fA-F]{6}$/.test(rawBorder)
+          ? rawBorder.toLowerCase()
+          : /^#[0-9a-fA-F]{3}$/.test(rawBorder)
+          ? `#${rawBorder[1]}${rawBorder[1]}${rawBorder[2]}${rawBorder[2]}${rawBorder[3]}${rawBorder[3]}`.toLowerCase()
+          : '#ffffff';
+        const bColor = safeBorderHex.replace('#', '0x');
 
         if (bw > 0) {
           const padW = pip.w + bw * 2;

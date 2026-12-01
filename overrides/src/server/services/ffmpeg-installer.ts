@@ -77,20 +77,50 @@ function runCommand(cmd: string, args: string[], timeoutMs = 120000): Promise<{ 
   });
 }
 
+const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
+
+function isAllowedDownloadUrl(rawUrl: string, allowTestUrl: boolean): boolean {
+  let u: URL;
+  try {
+    u = new URL(rawUrl);
+  } catch {
+    return false;
+  }
+  if (u.protocol === 'https:') return true;
+  if (
+    allowTestUrl &&
+    u.protocol === 'http:' &&
+    (u.hostname === '127.0.0.1' || u.hostname === 'localhost')
+  ) {
+    return true;
+  }
+  return false;
+}
+
 async function downloadFileWithProgress(
   url: string,
   destPath: string,
   signal: AbortSignal,
   progressStart: number,
   progressSpan: number,
-  label: string
+  label: string,
+  allowTestUrl = false
 ): Promise<void> {
+  if (!isAllowedDownloadUrl(url, allowTestUrl)) {
+    throw new Error(`不允许的下载地址或协议（仅支持 HTTPS）: ${url}`);
+  }
   const res = await fetch(url, { signal, redirect: 'follow' });
+  if (res.url && !isAllowedDownloadUrl(res.url, allowTestUrl)) {
+    throw new Error(`下载重定向至非 HTTPS 不安全地址，已拒绝: ${res.url}`);
+  }
   if (!res.ok || !res.body) {
     throw new Error(`HTTP ${res.status} (${url})`);
   }
 
   const totalBytes = Number(res.headers.get('content-length') || 0);
+  if (totalBytes > MAX_DOWNLOAD_BYTES) {
+    throw new Error(`安装包体积异常过大 (${totalBytes} bytes)，已拒绝下载`);
+  }
   let downloadedBytes = 0;
 
   fs.mkdirSync(path.dirname(destPath), { recursive: true });
@@ -98,10 +128,17 @@ async function downloadFileWithProgress(
   const bodyStream = Readable.fromWeb(res.body as any);
 
   await new Promise<void>((resolve, reject) => {
+    let settled = false;
+    const rejectOnce = (err: Error) => {
+      if (settled) return;
+      settled = true;
+      signal.removeEventListener('abort', onAbort);
+      reject(err);
+    };
     const onAbort = () => {
       bodyStream.destroy();
       writeStream.destroy();
-      reject(new Error('用户已取消下载'));
+      rejectOnce(new Error('用户已取消下载'));
     };
     if (signal.aborted) {
       onAbort();
@@ -111,6 +148,12 @@ async function downloadFileWithProgress(
 
     bodyStream.on('data', (chunk: Buffer) => {
       downloadedBytes += chunk.length;
+      if (downloadedBytes > MAX_DOWNLOAD_BYTES) {
+        bodyStream.destroy();
+        writeStream.destroy();
+        rejectOnce(new Error('下载体积超过 500MB 安全上限，已中止'));
+        return;
+      }
       const downloadedMB = Number((downloadedBytes / (1024 * 1024)).toFixed(1));
       const totalMB = totalBytes > 0 ? Number((totalBytes / (1024 * 1024)).toFixed(1)) : 0;
       const ratio = totalBytes > 0 ? Math.min(1, downloadedBytes / totalBytes) : 0;
@@ -128,24 +171,40 @@ async function downloadFileWithProgress(
     });
 
     bodyStream.on('error', (err) => {
-      signal.removeEventListener('abort', onAbort);
       writeStream.destroy();
-      reject(err);
+      rejectOnce(err as Error);
     });
 
     writeStream.on('error', (err) => {
-      signal.removeEventListener('abort', onAbort);
       bodyStream.destroy();
-      reject(err);
+      rejectOnce(err as Error);
     });
 
     writeStream.on('finish', () => {
+      if (settled) return;
+      settled = true;
       signal.removeEventListener('abort', onAbort);
       resolve();
     });
 
     bodyStream.pipe(writeStream);
   });
+}
+
+async function assertSafeZipEntries(zipPath: string, listCmd: string, listArgs: string[]): Promise<void> {
+  try {
+    const listRes = await runCommand(listCmd, listArgs, 30000);
+    if (listRes.code !== 0) return;
+    for (const rawLine of listRes.stdout.split(/\r?\n/)) {
+      const entry = rawLine.trim();
+      if (!entry) continue;
+      if (/^([\\/]|[A-Za-z]:)/.test(entry) || entry.split(/[\\/]/).includes('..')) {
+        throw new Error(`检测到压缩包存在越界路径条目，已中止解压: ${entry}`);
+      }
+    }
+  } catch (err) {
+    if ((err as Error).message.includes('越界路径条目')) throw err;
+  }
 }
 
 async function extractZip(zipPath: string, destDir: string): Promise<void> {
@@ -162,6 +221,8 @@ async function extractZip(zipPath: string, destDir: string): Promise<void> {
     );
     const tarCmd = fs.existsSync(tarExe) ? tarExe : 'tar';
     const psCmd = fs.existsSync(psExe) ? psExe : 'powershell.exe';
+
+    await assertSafeZipEntries(zipPath, tarCmd, ['-tf', zipPath]);
 
     try {
       const tarRes = await runCommand(tarCmd, ['-xf', zipPath, '-C', destDir], 180000);
@@ -186,6 +247,7 @@ async function extractZip(zipPath: string, destDir: string): Promise<void> {
     return;
   }
 
+  await assertSafeZipEntries(zipPath, '/usr/bin/unzip', ['-Z1', zipPath]);
   const unzipRes = await runCommand('/usr/bin/unzip', ['-o', zipPath, '-d', destDir], 180000);
   if (unzipRes.code !== 0) {
     throw new Error(`解压压缩包失败: ${unzipRes.stderr || 'unzip failed'}`);
@@ -204,6 +266,7 @@ function findFilesRecursive(dir: string, targetNames: Set<string>): Map<string, 
       continue;
     }
     for (const e of entries) {
+      if (e.isSymbolicLink()) continue;
       const full = path.join(cur, e.name);
       if (e.isDirectory()) {
         stack.push(full);
@@ -300,7 +363,8 @@ async function performInstall(opts?: { overrideUrl?: string }): Promise<void> {
             signal,
             0,
             85,
-            i === 0 ? 'FFmpeg 引擎包' : 'FFmpeg 备用镜像包'
+            i === 0 ? 'FFmpeg 引擎包' : 'FFmpeg 备用镜像包',
+            allowTestUrl
           );
           lastErr = null;
           break;
@@ -353,10 +417,22 @@ async function performInstall(opts?: { overrideUrl?: string }): Promise<void> {
       throw new Error(`解压后未找到 ${ffmpegName} 或 ${ffprobeName}`);
     }
 
+    const realExtract = fs.realpathSync(extractDir);
+    const realPrefix = realExtract.endsWith(path.sep) ? realExtract : realExtract + path.sep;
+    const realFfmpeg = fs.realpathSync(foundFfmpeg);
+    const realFfprobe = fs.realpathSync(foundFfprobe);
+    const startsWithPrefix = (target: string, prefix: string) =>
+      process.platform === 'win32'
+        ? target.toLowerCase().startsWith(prefix.toLowerCase())
+        : target.startsWith(prefix);
+    if (!startsWithPrefix(realFfmpeg, realPrefix) || !startsWithPrefix(realFfprobe, realPrefix)) {
+      throw new Error('解压后的可执行文件路径越界，已拒绝安装');
+    }
+
     const destFfmpeg = path.join(binDir, ffmpegName);
     const destFfprobe = path.join(binDir, ffprobeName);
-    installBinaryAtomic(foundFfmpeg, destFfmpeg);
-    installBinaryAtomic(foundFfprobe, destFfprobe);
+    installBinaryAtomic(realFfmpeg, destFfmpeg);
+    installBinaryAtomic(realFfprobe, destFfprobe);
 
     setStatus({ state: 'verifying', percent: 94, message: '正在校验 FFmpeg 与硬件加速支持...' });
     const ffVer = await runCommand(destFfmpeg, ['-version'], 10000);

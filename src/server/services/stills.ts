@@ -3,8 +3,45 @@ import fs from 'fs';
 import path from 'path';
 import { StillLayer, WatermarkItem } from '../../shared/types.js';
 import { resolveMediaDiskPath } from '../routes/media.js';
+import { sanitizeSvgMarkup } from '../routes/stickers.js';
 import { sanitizePrimaryFontFamily } from '../security.js';
 import { cacheDir as baseCacheDir, resourcesDir } from './storage.js';
+
+const ALLOWED_STILL_IMAGE_EXTS = new Set([
+  '.png',
+  '.jpg',
+  '.jpeg',
+  '.webp',
+  '.gif',
+  '.bmp',
+  '.svg',
+  '.avif',
+  '.ico',
+]);
+
+function readSafeImageDataUri(rawPath: string): string | null {
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(rawPath);
+  } catch {
+    return null;
+  }
+  if (!stat.isFile()) return null;
+  const ext = path.extname(rawPath).toLowerCase();
+  if (!ALLOWED_STILL_IMAGE_EXTS.has(ext)) return null;
+  try {
+    if (ext === '.svg') {
+      const cleanSvg = sanitizeSvgMarkup(fs.readFileSync(rawPath, 'utf8'));
+      return `data:image/svg+xml;base64,${Buffer.from(cleanSvg, 'utf8').toString('base64')}`;
+    }
+    const sub = ext.slice(1);
+    const mime = sub === 'jpg' ? 'jpeg' : sub;
+    const base64 = fs.readFileSync(rawPath).toString('base64');
+    return `data:image/${mime};base64,${base64}`;
+  } catch {
+    return null;
+  }
+}
 
 export interface ElectronStillRenderRequest {
   kind: 'card' | 'watermark' | 'svg';
@@ -221,18 +258,12 @@ export async function renderCardStill(
       !layer.customIconSrc.startsWith('http')
     ) {
       const resolvedIcon = resolveMediaDiskPath(layer.customIconSrc);
-      if (fs.existsSync(resolvedIcon)) {
-        try {
-          const ext = path.extname(resolvedIcon).toLowerCase().slice(1) || 'png';
-          const mime = ext === 'svg' ? 'svg+xml' : ext === 'jpg' ? 'jpeg' : ext;
-          const base64 = fs.readFileSync(resolvedIcon).toString('base64');
-          preparedLayer = {
-            ...layer,
-            customIconSrc: `data:image/${mime};base64,${base64}`,
-          };
-        } catch {
-          // ignore
-        }
+      const safeDataUri = readSafeImageDataUri(resolvedIcon);
+      if (safeDataUri) {
+        preparedLayer = {
+          ...layer,
+          customIconSrc: safeDataUri,
+        };
       }
     }
 
@@ -265,16 +296,13 @@ export async function renderWatermarkStill(
   }
 
   const preparedWatermarks = active.map((wm) => {
-    if (wm.type === 'image' && wm.imagePath && fs.existsSync(wm.imagePath)) {
-      try {
-        const ext = path.extname(wm.imagePath).slice(1) || 'png';
-        const base64 = fs.readFileSync(wm.imagePath).toString('base64');
+    if (wm.type === 'image' && wm.imagePath) {
+      const safeDataUri = readSafeImageDataUri(wm.imagePath);
+      if (safeDataUri) {
         return {
           ...wm,
-          imagePath: `data:image/${ext};base64,${base64}`,
+          imagePath: safeDataUri,
         };
-      } catch {
-        return wm;
       }
     }
     return wm;
@@ -318,10 +346,18 @@ export async function rasterizeSvgToPng(
   targetW = 512,
   targetH = 512
 ): Promise<string> {
+  if (path.extname(svgDiskPath).toLowerCase() !== '.svg') {
+    throw new Error(`仅支持光栅化 .svg 文件: ${svgDiskPath}`);
+  }
+  const st = fs.statSync(svgDiskPath);
+  if (!st.isFile()) {
+    throw new Error(`目标路径不是有效的 SVG 文件: ${svgDiskPath}`);
+  }
   if (!fs.existsSync(stillsCacheDir)) {
     fs.mkdirSync(stillsCacheDir, { recursive: true });
   }
-  const svgBuf = fs.readFileSync(svgDiskPath);
+  const cleanSvg = sanitizeSvgMarkup(fs.readFileSync(svgDiskPath, 'utf8'));
+  const svgBuf = Buffer.from(cleanSvg, 'utf8');
   const w = Math.max(32, Math.min(2048, Math.round(targetW)));
   const h = Math.max(32, Math.min(2048, Math.round(targetH)));
   const hash = crypto

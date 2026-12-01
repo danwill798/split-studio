@@ -3,6 +3,16 @@ app/
 release/
 stage/
 .smoke-tmp/
+.smoke-diag/
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+__pycache__/
+*.pyc
 *.log
 .DS_Store
 Thumbs.db
