@@ -104,9 +104,18 @@ jobs:
           name: Split Studio ${{ github.ref_name }}
           generate_release_notes: true
           body: |
-            ## 🎉 Split Studio 桌面正式版
+            ## 🎉 Split Studio 桌面版 (${{ github.ref_name }})
 
             面向普通用户的轻量级批量竖屏分屏剪辑工具（支持 Windows 与 macOS），首次启动支持**一键自动下载配置 FFmpeg**，开箱即用。
+
+            > 📝 完整更新内容请参阅 [CHANGELOG.md](CHANGELOG.md)
+
+            ### ✨ 本版亮点 (v1.1.0)
+            - **🐛 修复 GPU 硬解导出毛玻璃花屏**：修复启用 NVIDIA NVENC (`-hwaccel cuda`) 时，半平面 `nv12` 进入 `boxblur` 导致毛玻璃背景左灰右绿的问题，预览与导出成片 100% 一致。
+            - **🧠 AI 离线智能人脸构图**：内置 BlazeFace 离线模型，支持一键批量对齐人物构图并自动避让标题卡。
+            - **🎨 纯色背景、多格视窗、我的素材库与组合模板**：对播/多格视窗支持纯色或毛玻璃背景，贴纸抽屉支持挂载本地常用素材目录与复用覆层组合模板。
+            - **🤖 可选本地 MCP 外部 AI 控制接口**：设置中默认关闭，支持按需开启协同编排与实时热刷新。
+            - **🛡️ 安全加固**：启用 Electron `sandbox: true`、修复依赖审计漏洞并强化媒体/MCP 路径校验与边界防护。
 
             ### 📥 下载说明
             - **Windows 安装版（推荐）**：`Split-Studio-*-win-x64-Setup.exe`

@@ -14,6 +14,8 @@ import {
   Cpu,
   ChevronDown,
   ChevronRight,
+  Plug,
+  Copy,
 } from 'lucide-react';
 
 export const SettingsDialog: React.FC = () => {
@@ -30,6 +32,8 @@ export const SettingsDialog: React.FC = () => {
   const [autoDateFolder, setAutoDateFolder] = useState(true);
   const [includeIndex, setIncludeIndex] = useState(true);
   const [indexFormat, setIndexFormat] = useState<'pad3' | 'pad2' | 'num' | 'dot'>('pad3');
+  const [mcpEnabled, setMcpEnabled] = useState(false);
+  const [copiedMcpTip, setCopiedMcpTip] = useState('');
   const [showAdvancedToolchain, setShowAdvancedToolchain] = useState(false);
 
   const [checkResult, setCheckResult] = useState<any>(null);
@@ -62,6 +66,8 @@ export const SettingsDialog: React.FC = () => {
         savedIdx !== null ? savedIdx === 'true' : (settings?.includeIndex ?? true)
       );
       setIndexFormat(savedFmt || settings?.indexFormat || 'pad3');
+      setMcpEnabled(Boolean(settings?.mcpEnabled));
+      setCopiedMcpTip('');
     }
   }, [dialogs.settings, settings, project?.outputDir]);
 
@@ -105,6 +111,7 @@ export const SettingsDialog: React.FC = () => {
         autoDateFolder,
         includeIndex,
         indexFormat,
+        mcpEnabled,
         outputDir,
       });
 
@@ -607,6 +614,151 @@ export const SettingsDialog: React.FC = () => {
                 </div>
               )}
             </div>
+          </div>
+
+          {/* 区域 3：MCP 外部 AI 控制接口（按需开关，默认关闭） */}
+          <div
+            style={{
+              background: '#181832',
+              border: mcpEnabled ? '1px solid rgba(52, 211, 153, 0.35)' : '1px solid #26264a',
+              borderRadius: 10,
+              padding: '14px 16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Plug size={15} color={mcpEnabled ? '#34d399' : '#94a3b8'} />
+                <span style={{ fontWeight: 700, fontSize: 13.5, color: '#e2e8f0' }}>
+                  4. MCP 外部 AI 控制接口（按需开关）
+                </span>
+              </div>
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 700,
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  background: mcpEnabled ? 'rgba(16, 185, 129, 0.16)' : 'rgba(100, 116, 139, 0.18)',
+                  color: mcpEnabled ? '#34d399' : '#94a3b8',
+                  border: mcpEnabled ? '1px solid rgba(52, 211, 153, 0.35)' : '1px solid rgba(148, 163, 184, 0.25)',
+                }}
+              >
+                {mcpEnabled ? '● 已开启 · 仅本机可连' : '○ 已关闭（默认）'}
+              </span>
+            </div>
+
+            <label
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 8,
+                fontSize: 12.5,
+                color: '#e2e8f0',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={mcpEnabled}
+                onChange={(e) => setMcpEnabled(e.target.checked)}
+                style={{ width: 15, height: 15, accentColor: '#10b981', cursor: 'pointer' }}
+              />
+              <span>启用本地 MCP 接口（允许外部 AI 精准读写工程/任务、渲染预览帧自检并实时同步到界面）</span>
+            </label>
+
+            <div style={{ fontSize: 11.5, color: '#94a3b8', lineHeight: 1.55 }}>
+              默认关闭；关闭后后端会立即拒绝所有 <code style={{ color: '#cbd5e1' }}>/mcp</code> 与 Stdio 桥接调用，且前端不建立实时监听连接。
+              开启后仅绑定本机 <code style={{ color: '#cbd5e1' }}>127.0.0.1</code>，支持 16 个结构化工具（读写任务/批量增删改贴纸与文字覆层、自动同步标题消失时间、离线 Fluent Emoji 库、去重省算力拼图审图、批量改文案与 WA 号码、启动导出队列）。
+            </div>
+
+            {mcpEnabled && (() => {
+              const mcpPort =
+                typeof window !== 'undefined' && window.location.port ? window.location.port : '5174';
+              const httpEndpoint = `http://127.0.0.1:${mcpPort}/mcp`;
+              const httpConfigSnippet = JSON.stringify(
+                {
+                  mcpServers: {
+                    'split-studio': {
+                      url: httpEndpoint,
+                    },
+                  },
+                },
+                null,
+                2
+              );
+              const stdioConfigSnippet = JSON.stringify(
+                {
+                  mcpServers: {
+                    'split-studio': {
+                      command: 'npx',
+                      args: ['tsx', 'src/server/mcp/stdio.ts'],
+                      cwd: '<你的 Split Studio 源码目录>',
+                    },
+                  },
+                },
+                null,
+                2
+              );
+              const copySnippet = async (text: string, label: string) => {
+                try {
+                  await navigator.clipboard.writeText(text);
+                  setCopiedMcpTip(`已复制 ${label}`);
+                  setTimeout(() => setCopiedMcpTip(''), 2000);
+                } catch {
+                  setCopiedMcpTip('复制失败，请手动选中复制');
+                  setTimeout(() => setCopiedMcpTip(''), 2000);
+                }
+              };
+              return (
+                <div
+                  style={{
+                    background: '#101024',
+                    border: '1px solid #26264a',
+                    borderRadius: 8,
+                    padding: '10px 12px',
+                    display: 'flex',
+                    flexDirection: 'column',
+                    gap: 8,
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                    <div style={{ fontSize: 11.5, color: '#cbd5e1' }}>
+                      HTTP 端点：<code style={{ color: '#38bdf8' }}>{httpEndpoint}</code>
+                    </div>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => copySnippet(httpConfigSnippet, 'HTTP MCP 配置')}
+                        style={{ fontSize: 11, padding: '3px 8px', display: 'flex', alignItems: 'center', gap: 4 }}
+                      >
+                        <Copy size={12} />
+                        <span>复制 HTTP 配置</span>
+                      </button>
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => copySnippet(stdioConfigSnippet, 'Stdio MCP 配置')}
+                        style={{ fontSize: 11, padding: '3px 8px', display: 'flex', alignItems: 'center', gap: 4 }}
+                      >
+                        <Copy size={12} />
+                        <span>复制 Stdio 配置</span>
+                      </button>
+                    </div>
+                  </div>
+                  {copiedMcpTip && (
+                    <div style={{ fontSize: 11, color: '#34d399' }}>✅ {copiedMcpTip}</div>
+                  )}
+                  <div style={{ fontSize: 11, color: '#64748b' }}>
+                    提示：点击底部「保存并应用设置」后生效；AI 改动工程后界面会自动实时刷新，且支持 Ctrl+Z 撤销。
+                  </div>
+                </div>
+              );
+            })()}
           </div>
         </div>
 

@@ -119,7 +119,9 @@ export function buildFfmpegArgs(
   };
   let multiClipAudioPlan: { segs: MultiClipAudioSeg[]; cycleSec: number | null } | null = null;
 
-  const isSingle = spec.layout === 'single';
+  const isSingleGrid =
+    spec.layout === 'grid' && Array.isArray(spec.gridCells) && spec.gridCells.length === 1;
+  const isSingle = spec.layout === 'single' || isSingleGrid;
 
   // 主视频画质与色彩增强滤镜 (如智能自适应通透 eq=gamma=1.16:contrast=1.06:saturation=1.14)
   const longEnhanceFilter = getEnhanceFfmpegFilter(spec.long.enhance);
@@ -847,7 +849,9 @@ export function buildFfmpegArgs(
     } else {
       const blurThumbW = Math.max(32, evenFloor(180 * (W / 1080)));
       const blurThumbH = Math.max(32, evenFloor(180 * (H / 1080)));
-      const fastBlurBg = `scale=${blurThumbW}:${blurThumbH}:force_original_aspect_ratio=increase:flags=bilinear,crop=${blurThumbW}:${blurThumbH},boxblur=6:2,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.06:contrast=1.05`;
+      // CUDA 硬件解码 (-hwaccel cuda) 输出半平面 nv12，直接送入 boxblur 会导致色度平面左半发灰、右半全绿 (U=V=0)；
+      // 在缩略图 crop 后先转平面 yuv420p 再执行 boxblur，开销极低且彻底避免硬解花屏。
+      const fastBlurBg = `scale=${blurThumbW}:${blurThumbH}:force_original_aspect_ratio=increase:flags=bilinear,crop=${blurThumbW}:${blurThumbH},format=yuv420p,boxblur=6:2,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.06:contrast=1.05`;
 
       if (bgSource === 'color') {
         const rawColor = (spec.duet?.bgColor || '#000000').trim();
@@ -902,98 +906,127 @@ export function buildFfmpegArgs(
     }
   } else if (isGrid) {
     // 自由切割多格布局 (grid)：各格先独立缩放裁切 + 内存 loop 缓存，再通过 xstack 单次并排拼合为 1080×1920 [base]
+    // 视窗模式 (gridWindow)：xstack 只拼合视窗区域 W×winH，再叠加到「主视频毛玻璃 / 纯色」全画布背景的 y=winY 处
+    const gw = spec.gridWindow && spec.gridWindow.h < H ? spec.gridWindow : null;
+    const yOff = gw ? gw.y : 0;
     const lt = spec.long.transform;
     const lSlot = spec.long.slot;
     const lW = lSlot.w || 1080;
     const longTail = buildLongTimingTail(true);
+    const gridLongSrc = gw && gw.bgSource === 'long' ? '[vl_grid_raw]' : `[${idxLong}:v]`;
+    if (gw && gw.bgSource === 'long') {
+      filterChains.push(`[${idxLong}:v]split=2[vl_grid_raw][vbg_grid_raw]`);
+    }
+    const gridOutLabel = isSingleGrid ? (gw ? '[grid_win]' : '[base]') : '[vl]';
     filterChains.push(
-      `[${idxLong}:v]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${lSlot.h}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
+      `${gridLongSrc}fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${lSlot.h}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}${gridOutLabel}`
     );
 
-    const sSlot = spec.short.slot;
-    const sW = sSlot.w || 540;
-    appendShortVideoChain('[vs]', sW, sSlot.h);
+    if (!isSingleGrid) {
+      const sSlot = spec.short.slot;
+      const sW = sSlot.w || 540;
+      appendShortVideoChain('[vs]', sW, sSlot.h);
 
-    const xstackInputs: string[] = ['[vl]', '[vs]'];
-    const xstackLayouts: string[] = [
-      `${lSlot.x ?? 0}_${lSlot.y}`,
-      `${sSlot.x ?? 0}_${sSlot.y}`,
-    ];
+      const xstackInputs: string[] = ['[vl]', '[vs]'];
+      const xstackLayouts: string[] = [
+        `${lSlot.x ?? 0}_${lSlot.y - yOff}`,
+        `${sSlot.x ?? 0}_${sSlot.y - yOff}`,
+      ];
 
-    if (spec.shortRight) {
-      const srSlot = spec.shortRight.slot;
-      const srW = srSlot.w || 540;
-      if (idxLoopRight >= 0) {
-        const rt = spec.shortRight.loop.transform;
-        const rLoopSpec = spec.shortRight.loop;
-        const isRightImg = isImagePath(rLoopSpec.path) || Boolean(rLoopSpec.info?.isImage);
-        const isRLoopTrimmed =
-          !isRightImg &&
-          ((rLoopSpec.trimStart !== null && rLoopSpec.trimStart !== undefined) ||
-          (rLoopSpec.trimEnd !== null && rLoopSpec.trimEnd !== undefined));
-        let rLoopFilter: string;
-        if (isRightImg) {
-          rLoopFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
-        } else if (isRightPingPong || isRLoopTrimmed) {
-          const r = loopRange(rLoopSpec);
-          rLoopFilter = loopVideoTail(`r${pingPongId++}`, r.start, r.end, T, isRightPingPong);
-        } else if (useInMemRightLoop) {
-          const rBufFrames = Math.min(600, Math.max(30, Math.ceil(rightLoopDurSec * 30) + 15));
-          rLoopFilter = `loop=loop=-1:size=${rBufFrames}:start=0,trim=duration=${T},setpts=PTS-STARTPTS`;
+      if (spec.shortRight) {
+        const srSlot = spec.shortRight.slot;
+        const srW = srSlot.w || 540;
+        if (idxLoopRight >= 0) {
+          const rt = spec.shortRight.loop.transform;
+          const rLoopSpec = spec.shortRight.loop;
+          const isRightImg = isImagePath(rLoopSpec.path) || Boolean(rLoopSpec.info?.isImage);
+          const isRLoopTrimmed =
+            !isRightImg &&
+            ((rLoopSpec.trimStart !== null && rLoopSpec.trimStart !== undefined) ||
+            (rLoopSpec.trimEnd !== null && rLoopSpec.trimEnd !== undefined));
+          let rLoopFilter: string;
+          if (isRightImg) {
+            rLoopFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
+          } else if (isRightPingPong || isRLoopTrimmed) {
+            const r = loopRange(rLoopSpec);
+            rLoopFilter = loopVideoTail(`r${pingPongId++}`, r.start, r.end, T, isRightPingPong);
+          } else if (useInMemRightLoop) {
+            const rBufFrames = Math.min(600, Math.max(30, Math.ceil(rightLoopDurSec * 30) + 15));
+            rLoopFilter = `loop=loop=-1:size=${rBufFrames}:start=0,trim=duration=${T},setpts=PTS-STARTPTS`;
+          } else {
+            rLoopFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
+          }
+          filterChains.push(
+            `[${idxLoopRight}:v]fps=30,scale=${rt.scaledW}:${rt.scaledH}:flags=bicubic,crop=${srW}:${srSlot.h}:${rt.cropX}:${rt.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${rLoopFilter}[vs_right]`
+          );
         } else {
-          rLoopFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
+          filterChains.push(`color=c=black:s=${srW}x${srSlot.h}:r=30:d=${T}[vs_right]`);
         }
-        filterChains.push(
-          `[${idxLoopRight}:v]fps=30,scale=${rt.scaledW}:${rt.scaledH}:flags=bicubic,crop=${srW}:${srSlot.h}:${rt.cropX}:${rt.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${rLoopFilter}[vs_right]`
-        );
-      } else {
-        filterChains.push(`color=c=black:s=${srW}x${srSlot.h}:r=30:d=${T}[vs_right]`);
+        xstackInputs.push('[vs_right]');
+        xstackLayouts.push(`${srSlot.x ?? 0}_${srSlot.y - yOff}`);
       }
-      xstackInputs.push('[vs_right]');
-      xstackLayouts.push(`${srSlot.x ?? 0}_${srSlot.y}`);
+
+      for (let k = 0; k < extraShortInputs.length; k++) {
+        const { item, inputIdx, useInMemLoop } = extraShortInputs[k];
+        const exSlot = item.slot;
+        const exW = exSlot.w || 540;
+        const exH = exSlot.h || 540;
+        const vTag = `[v_ex_${k}]`;
+        if (inputIdx >= 0) {
+          const et = item.loop.transform;
+          const eLoop = item.loop;
+          const isExPingPong = shouldPingPong(eLoop);
+          const isEImg = isImagePath(eLoop.path) || Boolean(eLoop.info?.isImage);
+          const isETrimmed =
+            !isEImg &&
+            ((eLoop.trimStart !== null && eLoop.trimStart !== undefined) ||
+            (eLoop.trimEnd !== null && eLoop.trimEnd !== undefined));
+          let eFilter: string;
+          if (isEImg) {
+            eFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
+          } else if (isExPingPong || isETrimmed) {
+            const r = loopRange(eLoop);
+            eFilter = loopVideoTail(`e${pingPongId++}`, r.start, r.end, T, isExPingPong);
+          } else if (useInMemLoop) {
+            const exDurSec = item.loop.info?.durationSec ?? 10;
+            const exBufFrames = Math.min(600, Math.max(30, Math.ceil(exDurSec * 30) + 15));
+            eFilter = `loop=loop=-1:size=${exBufFrames}:start=0,trim=duration=${T},setpts=PTS-STARTPTS`;
+          } else {
+            eFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
+          }
+          filterChains.push(
+            `[${inputIdx}:v]fps=30,scale=${et.scaledW}:${et.scaledH}:flags=bicubic,crop=${exW}:${exH}:${et.cropX}:${et.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${eFilter}${vTag}`
+          );
+        } else {
+          filterChains.push(`color=c=black:s=${exW}x${exH}:r=30:d=${T}${vTag}`);
+        }
+        xstackInputs.push(vTag);
+        xstackLayouts.push(`${exSlot.x ?? 0}_${exSlot.y - yOff}`);
+      }
+
+      filterChains.push(
+        `${xstackInputs.join('')}xstack=inputs=${xstackInputs.length}:layout=${xstackLayouts.join('|')}:fill=black${gw ? '[grid_win]' : '[base]'}`
+      );
     }
 
-    for (let k = 0; k < extraShortInputs.length; k++) {
-      const { item, inputIdx, useInMemLoop } = extraShortInputs[k];
-      const exSlot = item.slot;
-      const exW = exSlot.w || 540;
-      const exH = exSlot.h || 540;
-      const vTag = `[v_ex_${k}]`;
-      if (inputIdx >= 0) {
-        const et = item.loop.transform;
-        const eLoop = item.loop;
-        const isExPingPong = shouldPingPong(eLoop);
-        const isEImg = isImagePath(eLoop.path) || Boolean(eLoop.info?.isImage);
-        const isETrimmed =
-          !isEImg &&
-          ((eLoop.trimStart !== null && eLoop.trimStart !== undefined) ||
-          (eLoop.trimEnd !== null && eLoop.trimEnd !== undefined));
-        let eFilter: string;
-        if (isEImg) {
-          eFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
-        } else if (isExPingPong || isETrimmed) {
-          const r = loopRange(eLoop);
-          eFilter = loopVideoTail(`e${pingPongId++}`, r.start, r.end, T, isExPingPong);
-        } else if (useInMemLoop) {
-          const exDurSec = item.loop.info?.durationSec ?? 10;
-          const exBufFrames = Math.min(600, Math.max(30, Math.ceil(exDurSec * 30) + 15));
-          eFilter = `loop=loop=-1:size=${exBufFrames}:start=0,trim=duration=${T},setpts=PTS-STARTPTS`;
-        } else {
-          eFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
-        }
-        filterChains.push(
-          `[${inputIdx}:v]fps=30,scale=${et.scaledW}:${et.scaledH}:flags=bicubic,crop=${exW}:${exH}:${et.cropX}:${et.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${eFilter}${vTag}`
-        );
+    if (gw) {
+      if (gw.bgSource === 'color') {
+        const raw = (gw.bgColor || '#000000').trim();
+        const hex6 = /^#[0-9a-fA-F]{6}$/.test(raw)
+          ? raw.toLowerCase()
+          : /^#[0-9a-fA-F]{3}$/.test(raw)
+          ? `#${raw[1]}${raw[1]}${raw[2]}${raw[2]}${raw[3]}${raw[3]}`.toLowerCase()
+          : '#000000';
+        filterChains.push(`color=c=${hex6.replace('#', '0x')}:s=${W}x${H}:r=30:d=${T},setsar=1,format=yuv420p[grid_bg]`);
       } else {
-        filterChains.push(`color=c=black:s=${exW}x${exH}:r=30:d=${T}${vTag}`);
+        const blurThumbW = Math.max(32, evenFloor(180 * (W / 1080)));
+        const blurThumbH = Math.max(32, evenFloor(180 * (H / 1080)));
+        filterChains.push(
+          `[vbg_grid_raw]fps=30,scale=${blurThumbW}:${blurThumbH}:force_original_aspect_ratio=increase:flags=bilinear,crop=${blurThumbW}:${blurThumbH},format=yuv420p,boxblur=6:2,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.06:contrast=1.05${longTail},setsar=1,format=yuv420p[grid_bg]`
+        );
       }
-      xstackInputs.push(vTag);
-      xstackLayouts.push(`${exSlot.x ?? 0}_${exSlot.y}`);
+      filterChains.push(`[grid_bg][grid_win]overlay=x=0:y=${gw.y}[base]`);
     }
-
-    filterChains.push(
-      `${xstackInputs.join('')}xstack=inputs=${xstackInputs.length}:layout=${xstackLayouts.join('|')}:fill=black[base]`
-    );
   } else if (isSingleLayout) {
     // 极简单屏纯享模式 (不分屏)：仅对主视频进行缩放裁切与色彩增强，并直接铺满画布作为 [base]
     const lt = spec.long.transform;

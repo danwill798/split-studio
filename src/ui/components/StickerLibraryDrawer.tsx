@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useState } from 'react';
 import { Loader2, Search, Sparkles } from 'lucide-react';
 import { BUILTIN_STICKERS } from '../../shared/stickers.js';
 import * as api from '../api/index.js';
+import { LocalAssetLibrary } from './LocalAssetLibrary.js';
 
 export interface StickerMediaPayload {
   name: string;
@@ -23,14 +24,17 @@ export interface StickerLibraryDrawerProps {
   onClose: () => void;
 }
 
-type LibraryTab = 'fluent' | 'noto-anim' | 'iconify' | 'builtin';
+type LibraryTab = 'local' | 'fluent' | 'noto-anim' | 'iconify' | 'builtin';
 
 const SOURCE_TABS: Array<{ id: LibraryTab; label: string; title: string }> = [
-  { id: 'fluent', label: '😀 Fluent表情', title: '微软 Fluent Emoji（MIT 协议 · 离线可用 · 3100+ 款）' },
+  { id: 'local', label: '📁 我的素材', title: '挂载本地文件夹，常用贴纸 / 角标 / 透明视频一键调用（所有项目共享）' },
+  { id: 'fluent', label: '😀 Fluent', title: '微软 Fluent Emoji（MIT 协议 · 离线可用 · 3100+ 款）' },
   { id: 'noto-anim', label: '✨ 动态表情', title: 'Google Noto 官方 512px 透明 GIF 动图（CC BY 4.0）' },
   { id: 'iconify', label: '🎨 开源图标', title: 'Iconify 开源白名单图标搜索（仅限 MIT / Apache-2.0 集合）' },
   { id: 'builtin', label: '🏹 内置动效', title: '内置 3D 箭头 / 爆闪警报 / 点赞 / 社交贴纸' },
 ];
+
+const TAB_STORAGE_KEY = 'split-studio:sticker-drawer-tab';
 
 const NOTO_CATEGORIES = [
   { key: 'all', label: '全部' },
@@ -69,7 +73,24 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
   onAddSticker,
   onClose,
 }) => {
-  const [activeTab, setActiveTab] = useState<LibraryTab>('fluent');
+  const [activeTab, setActiveTabRaw] = useState<LibraryTab>(() => {
+    try {
+      const saved = localStorage.getItem(TAB_STORAGE_KEY) as LibraryTab | null;
+      if (saved && SOURCE_TABS.some((t) => t.id === saved)) return saved;
+    } catch {
+      // ignore
+    }
+    return 'fluent';
+  });
+  // 记住上次停留的页签：常用「我的素材」的用户下次打开直接就是自己的素材
+  const setActiveTab = (tab: LibraryTab) => {
+    setActiveTabRaw(tab);
+    try {
+      localStorage.setItem(TAB_STORAGE_KEY, tab);
+    } catch {
+      // ignore
+    }
+  };
   const [query, setQuery] = useState('');
   const [notoCategory, setNotoCategory] = useState<string>('all');
   const [iconifyPrefix, setIconifyPrefix] = useState<string>('all');
@@ -243,7 +264,9 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
   };
 
   const countLabel =
-    activeTab === 'fluent'
+    activeTab === 'local'
+      ? '本地挂载 · 全项目共享'
+      : activeTab === 'fluent'
       ? query.trim()
         ? `匹配 ${fluentTotal} 款`
         : `${fluentTotal} 款可离线使用`
@@ -292,7 +315,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
       </div>
 
       {/* 4 大素材源页签 */}
-      <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4 }}>
+      <div style={{ display: 'grid', gridTemplateColumns: `repeat(${SOURCE_TABS.length}, 1fr)`, gap: 4 }}>
         {SOURCE_TABS.map((t) => {
           const active = activeTab === t.id;
           return (
@@ -413,6 +436,8 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
           placeholder={
             activeTab === 'builtin'
               ? '搜索箭头、手势、警示、点赞...'
+              : activeTab === 'local'
+              ? '搜文件名或子文件夹名...'
               : '搜中英文关键词（如：哭、祈祷、爱心、火、赞、箭头）...'
           }
           style={{
@@ -460,7 +485,11 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
         </div>
       )}
 
+      {/* 我的素材库（本地挂载） */}
+      {activeTab === 'local' && <LocalAssetLibrary query={query} onAddSticker={onAddSticker} />}
+
       {/* 素材展示网格 */}
+      {activeTab !== 'local' && (
       <div
         style={{
           display: 'grid',
@@ -489,6 +518,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
               title={`点击添加到画布：${formatIconShortName(item.name)} (MIT)`}
               style={{
                 position: 'relative',
+                minWidth: 0,
                 padding: '6px 4px',
                 background: isBusy ? 'rgba(56, 189, 248, 0.18)' : 'rgba(255, 255, 255, 0.03)',
                 border: isBusy ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.07)',
@@ -533,6 +563,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
               title={`点击缓存并添加到画布：${item.zhName} (${item.name} · 512px 透明 GIF)`}
               style={{
                 position: 'relative',
+                minWidth: 0,
                 padding: '6px 4px',
                 background: isBusy ? 'rgba(56, 189, 248, 0.18)' : 'rgba(255, 255, 255, 0.03)',
                 border: isBusy ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.07)',
@@ -592,6 +623,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
               title={`点击缓存并添加到画布：${item.id}`}
               style={{
                 position: 'relative',
+                minWidth: 0,
                 padding: '6px 4px',
                 background: isBusy ? 'rgba(56, 189, 248, 0.18)' : 'rgba(255, 255, 255, 0.03)',
                 border: isBusy ? '1px solid #38bdf8' : '1px solid rgba(255, 255, 255, 0.07)',
@@ -648,6 +680,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
               }
               style={{
                 position: 'relative',
+                minWidth: 0,
                 padding: '6px 4px 5px',
                 background: 'rgba(255, 255, 255, 0.03)',
                 border: '1px solid rgba(255, 255, 255, 0.07)',
@@ -716,6 +749,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
             </div>
           )}
       </div>
+      )}
 
       {/* 开源许可说明 */}
       <div style={{ fontSize: 9.5, color: '#64748b', lineHeight: 1.4, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 5 }}>

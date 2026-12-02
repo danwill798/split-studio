@@ -1,8 +1,10 @@
 import React from 'react';
-import { Film } from 'lucide-react';
+import { Film, ScanFace } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../../store/index.js';
 import * as api from '../../../api/index.js';
+import type { FaceSlotTarget } from '../../../ai/faceFraming.js';
+import { describeFaceRun, runRowFaceFraming, useFaceFramingBusy } from '../../../ai/faceFramingRunner.js';
 import { DEFAULT_GRID_LAYOUT, resolveGridTree } from '../../../../shared/layout.js';
 import { SubVideoSlotKey } from '../../../../shared/batch-assign.js';
 import { Framing, GridNode, GridSlotRole, Row, TabLayout } from '../../../../shared/types.js';
@@ -71,6 +73,7 @@ export const ExtraSubCards: React.FC<ExtraSubCardsProps> = ({
       probePaths: s.probePaths,
     }))
   );
+  const faceBusy = useFaceFramingBusy();
 
   const isSplit3 = effectiveLayout === 'split3';
   const isGrid = effectiveLayout === 'grid';
@@ -78,6 +81,8 @@ export const ExtraSubCards: React.FC<ExtraSubCardsProps> = ({
 
   const defaults = project.defaults;
   const fallbackFraming = activeRow.shortFraming || defaults.shortFraming;
+  const faceTargetOf = (key: SubVideoSlotKey): FaceSlotTarget =>
+    key === 'shortLoopRight' ? 'shortRight' : key === 'shortLoop3' ? 'short3' : key === 'shortLoop4' ? 'short4' : 'short5';
   const effShortVol =
     activeRow.shortVolume !== null && activeRow.shortVolume !== undefined && activeRow.shortVolume >= 0
       ? activeRow.shortVolume
@@ -172,10 +177,11 @@ export const ExtraSubCards: React.FC<ExtraSubCardsProps> = ({
     ];
     slots = ordered.filter((r) => roles.has(r)).map(buildSpec);
   }
+  const slotsWithFace = slots.map((s) => ({ ...s, faceTarget: faceTargetOf(s.slotKey) }));
 
   return (
     <>
-      {slots.map((slot) => {
+      {slotsWithFace.map((slot) => {
         const dur = slot.path ? probeMap[slot.path]?.durationSec : undefined;
         const durText = dur && dur > 0 ? `${dur.toFixed(1)}s` : slot.path ? '待探测' : '未选择';
         const fx = Math.round(slot.framing.focusX ?? 50);
@@ -316,6 +322,17 @@ export const ExtraSubCards: React.FC<ExtraSubCardsProps> = ({
                   onClick={() => updateSlotFraming({ focusX: 50, focusY: 50, zoom: 1.0 })}
                 >
                   居中占满
+                </IxButton>
+                <IxButton
+                  disabled={!slot.path || Boolean(faceBusy)}
+                  onClick={async () => {
+                    const res = await runRowFaceFraming(activeRow.id, [slot.faceTarget]);
+                    if (res) onFlash?.(describeFaceRun(res));
+                  }}
+                  title={`只对${slot.title}：离线 AI 识别人脸并按当前构图风格缩放居正`}
+                >
+                  <ScanFace size={11} />
+                  <span>{`追脸${slot.title.replace('副视频 ', '副')}`}</span>
                 </IxButton>
               </IxRow>
             </IxDisclosure>

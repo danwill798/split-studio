@@ -2,7 +2,7 @@ import { FastifyPluginAsync } from 'fastify';
 import fs from 'fs';
 import path from 'path';
 import { nanoid } from 'nanoid';
-import { Preset, TextCardLayer } from '../../shared/types.js';
+import { Preset, TextCardLayer, LayerGroupTemplate } from '../../shared/types.js';
 import { BUILTIN_PRESETS, isBuiltinPreset } from '../../shared/defaults.js';
 import { normalizeTextLayer } from '../../shared/text-layer.js';
 import { layerAnchor } from '../../shared/layout.js';
@@ -13,6 +13,7 @@ import { safeJsonPath } from '../security.js';
 
 const presetsDir = path.join(dataDir, 'presets');
 const stylesDir = path.join(dataDir, 'text-styles');
+const groupsDir = path.join(dataDir, 'layer-groups');
 const MIGRATION_MARK = path.join(presetsDir, '.builtin-from-code-v2');
 
 function canonicalLayer(l: Preset['layers'][number]): unknown {
@@ -57,7 +58,7 @@ function migrateBuiltinFiles() {
 }
 
 function ensureDirs() {
-  for (const d of [presetsDir, stylesDir]) {
+  for (const d of [presetsDir, stylesDir, groupsDir]) {
     if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
   }
   migrateBuiltinFiles();
@@ -216,5 +217,45 @@ export const presetRoutes: FastifyPluginAsync = async (fastify) => {
       return { ok: true };
     }
     return reply.status(404).send({ error: 'Style not found' });
+  });
+
+  fastify.get('/api/layer-groups', async () => {
+    ensureDirs();
+    const groups = readJsonDir<LayerGroupTemplate>(groupsDir)
+      .filter((g) => g && g.id && Array.isArray(g.layers) && g.layers.length > 0)
+      .map((g) => ({
+        ...g,
+        layers: migrateLayers(g.layers) || g.layers,
+      }))
+      .sort((a, b) => (b.updatedAt || '').localeCompare(a.updatedAt || ''));
+    return { groups };
+  });
+
+  fastify.put<{ Params: { id: string }; Body: LayerGroupTemplate }>('/api/layer-groups/:id', async (req, reply) => {
+    ensureDirs();
+    const gPath = safeJsonPath(groupsDir, req.params.id);
+    if (!gPath) return reply.status(400).send({ error: 'Invalid group id' });
+    if (!req.body || !Array.isArray(req.body.layers) || req.body.layers.length === 0) {
+      return reply.status(400).send({ error: 'Invalid group layers' });
+    }
+    const group: LayerGroupTemplate = {
+      id: req.params.id,
+      name: String(req.body.name || '未命名组合').slice(0, 80),
+      layers: req.body.layers,
+      updatedAt: new Date().toISOString(),
+    };
+    fs.writeFileSync(gPath, JSON.stringify(group, null, 2), 'utf8');
+    return { ok: true, group };
+  });
+
+  fastify.delete<{ Params: { id: string } }>('/api/layer-groups/:id', async (req, reply) => {
+    ensureDirs();
+    const gPath = safeJsonPath(groupsDir, req.params.id);
+    if (!gPath) return reply.status(400).send({ error: 'Invalid group id' });
+    if (fs.existsSync(gPath)) {
+      fs.unlinkSync(gPath);
+      return { ok: true };
+    }
+    return reply.status(404).send({ error: 'Group not found' });
   });
 };

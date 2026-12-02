@@ -94,6 +94,12 @@ export const DuetStage: React.FC<DuetStageProps> = ({
   const [duetStartWindowH, setDuetStartWindowH] = useState(1080);
   const [duetHHovered, setDuetHHovered] = useState(false);
 
+  const [isDraggingDuetTop, setIsDraggingDuetTop] = useState(false);
+  const [duetTopHovered, setDuetTopHovered] = useState(false);
+  const [duetTopStartY, setDuetTopStartY] = useState(360);
+  const [duetTopStartH, setDuetTopStartH] = useState(1080);
+  const [duetTopStartClientY, setDuetTopStartClientY] = useState(0);
+
   const [isDraggingDuetSplit, setIsDraggingDuetSplit] = useState(false);
   const [duetSplitHovered, setDuetSplitHovered] = useState(false);
 
@@ -122,7 +128,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
 
   const duetWindowY = isSquare ? 0 : activeRow.duetWindowY ?? 360;
   const duetWindowH = isSquare ? canvasH : activeRow.duetWindowH ?? 1080;
-  const duetSplitRatio = Math.max(0.2, Math.min(0.8, activeRow.duetSplitX ?? 0.5));
+  const duetSplitRatio = Math.max(0.1, Math.min(0.9, activeRow.duetSplitX ?? 0.5));
   const duetLeftW = previewW * duetSplitRatio;
   const duetRightW = previewW - duetLeftW;
 
@@ -146,7 +152,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
     const deltaY = (e.clientY - duetDragStartY) / previewScale;
     const windowH = activeRow.duetWindowH ?? 1080;
     const maxY = Math.max(0, canvasH - windowH);
-    const newY = Math.max(0, Math.min(maxY, Math.round(duetStartWindowY + deltaY)));
+    const newY = Math.max(0, Math.min(maxY, Math.round((duetStartWindowY + deltaY) / 2) * 2));
     onUpdateRow(activeRow.id, { duetWindowY: newY });
   };
 
@@ -155,6 +161,36 @@ export const DuetStage: React.FC<DuetStageProps> = ({
       (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {}
     setIsDraggingDuetY(false);
+  };
+
+  // 拉动对播视窗上边线：底边固定不动，自由调整顶边位置与高度
+  const handleDuetTopPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (previewLocked || isSquare) return;
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setIsDraggingDuetTop(true);
+    setDuetTopStartClientY(e.clientY);
+    setDuetTopStartY(activeRow.duetWindowY ?? 360);
+    setDuetTopStartH(activeRow.duetWindowH ?? 1080);
+  };
+
+  const handleDuetTopPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!isDraggingDuetTop) return;
+    const deltaY = (e.clientY - duetTopStartClientY) / previewScale;
+    const minH = 200;
+    const bottom = Math.min(canvasH, duetTopStartY + duetTopStartH);
+    const maxTop = Math.max(0, bottom - minH);
+    const nextY = Math.max(0, Math.min(maxTop, Math.round((duetTopStartY + deltaY) / 2) * 2));
+    const nextH = Math.max(minH, Math.min(canvasH, Math.round((bottom - nextY) / 2) * 2));
+    onUpdateRow(activeRow.id, { duetWindowY: nextY, duetWindowH: nextH });
+  };
+
+  const handleDuetTopPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {}
+    setIsDraggingDuetTop(false);
   };
 
   const handleDuetHPointerDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -172,8 +208,8 @@ export const DuetStage: React.FC<DuetStageProps> = ({
     const deltaY = (e.clientY - duetDragStartClientY) / previewScale;
     const curY = activeRow.duetWindowY ?? 360;
     const maxH = canvasH - curY;
-    const minH = isSquare ? 200 : 360;
-    const newH = Math.max(minH, Math.min(maxH, Math.round(duetStartWindowH + deltaY)));
+    const minH = 200;
+    const newH = Math.max(minH, Math.min(maxH, Math.round((duetStartWindowH + deltaY) / 2) * 2));
     onUpdateRow(activeRow.id, { duetWindowH: newH });
   };
 
@@ -197,7 +233,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
     const rect = containerRef.current.getBoundingClientRect();
     const relX = e.clientX - rect.left;
     let ratio = relX / rect.width;
-    ratio = Math.max(0.2, Math.min(0.8, ratio));
+    ratio = Math.max(0.1, Math.min(0.9, ratio));
     if (Math.abs(ratio - 0.5) < 0.02) {
       ratio = 0.5;
     }
@@ -406,10 +442,10 @@ export const DuetStage: React.FC<DuetStageProps> = ({
             onMouseLeave={() => setDuetYHovered(false)}
             style={{
               position: 'absolute',
-              top: -24,
+              top: -28,
               left: 0,
               width: previewW,
-              height: 24,
+              height: 22,
               cursor: 'ns-resize',
               zIndex: 40,
               display: 'flex',
@@ -891,10 +927,73 @@ export const DuetStage: React.FC<DuetStageProps> = ({
           </div>
         </div>
 
-        {/* 底部视窗高度拖动手柄 */}
-        {!isSquare && (
+      </div>
+
+      {/* 对播视窗上下边线自由拖拽条（位于顶层 zIndex: 49，不被覆层选框遮挡） */}
+      {showGuides && !isSquare && (
+        <>
           <div
-            className={isDraggingDuetH ? 'pv-hover-ctrl pv-show' : 'pv-hover-ctrl'}
+            onPointerDown={handleDuetTopPointerDown}
+            onPointerMove={handleDuetTopPointerMove}
+            onPointerUp={handleDuetTopPointerUp}
+            onMouseEnter={() => setDuetTopHovered(true)}
+            onMouseLeave={() => setDuetTopHovered(false)}
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: duetWindowY * previewScale - 6,
+              width: previewW,
+              height: 12,
+              cursor: 'ns-resize',
+              zIndex: isDraggingDuetTop ? 56 : 49,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              userSelect: 'none',
+            }}
+            title={`上下拖动调整对播视窗顶边（当前 Y=${duetWindowY}px，底边固定不动）`}
+          >
+            <div
+              style={{
+                width: '100%',
+                height: isDraggingDuetTop || duetTopHovered ? 3 : 2,
+                background: isDraggingDuetTop
+                  ? '#38bdf8'
+                  : duetTopHovered
+                  ? '#7dd3fc'
+                  : 'rgba(56, 189, 248, 0.72)',
+                boxShadow:
+                  isDraggingDuetTop || duetTopHovered
+                    ? '0 0 8px #38bdf8, 0 0 3px rgba(0,0,0,0.95)'
+                    : '0 0 3px rgba(0,0,0,0.85)',
+                pointerEvents: 'none',
+              }}
+            />
+            {(isDraggingDuetTop || duetTopHovered) && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  background: isDraggingDuetTop ? '#0284c7' : 'rgba(15, 23, 42, 0.92)',
+                  border: '1px solid #38bdf8',
+                  borderRadius: 6,
+                  padding: '1px 7px',
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  color: '#fff',
+                  whiteSpace: 'nowrap',
+                  pointerEvents: 'none',
+                  boxShadow: '0 2px 6px rgba(0,0,0,0.75)',
+                }}
+              >
+                {isDraggingDuetTop
+                  ? `顶边 Y: ${duetWindowY}px · 高 ${duetWindowH}px`
+                  : `↕ 上下拖动顶边 (Y: ${duetWindowY}px)`}
+              </div>
+            )}
+          </div>
+
+          <div
             onPointerDown={handleDuetHPointerDown}
             onPointerMove={handleDuetHPointerMove}
             onPointerUp={handleDuetHPointerUp}
@@ -905,45 +1004,60 @@ export const DuetStage: React.FC<DuetStageProps> = ({
             }
             style={{
               position: 'absolute',
-              bottom: -16,
               left: 0,
+              top: (duetWindowY + duetWindowH) * previewScale - 6,
               width: previewW,
-              height: 18,
+              height: 12,
               cursor: 'ns-resize',
-              zIndex: 40,
+              zIndex: isDraggingDuetH ? 56 : 49,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
               userSelect: 'none',
             }}
-            title="上下拖动调整对播视窗高度 H，双击恢复 1080px 标准高度"
+            title="上下拖动调整对播视窗底边与高度 H，双击恢复 1080px 标准高度"
           >
             <div
               style={{
+                width: '100%',
+                height: isDraggingDuetH || duetHHovered ? 3 : 2,
                 background: isDraggingDuetH
-                  ? '#0284c7'
+                  ? '#38bdf8'
                   : duetHHovered
-                  ? '#0ea5e9'
-                  : 'rgba(15, 23, 42, 0.95)',
-                border: `1px solid ${isDraggingDuetH ? '#38bdf8' : 'rgba(56, 189, 248, 0.5)'}`,
-                borderRadius: 8,
-                padding: '1px 8px',
-                fontSize: 9,
-                fontWeight: 700,
-                color: '#fff',
-                boxShadow: '0 2px 10px rgba(0,0,0,0.6)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 4,
+                  ? '#7dd3fc'
+                  : 'rgba(56, 189, 248, 0.72)',
+                boxShadow:
+                  isDraggingDuetH || duetHHovered
+                    ? '0 0 8px #38bdf8, 0 0 3px rgba(0,0,0,0.95)'
+                    : '0 0 3px rgba(0,0,0,0.85)',
                 pointerEvents: 'none',
               }}
-            >
-              <span>↕ 视窗高度 H: {duetWindowH}px</span>
-              <span style={{ fontSize: 8, color: '#93c5fd' }}>(上下拖动拉伸 · 双击恢复1080)</span>
-            </div>
+            />
+            {(isDraggingDuetH || duetHHovered) && (
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 10,
+                  background: isDraggingDuetH ? '#0284c7' : 'rgba(15, 23, 42, 0.92)',
+                  border: '1px solid #38bdf8',
+                  borderRadius: 6,
+                  padding: '1px 7px',
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  color: '#fff',
+                  whiteSpace: 'nowrap',
+                  pointerEvents: 'none',
+                  boxShadow: '0 2px 6px rgba(0,0,0,0.75)',
+                }}
+              >
+                {isDraggingDuetH
+                  ? `底边 ${duetWindowY + duetWindowH}px · 高 ${duetWindowH}px`
+                  : `↕ 拖动底边 (高 ${duetWindowH}px · 双击恢复1080)`}
+              </div>
+            )}
           </div>
-        )}
-      </div>
+        </>
+      )}
     </>
   );
 };

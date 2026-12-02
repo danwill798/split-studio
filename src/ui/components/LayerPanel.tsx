@@ -7,7 +7,15 @@ import {
 } from '../../shared/media-layer.js';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
-import { Preset, TextCardLayer, MediaLayer, Layer, WaCardLayer } from '../../shared/types.js';
+import { Preset, TextCardLayer, MediaLayer, Layer, WaCardLayer, LayerGroupTemplate } from '../../shared/types.js';
+import {
+  buildDefaultGroupName,
+  cloneLayersForInsert,
+  getGroupMembers,
+  groupLayersByIds,
+  renameLayerGroup,
+  ungroupLayersByGroupId,
+} from '../../shared/layer-groups.js';
 import { makeWaCardLayer } from '../../shared/wa-card.js';
 import { isBuiltinPreset } from '../../shared/defaults.js';
 import { makeTextLayer } from '../../shared/text-layer.js';
@@ -45,8 +53,19 @@ import {
   Save,
   ChevronUp,
   ChevronDown,
+  ChevronRight,
   X,
   Film,
+  Package,
+  Clock,
+  Copy,
+  Pencil,
+  Trash2,
+  Ungroup,
+  CheckSquare,
+  Square,
+  Link2,
+  ClipboardPaste,
 } from 'lucide-react';
 
 const COMMON_FONTS = [
@@ -72,6 +91,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
     activeRowId,
     selectedLayerId,
     setSelectedLayerId,
+    selectedLayerIds,
+    setSelectedLayerIds,
+    toggleLayerMultiSelect,
+    clearSelectedLayerIds,
     presets,
     saveCurrentPreset,
     updateRow,
@@ -83,6 +106,14 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
     textStyles,
     importTemplates,
     setPreviewTime,
+    layerGroups,
+    saveLayerGroup,
+    deleteLayerGroup,
+    appendLayerGroupToRows,
+    layerClipboard,
+    copyLayersToClipboard,
+    pasteClipboardLayersToRows,
+    clearLayerClipboard,
   } = useStore(
     useShallow((s) => ({
       project: s.project,
@@ -90,6 +121,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       activeRowId: s.activeRowId,
       selectedLayerId: s.selectedLayerId,
       setSelectedLayerId: s.setSelectedLayerId,
+      selectedLayerIds: s.selectedLayerIds,
+      setSelectedLayerIds: s.setSelectedLayerIds,
+      toggleLayerMultiSelect: s.toggleLayerMultiSelect,
+      clearSelectedLayerIds: s.clearSelectedLayerIds,
       presets: s.presets,
       saveCurrentPreset: s.saveCurrentPreset,
       updateRow: s.updateRow,
@@ -101,6 +136,14 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       textStyles: s.textStyles,
       importTemplates: s.importTemplates,
       setPreviewTime: s.setPreviewTime,
+      layerGroups: s.layerGroups,
+      saveLayerGroup: s.saveLayerGroup,
+      deleteLayerGroup: s.deleteLayerGroup,
+      appendLayerGroupToRows: s.appendLayerGroupToRows,
+      layerClipboard: s.layerClipboard,
+      copyLayersToClipboard: s.copyLayersToClipboard,
+      pasteClipboardLayersToRows: s.pasteClipboardLayersToRows,
+      clearLayerClipboard: s.clearLayerClipboard,
     }))
   );
 
@@ -160,7 +203,19 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
   const [showSaveScopeModal, setShowSaveScopeModal] = useState(false);
   const [showSubtitleMenu, setShowSubtitleMenu] = useState(false);
   const [showStickerLibrary, setShowStickerLibrary] = useState(false);
+  const [showGroupLibrary, setShowGroupLibrary] = useState(false);
+  const [multiSelectMode, setMultiSelectMode] = useState(false);
+  const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [addedStickerTip, setAddedStickerTip] = useState('');
+  const [groupTip, setGroupTip] = useState('');
+
+  useEffect(() => {
+    const valid = new Set(currentLayers.map((l) => l.id));
+    const filtered = selectedLayerIds.filter((id) => valid.has(id));
+    if (filtered.length !== selectedLayerIds.length) {
+      setSelectedLayerIds(filtered);
+    }
+  }, [currentLayers, selectedLayerIds, setSelectedLayerIds]);
 
   useEffect(() => {
     if (currentLayers.length > 0) {
@@ -443,6 +498,162 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
     }
     setAddedStickerTip(`已添加「${sticker.name}」`);
     setTimeout(() => setAddedStickerTip(''), 2200);
+  };
+
+  const showGroupToast = (msg: string) => {
+    setGroupTip(msg);
+    setTimeout(() => setGroupTip(''), 2400);
+  };
+
+  const handleMergeCheckedToGroup = async () => {
+    if (selectedLayerIds.length < 2) return;
+    const matched = currentLayers.filter((l) => selectedLayerIds.includes(l.id));
+    if (matched.length < 2) return;
+    const defaultName = buildDefaultGroupName(matched);
+    const name = await showPrompt({
+      title: '合并打组覆层',
+      message: `将已选中的 ${matched.length} 个图层绑定为联动组合（画布上可一起拖动、等比缩放，按 Alt 可单独微调单层）：`,
+      defaultValue: defaultName,
+      placeholder: '输入组合名称，例如：倾听引导手势...',
+      confirmText: '合并打组',
+    });
+    if (name === null) return;
+    const { layers: nextLayers, groupId } = groupLayersByIds(
+      currentLayers,
+      selectedLayerIds,
+      name.trim() || defaultName
+    );
+    if (!groupId) return;
+    updateTaskLayers(nextLayers);
+    clearSelectedLayerIds();
+    setMultiSelectMode(false);
+    setSelectedLayerId(matched[0].id);
+    showGroupToast('已打组 ✔');
+  };
+
+  const handleSaveLayersAsGroup = async (sourceLayers: Layer[], defaultName?: string) => {
+    if (!sourceLayers.length) return;
+    const fallbackName =
+      defaultName?.trim() ||
+      sourceLayers.find((l) => l.groupName)?.groupName ||
+      buildDefaultGroupName(sourceLayers);
+    const name = await showPrompt({
+      title: '存为常用覆层组合',
+      message: `把这 ${sourceLayers.length} 个覆层的相对位置、尺寸与时长保存下来，以后可在任意任务一键插入复用：`,
+      defaultValue: fallbackName,
+      placeholder: '例如：指右+耳朵提醒、顶部警告卡+贴纸...',
+      confirmText: '保存组合',
+    });
+    if (!name || !name.trim()) return;
+    const trimmed = name.trim();
+    const prepared = cloneLayersForInsert(sourceLayers, trimmed);
+    try {
+      await saveLayerGroup({
+        id: `grp-tpl-${nanoid(6)}`,
+        name: trimmed,
+        layers: prepared,
+        updatedAt: new Date().toISOString(),
+      });
+      setShowGroupLibrary(true);
+      setShowStickerLibrary(false);
+      setShowSubtitleMenu(false);
+      clearSelectedLayerIds();
+      setMultiSelectMode(false);
+      showGroupToast(`已保存「${trimmed}」✔`);
+    } catch (err: any) {
+      alert(`保存覆层组合失败: ${err?.message || '未知错误'}`);
+    }
+  };
+
+  const handleUngroup = (groupId: string) => {
+    updateTaskLayers(ungroupLayersByGroupId(currentLayers, groupId));
+    showGroupToast('已解组');
+  };
+
+  const handleRenameGroup = async (groupId: string, curName: string) => {
+    const nextName = await showPrompt({
+      title: '重命名覆层分组',
+      defaultValue: curName,
+      placeholder: '请输入分组名称...',
+      confirmText: '保存名称',
+    });
+    if (!nextName || !nextName.trim() || nextName.trim() === curName) return;
+    updateTaskLayers(renameLayerGroup(currentLayers, groupId, nextName.trim()));
+  };
+
+  const handleSyncGroupTime = (groupId: string) => {
+    const members = getGroupMembers(currentLayers, groupId);
+    if (members.length < 2) return;
+    const ref = members.find((m) => m.id === selectedLayerId) || members[0];
+    const updated = currentLayers.map((l) =>
+      l.groupId === groupId
+        ? ({
+            ...l,
+            start: ref.start ?? 0,
+            end: ref.end ?? null,
+            fadeIn: ref.fadeIn ?? 0,
+            fadeOut: ref.fadeOut ?? 0,
+          } as Layer)
+        : l
+    );
+    updateTaskLayers(updated);
+    showGroupToast('已同步整组时间 ✔');
+  };
+
+  const handleDuplicateGroup = (groupId: string) => {
+    const members = getGroupMembers(currentLayers, groupId);
+    if (members.length === 0) return;
+    const cloned = cloneLayersForInsert(members, `${members[0]?.groupName || '组合'} (副本)`, {
+      dx: 30,
+      dy: 30,
+    });
+    updateTaskLayers([...currentLayers, ...cloned]);
+    if (cloned[0]) setSelectedLayerId(cloned[0].id);
+    showGroupToast('已复制整组 ✔');
+  };
+
+  const handleToggleGroupVisible = (groupId: string) => {
+    const members = getGroupMembers(currentLayers, groupId);
+    const anyVisible = members.some((m) => m.enabled !== false);
+    updateTaskLayers(
+      currentLayers.map((l) => (l.groupId === groupId ? { ...l, enabled: !anyVisible } : l))
+    );
+  };
+
+  const handleDeleteGroupMembers = (groupId: string, groupName: string) => {
+    const members = getGroupMembers(currentLayers, groupId);
+    if (!confirm(`确定删除分组「${groupName}」内的全部 ${members.length} 个图层吗？`)) return;
+    const updated = currentLayers.filter((l) => l.groupId !== groupId);
+    updateTaskLayers(updated);
+    if (selectedLayerId && members.some((m) => m.id === selectedLayerId)) {
+      setSelectedLayerId(updated[updated.length - 1]?.id || null);
+    }
+  };
+
+  const handleInsertGroupTemplate = (tpl: LayerGroupTemplate, targetRowIds: string[]) => {
+    if (!targetRowIds.length) return;
+    if (targetRowIds.length > 1) {
+      if (
+        !confirm(
+          `确定将组合「${tpl.name}」(${tpl.layers.length}层) 追加插入到已勾选的 ${targetRowIds.length} 行任务中吗？（不会覆盖原有图层）`
+        )
+      ) {
+        return;
+      }
+    }
+    const count = appendLayerGroupToRows(targetRowIds, tpl);
+    if (count > 0 && activeRow && targetRowIds.includes(activeRow.id)) {
+      const updatedState = useStore.getState();
+      const tab =
+        updatedState.project.tabs.find((t) => t.id === updatedState.activeTabId) ||
+        updatedState.project.tabs[0];
+      const freshRow = tab?.rows.find((r) => r.id === activeRow.id);
+      const lastLayer = freshRow?.customLayers?.[freshRow.customLayers.length - 1];
+      if (lastLayer) setSelectedLayerId(lastLayer.id);
+    }
+    showGroupToast(
+      targetRowIds.length > 1 ? `已批量插入 ${count} 行 ✔` : `已插入「${tpl.name}」✔`
+    );
   };
 
   const handleDeleteLayer = (id: string, e?: React.MouseEvent) => {
@@ -1181,6 +1392,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
                 onClick={() => {
                   setShowStickerLibrary((v) => !v);
                   setShowSubtitleMenu(false);
+                  setShowGroupLibrary(false);
                 }}
                 style={{ height: 22, padding: '0 7px' }}
                 title="打开贴纸库"
@@ -1192,7 +1404,223 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
           }
         >
           图层 {currentLayers.length}
+          {groupTip && (
+            <span style={{ marginLeft: 6, fontSize: 10, color: '#34d399', fontWeight: 600 }}>
+              {groupTip}
+            </span>
+          )}
         </IxSubLabel>
+
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 5,
+            flexWrap: 'wrap',
+          }}
+        >
+          <IxButton
+            variant={showGroupLibrary ? 'active' : undefined}
+            onClick={() => {
+              setShowGroupLibrary((v) => !v);
+              setShowStickerLibrary(false);
+              setShowSubtitleMenu(false);
+            }}
+            style={{ height: 22, padding: '0 7px', gap: 3 }}
+            title="打开常用覆层组合库：一键保存或往任意任务插入打组素材"
+          >
+            <Package size={11} />
+            <span>常用组合{layerGroups.length > 0 ? ` (${layerGroups.length})` : ''}</span>
+          </IxButton>
+          {currentLayers.length >= 2 && (
+            <IxButton
+              variant={multiSelectMode || selectedLayerIds.length >= 2 ? 'active' : undefined}
+              onClick={() => {
+                if (multiSelectMode) {
+                  setMultiSelectMode(false);
+                  clearSelectedLayerIds();
+                } else {
+                  setMultiSelectMode(true);
+                  if (selectedLayerIds.length === 0 && selectedLayerId) {
+                    setSelectedLayerIds([selectedLayerId]);
+                  }
+                }
+              }}
+              style={{ height: 22, padding: '0 7px', gap: 3 }}
+              title="开启多选模式后可勾选多个图层打组（平时也可直接点每行左侧复选框，或按 Ctrl/Shift 多选）"
+            >
+              <CheckSquare size={11} />
+              <span>多选打组</span>
+            </IxButton>
+          )}
+          {currentLayers.length >= 2 && selectedLayerIds.length === 0 && !multiSelectMode && (
+            <span style={{ fontSize: 10, color: 'var(--ix-tx3)' }}>
+              点左侧方框或 Ctrl+点击多选
+            </span>
+          )}
+        </div>
+
+        {(multiSelectMode || selectedLayerIds.length > 0) && (
+          <div
+            style={{
+              padding: '5px 7px',
+              background: 'rgba(245, 158, 11, 0.1)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              borderRadius: 6,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span style={{ fontSize: 11, color: '#fde68a', fontWeight: 600 }}>
+              {selectedLayerIds.length === 0
+                ? '请勾选 2 个及以上图层'
+                : `已选 ${selectedLayerIds.length} 层`}
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+              <IxButton
+                variant="primary"
+                disabled={selectedLayerIds.length < 2}
+                onClick={handleMergeCheckedToGroup}
+                style={{ height: 22, padding: '0 7px', gap: 3 }}
+                title="把勾选的图层绑定为联动组合"
+              >
+                <Link2 size={11} />
+                <span>合并打组</span>
+              </IxButton>
+              <IxButton
+                disabled={selectedLayerIds.length < 1}
+                onClick={() => {
+                  const picked = currentLayers.filter((l) => selectedLayerIds.includes(l.id));
+                  if (!picked.length) return;
+                  copyLayersToClipboard(picked, undefined, activeRow?.id);
+                  setMultiSelectMode(false);
+                  clearSelectedLayerIds();
+                  showGroupToast(`已复制 ${picked.length} 层 · 切任务可粘贴 ✔`);
+                }}
+                style={{ height: 22, padding: '0 7px', gap: 3 }}
+                title="复制勾选的图层到剪贴板，切换到其他任务可直接粘贴"
+              >
+                <Copy size={11} />
+                <span>复制</span>
+              </IxButton>
+              <IxButton
+                disabled={selectedLayerIds.length < 1}
+                onClick={() => {
+                  const picked = currentLayers.filter((l) => selectedLayerIds.includes(l.id));
+                  handleSaveLayersAsGroup(picked);
+                }}
+                style={{ height: 22, padding: '0 7px', gap: 3 }}
+                title="将勾选的图层存为常用组合模板，其他任务直接复用"
+              >
+                <Package size={11} />
+                <span>存为组合</span>
+              </IxButton>
+              <IxButton
+                onClick={() => {
+                  setMultiSelectMode(false);
+                  clearSelectedLayerIds();
+                }}
+                style={{ height: 22, padding: '0 6px' }}
+              >
+                取消
+              </IxButton>
+            </div>
+          </div>
+        )}
+
+        {layerClipboard && (
+          <div
+            style={{
+              padding: '5px 7px',
+              background: 'rgba(56, 189, 248, 0.1)',
+              border: '1px solid rgba(56, 189, 248, 0.35)',
+              borderRadius: 6,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              flexWrap: 'wrap',
+            }}
+          >
+            <span
+              style={{
+                fontSize: 11,
+                color: '#7dd3fc',
+                fontWeight: 600,
+                minWidth: 0,
+                flex: 1,
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                whiteSpace: 'nowrap',
+              }}
+              title={`已复制「${layerClipboard.label}」(${layerClipboard.layers.length}层) — 切换到其他任务可直接原位粘贴`}
+            >
+              已复制：{layerClipboard.label} ({layerClipboard.layers.length}层)
+            </span>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+              <IxButton
+                variant="primary"
+                disabled={!activeRow}
+                onClick={() => {
+                  if (!activeRow) return;
+                  const res = pasteClipboardLayersToRows([activeRow.id]);
+                  if (res.lastInsertedLayerId) setSelectedLayerId(res.lastInsertedLayerId);
+                  showGroupToast(`已粘贴「${layerClipboard.label}」✔`);
+                }}
+                style={{ height: 22, padding: '0 7px', gap: 3 }}
+                title="原位粘贴到当前任务画布 (Ctrl+V)"
+              >
+                <ClipboardPaste size={11} />
+                <span>粘贴到本任务</span>
+              </IxButton>
+              {selectedRowIds.length > 0 && (
+                <IxButton
+                  onClick={() => {
+                    if (
+                      selectedRowIds.length > 1 &&
+                      !confirm(
+                        `确定将已复制的「${layerClipboard.label}」(${layerClipboard.layers.length}层) 原位粘贴到勾选的 ${selectedRowIds.length} 行任务中吗？`
+                      )
+                    ) {
+                      return;
+                    }
+                    const res = pasteClipboardLayersToRows(selectedRowIds);
+                    if (res.lastInsertedLayerId && activeRow && selectedRowIds.includes(activeRow.id)) {
+                      setSelectedLayerId(res.lastInsertedLayerId);
+                    }
+                    showGroupToast(`已粘贴到 ${res.count} 行 ✔`);
+                  }}
+                  style={{ height: 22, padding: '0 7px' }}
+                  title={`批量粘贴到左侧已勾选的 ${selectedRowIds.length} 行任务`}
+                >
+                  ⚡ 勾选({selectedRowIds.length})
+                </IxButton>
+              )}
+              <button
+                type="button"
+                onClick={() => clearLayerClipboard()}
+                title="清空剪贴板"
+                style={{
+                  width: 18,
+                  height: 18,
+                  padding: 0,
+                  border: 'none',
+                  background: 'none',
+                  color: '#94a3b8',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                <X size={11} />
+              </button>
+            </div>
+          </div>
+        )}
 
         {showSubtitleMenu && (
           <div
@@ -1258,12 +1686,197 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
           />
         )}
 
+        {showGroupLibrary && (
+          <div
+            style={{
+              padding: 8,
+              background: 'var(--ix-bg2)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              borderRadius: 6,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 6,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+              <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fbbf24', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+                <Package size={12} />
+                <span>常用覆层组合 ({layerGroups.length})</span>
+              </span>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {selectedLayer && (
+                  <IxButton
+                    onClick={() => {
+                      const selMembers = selectedLayer.groupId
+                        ? getGroupMembers(currentLayers, selectedLayer.groupId)
+                        : [];
+                      const toSave =
+                        selMembers.length >= 2
+                          ? selMembers
+                          : selectedLayerIds.length >= 2
+                          ? currentLayers.filter((l) => selectedLayerIds.includes(l.id))
+                          : [selectedLayer];
+                      handleSaveLayersAsGroup(
+                        toSave,
+                        selMembers.length >= 2 ? selectedLayer.groupName : selectedLayer.name
+                      );
+                    }}
+                    style={{ height: 20, padding: '0 6px', fontSize: 10 }}
+                    title="把当前选中的分组（或单个图层）存为常用组合"
+                  >
+                    ＋ 存当前
+                  </IxButton>
+                )}
+                <IxButton
+                  variant="icon"
+                  onClick={() => setShowGroupLibrary(false)}
+                  style={{ width: 20, height: 20 }}
+                  title="关闭"
+                >
+                  <X size={11} />
+                </IxButton>
+              </div>
+            </div>
+
+            {layerGroups.length === 0 ? (
+              <div className="ix-note" style={{ padding: '6px 4px', lineHeight: 1.5 }}>
+                点上方「打组」或按住 Ctrl 多选贴纸/卡片合并打组后，点「存为组合」，即可在其他任务中一键插入整套位置与尺寸。
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 200, overflowY: 'auto' }}>
+                {layerGroups.map((grp) => {
+                  const previewNames = grp.layers
+                    .slice(0, 3)
+                    .map((l) => l.name || '图层')
+                    .join(' · ');
+                  return (
+                    <div
+                      key={grp.id}
+                      style={{
+                        padding: '6px 7px',
+                        borderRadius: 5,
+                        background: 'rgba(255, 255, 255, 0.03)',
+                        border: '1px solid var(--ix-line)',
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 5,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                        <div style={{ minWidth: 0, flex: 1 }}>
+                          <div
+                            style={{
+                              fontSize: 11.5,
+                              fontWeight: 600,
+                              color: 'var(--ix-tx)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {grp.name}
+                          </div>
+                          <div
+                            style={{
+                              fontSize: 10,
+                              color: 'var(--ix-tx3)',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {grp.layers.length}层：{previewNames}
+                            {grp.layers.length > 3 ? '…' : ''}
+                          </div>
+                        </div>
+
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              const nextName = await showPrompt({
+                                title: '重命名常用组合',
+                                defaultValue: grp.name,
+                                confirmText: '保存',
+                              });
+                              if (!nextName || !nextName.trim() || nextName.trim() === grp.name) return;
+                              await saveLayerGroup({ ...grp, name: nextName.trim() });
+                            }}
+                            title="重命名组合"
+                            style={{
+                              width: 20,
+                              height: 20,
+                              padding: 0,
+                              border: 'none',
+                              background: 'none',
+                              color: 'var(--ix-tx3)',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Pencil size={11} />
+                          </button>
+                          <button
+                            type="button"
+                            onClick={async () => {
+                              if (!confirm(`确定删除常用组合「${grp.name}」吗？`)) return;
+                              await deleteLayerGroup(grp.id);
+                            }}
+                            title="删除组合"
+                            style={{
+                              width: 20,
+                              height: 20,
+                              padding: 0,
+                              border: 'none',
+                              background: 'none',
+                              color: '#f87171',
+                              cursor: 'pointer',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                            }}
+                          >
+                            <Trash2 size={11} />
+                          </button>
+                        </div>
+                      </div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                        <IxButton
+                          variant="primary"
+                          disabled={!activeRow}
+                          onClick={() => activeRow && handleInsertGroupTemplate(grp, [activeRow.id])}
+                          style={{ height: 21, flex: 1, fontSize: 10.5 }}
+                          title="将这组覆层直接插入当前任务画布中（自动保持相对位置并绑定联动）"
+                        >
+                          ＋ 插入当前任务
+                        </IxButton>
+                        {selectedRowIds.length > 0 && (
+                          <IxButton
+                            onClick={() => handleInsertGroupTemplate(grp, selectedRowIds)}
+                            style={{ height: 21, padding: '0 7px', fontSize: 10.5 }}
+                            title={`批量追加到已勾选的 ${selectedRowIds.length} 行任务中`}
+                          >
+                            ⚡ 勾选({selectedRowIds.length})
+                          </IxButton>
+                        )}
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
+
         <div
           style={{
             display: 'flex',
             flexDirection: 'column',
             gap: 2,
-            maxHeight: 180,
+            maxHeight: 220,
             overflowY: 'auto',
           }}
         >
@@ -1271,10 +1884,16 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
             <div className="ix-note" style={{ textAlign: 'center', padding: '6px 0' }}>
               暂无覆层，点击上方「＋ 文字」或「＋ 素材」添加
             </div>
-          ) : (
-            getTopDownDisplayLayers(currentLayers).map((item) => {
+          ) : (() => {
+            const topDown = getTopDownDisplayLayers(currentLayers);
+            const seenGroups = new Set<string>();
+            const renderLayerRow = (
+              item: ReturnType<typeof getTopDownDisplayLayers>[number],
+              insideGroup: boolean
+            ) => {
               const { layer, arrayIndex, isTopmost, isBottommost, stackLabel } = item;
               const isSelected = layer.id === selectedLayerId;
+              const isChecked = selectedLayerIds.includes(layer.id);
               const isMedia = layer.type === 'media';
               const isWa = layer.type === 'waCard';
               const typeIcon = isWa ? '💬' : isMedia ? '🖼' : 'T';
@@ -1295,20 +1914,69 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
               return (
                 <div
                   key={layer.id}
-                  onClick={() => setSelectedLayerId(layer.id)}
-                  title={`${displayName}（${stackLabel}）`}
+                  onClick={(e) => {
+                    if (e.shiftKey && selectedLayerId) {
+                      const a = topDown.findIndex((x) => x.layer.id === selectedLayerId);
+                      const b = topDown.findIndex((x) => x.layer.id === layer.id);
+                      if (a >= 0 && b >= 0) {
+                        const [lo, hi] = a <= b ? [a, b] : [b, a];
+                        const rangeIds = topDown.slice(lo, hi + 1).map((x) => x.layer.id);
+                        setSelectedLayerIds(Array.from(new Set([...selectedLayerIds, ...rangeIds])));
+                        setSelectedLayerId(layer.id);
+                        return;
+                      }
+                    }
+                    if (e.ctrlKey || e.metaKey) {
+                      toggleLayerMultiSelect(layer.id, true);
+                      return;
+                    }
+                    if (multiSelectMode) {
+                      toggleLayerMultiSelect(layer.id, false);
+                      return;
+                    }
+                    if (selectedLayerIds.length > 0) {
+                      clearSelectedLayerIds();
+                    }
+                    setSelectedLayerId(layer.id);
+                  }}
+                  title={`${displayName}（${stackLabel}）· 点左侧方框、Ctrl+点击 或 Shift+连选 多选打组`}
                   style={{
                     display: 'flex',
                     alignItems: 'center',
-                    gap: 6,
+                    gap: 5,
                     minHeight: 28,
-                    padding: '0 6px',
+                    padding: insideGroup ? '0 6px 0 8px' : '0 6px',
+                    marginLeft: insideGroup ? 10 : 0,
                     borderRadius: 5,
                     cursor: 'pointer',
-                    background: isSelected ? 'var(--ix-ac-bg)' : 'transparent',
+                    borderLeft: insideGroup ? '2px solid rgba(245, 158, 11, 0.55)' : undefined,
+                    background: isChecked
+                      ? 'rgba(245, 158, 11, 0.16)'
+                      : isSelected
+                      ? 'var(--ix-ac-bg)'
+                      : 'transparent',
                     opacity: layer.enabled !== false ? 1 : 0.48,
                   }}
                 >
+                  {currentLayers.length >= 2 && (
+                    <span
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleLayerMultiSelect(layer.id, false);
+                      }}
+                      title={isChecked ? '取消勾选此图层' : '勾选此图层以合并打组'}
+                      style={{
+                        color: isChecked ? '#fbbf24' : 'var(--ix-tx3)',
+                        opacity: isChecked || multiSelectMode ? 1 : 0.45,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      {isChecked ? <CheckSquare size={13} /> : <Square size={13} />}
+                    </span>
+                  )}
+
                   <span
                     style={{
                       width: 16,
@@ -1338,6 +2006,41 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
                   </span>
 
                   <IxTag>{timeStr}</IxTag>
+
+                  {isSelected && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        const grpMembers = layer.groupId
+                          ? getGroupMembers(currentLayers, layer.groupId)
+                          : [];
+                        const payload = grpMembers.length >= 2 ? grpMembers : [layer];
+                        const label =
+                          grpMembers.length >= 2
+                            ? layer.groupName || buildDefaultGroupName(payload)
+                            : displayName;
+                        copyLayersToClipboard(payload, label, activeRow?.id);
+                        showGroupToast(`已复制「${label}」· 切任务可粘贴 ✔`);
+                      }}
+                      title="复制到跨任务剪贴板 (Ctrl+C)，切换到其他任务可原位粘贴"
+                      style={{
+                        width: 20,
+                        height: 20,
+                        padding: 0,
+                        border: 'none',
+                        background: 'none',
+                        color: '#38bdf8',
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        flexShrink: 0,
+                      }}
+                    >
+                      <Copy size={11} />
+                    </button>
+                  )}
 
                   {currentLayers.length > 1 && (
                     <div style={{ display: 'inline-flex', gap: 1, flexShrink: 0 }}>
@@ -1408,8 +2111,221 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
                   </button>
                 </div>
               );
-            })
-          )}
+            };
+
+            return topDown.map((item) => {
+              const gid = item.layer.groupId;
+              const groupItems = gid ? topDown.filter((x) => x.layer.groupId === gid) : [];
+              if (gid && groupItems.length >= 2) {
+                if (seenGroups.has(gid)) return null;
+                seenGroups.add(gid);
+                const rawMembers = getGroupMembers(currentLayers, gid);
+                const gName =
+                  rawMembers.find((m) => m.groupName)?.groupName || buildDefaultGroupName(rawMembers);
+                const isCollapsed = Boolean(collapsedGroups[gid]);
+                const anyVisible = rawMembers.some((m) => m.enabled !== false);
+                const hasSelectedChild = rawMembers.some((m) => m.id === selectedLayerId);
+
+                return (
+                  <div
+                    key={`grp-${gid}`}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 2,
+                      margin: '2px 0',
+                    }}
+                  >
+                    <div
+                      onClick={() =>
+                        setCollapsedGroups((prev) => ({ ...prev, [gid]: !prev[gid] }))
+                      }
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        minHeight: 26,
+                        padding: '0 6px',
+                        borderRadius: 5,
+                        cursor: 'pointer',
+                        background: hasSelectedChild
+                          ? 'rgba(245, 158, 11, 0.16)'
+                          : 'rgba(245, 158, 11, 0.08)',
+                        border: '1px solid rgba(245, 158, 11, 0.28)',
+                      }}
+                      title={`分组「${gName}」(${rawMembers.length}层) — 画布拖动任意成员即整组同步移动/缩放`}
+                    >
+                      {isCollapsed ? (
+                        <ChevronRight size={12} color="#fbbf24" style={{ flexShrink: 0 }} />
+                      ) : (
+                        <ChevronDown size={12} color="#fbbf24" style={{ flexShrink: 0 }} />
+                      )}
+                      <Package size={12} color="#fbbf24" style={{ flexShrink: 0 }} />
+                      <span
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          fontSize: 11.5,
+                          fontWeight: 600,
+                          color: '#fde68a',
+                          overflow: 'hidden',
+                          textOverflow: 'ellipsis',
+                          whiteSpace: 'nowrap',
+                        }}
+                      >
+                        {gName}
+                      </span>
+                      <span style={{ fontSize: 10, color: '#fbbf24', opacity: 0.85, flexShrink: 0 }}>
+                        {rawMembers.length}层
+                      </span>
+
+                      <div
+                        style={{ display: 'inline-flex', alignItems: 'center', gap: 1, flexShrink: 0 }}
+                        onClick={(e) => e.stopPropagation()}
+                      >
+                        <button
+                          type="button"
+                          onClick={() => handleSaveLayersAsGroup(rawMembers, gName)}
+                          title="存为常用组合（其他任务可一键插入）"
+                          style={{
+                            width: 20,
+                            height: 20,
+                            padding: 0,
+                            border: 'none',
+                            background: 'none',
+                            color: '#34d399',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Save size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleSyncGroupTime(gid)}
+                          title="将首层/当前选中成员的起止时间同步到整组"
+                          style={{
+                            width: 20,
+                            height: 20,
+                            padding: 0,
+                            border: 'none',
+                            background: 'none',
+                            color: '#38bdf8',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Clock size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDuplicateGroup(gid)}
+                          title="复制整组图层"
+                          style={{
+                            width: 20,
+                            height: 20,
+                            padding: 0,
+                            border: 'none',
+                            background: 'none',
+                            color: 'var(--ix-tx2)',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Copy size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleRenameGroup(gid, gName)}
+                          title="重命名分组"
+                          style={{
+                            width: 20,
+                            height: 20,
+                            padding: 0,
+                            border: 'none',
+                            background: 'none',
+                            color: 'var(--ix-tx3)',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Pencil size={10} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleUngroup(gid)}
+                          title="解除分组（保留所有图层）"
+                          style={{
+                            width: 20,
+                            height: 20,
+                            padding: 0,
+                            border: 'none',
+                            background: 'none',
+                            color: '#fbbf24',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Ungroup size={11} />
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleToggleGroupVisible(gid)}
+                          title={anyVisible ? '隐藏整组' : '显示整组'}
+                          style={{
+                            width: 20,
+                            height: 20,
+                            padding: 0,
+                            border: 'none',
+                            background: 'none',
+                            color: anyVisible ? 'var(--ix-ac)' : 'var(--ix-tx3)',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          {anyVisible ? <Eye size={11} /> : <EyeOff size={11} />}
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteGroupMembers(gid, gName)}
+                          title="删除整组图层"
+                          style={{
+                            width: 20,
+                            height: 20,
+                            padding: 0,
+                            border: 'none',
+                            background: 'none',
+                            color: '#f87171',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            justifyContent: 'center',
+                          }}
+                        >
+                          <Trash2 size={10} />
+                        </button>
+                      </div>
+                    </div>
+
+                    {!isCollapsed && groupItems.map((child) => renderLayerRow(child, true))}
+                  </div>
+                );
+              }
+              return renderLayerRow(item, false);
+            });
+          })()}
         </div>
 
         {/* 固定底层基准行：分屏底片 */}

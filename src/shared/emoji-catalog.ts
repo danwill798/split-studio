@@ -79,6 +79,9 @@ export const CN_STICKER_KEYWORDS: Record<string, string[]> = {
   花: ['rose', 'flower'],
   眼睛: ['eyes', 'eye'],
   看: ['eyes'],
+  耳朵: ['ear'],
+  耳: ['ear'],
+  听: ['ear'],
   闪电: ['high-voltage', 'zap'],
   铃铛: ['bell'],
   喇叭: ['megaphone', 'loudspeaker'],
@@ -175,6 +178,7 @@ export const FEATURED_FLUENT_EMOJI_NAMES: string[] = [
   'police-car-light',
   'double-exclamation-mark',
   'eyes',
+  'ear',
   'dove',
   'latin-cross',
   'church',
@@ -260,6 +264,7 @@ export const NOTO_ANIMATED_EMOJIS: NotoAnimatedEmojiItem[] = [
   { codepoint: '1f448', emoji: '👈', name: 'backhand index pointing left', zhName: '向左指示', keywords: ['point', 'left', '箭头', '左', '手指'], category: 'gesture' },
   { codepoint: '1f446', emoji: '👆', name: 'backhand index pointing up', zhName: '向上指示', keywords: ['point', 'up', '箭头', '上', '手指'], category: 'gesture' },
   { codepoint: '1f447', emoji: '👇', name: 'backhand index pointing down', zhName: '向下指示', keywords: ['point', 'down', '箭头', '下', '手指'], category: 'gesture' },
+  { codepoint: '1f442', emoji: '👂', name: 'ear', zhName: '倾听耳朵', keywords: ['ear', 'listen', 'hear', '耳朵', '耳', '听'], category: 'gesture' },
 
   // ─── 吸睛热点与警示 (alert) ───
   { codepoint: '1f525', emoji: '🔥', name: 'fire', zhName: '爆款火焰', keywords: ['fire', 'hot', '火', '爆'], category: 'alert' },

@@ -22,6 +22,8 @@ import {
   FileDown,
   Undo2,
   Redo2,
+  LayoutGrid,
+  MonitorPlay,
 } from 'lucide-react';
 
 export const TopMenuBar: React.FC = () => {
@@ -40,6 +42,8 @@ export const TopMenuBar: React.FC = () => {
     toggleLeftSidebar,
     isPreviewCollapsed,
     togglePreview,
+    workspaceViewMode,
+    setWorkspaceViewMode,
     undo,
     redo,
     canUndo,
@@ -60,6 +64,8 @@ export const TopMenuBar: React.FC = () => {
       toggleLeftSidebar: s.toggleLeftSidebar,
       isPreviewCollapsed: s.isPreviewCollapsed,
       togglePreview: s.togglePreview,
+      workspaceViewMode: s.workspaceViewMode,
+      setWorkspaceViewMode: s.setWorkspaceViewMode,
       undo: s.undo,
       redo: s.redo,
       canUndo: s.canUndo,
@@ -673,6 +679,72 @@ export const TopMenuBar: React.FC = () => {
         </button>
 
         <div style={{ width: 1, height: 18, background: '#232850', margin: '0 2px' }} />
+
+        {/* 视图模式切换：单屏精修 ↔ 多卡视觉审核 */}
+        <div
+          style={{
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 2,
+            background: 'rgba(0, 0, 0, 0.35)',
+            border: '1px solid rgba(255, 255, 255, 0.12)',
+            borderRadius: 6,
+            padding: 2,
+          }}
+        >
+          <button
+            type="button"
+            onClick={() => setWorkspaceViewMode('single')}
+            className="ghost"
+            style={{
+              height: 22,
+              padding: '0 7px',
+              borderRadius: 4,
+              fontSize: 10.5,
+              fontWeight: workspaceViewMode === 'single' ? 700 : 500,
+              color: workspaceViewMode === 'single' ? '#e0f2fe' : '#94a3b8',
+              background: workspaceViewMode === 'single' ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
+              border:
+                workspaceViewMode === 'single'
+                  ? '1px solid rgba(56, 189, 248, 0.45)'
+                  : '1px solid transparent',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              cursor: 'pointer',
+            }}
+            title="单视频精修预览视图"
+          >
+            <MonitorPlay size={11} />
+            <span>精修</span>
+          </button>
+          <button
+            type="button"
+            onClick={() => setWorkspaceViewMode('grid')}
+            className="ghost"
+            style={{
+              height: 22,
+              padding: '0 7px',
+              borderRadius: 4,
+              fontSize: 10.5,
+              fontWeight: workspaceViewMode === 'grid' ? 700 : 500,
+              color: workspaceViewMode === 'grid' ? '#fef3c7' : '#94a3b8',
+              background: workspaceViewMode === 'grid' ? 'rgba(245, 158, 11, 0.22)' : 'transparent',
+              border:
+                workspaceViewMode === 'grid'
+                  ? '1px solid rgba(245, 158, 11, 0.48)'
+                  : '1px solid transparent',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              cursor: 'pointer',
+            }}
+            title="多任务卡片视觉审核视图（支持统一时间线拖拽抽检全部任务）"
+          >
+            <LayoutGrid size={11} />
+            <span>多卡审核</span>
+          </button>
+        </div>
 
         <button
           onClick={toggleLeftSidebar}

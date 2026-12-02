@@ -25,6 +25,7 @@ import {
   evenFloor,
   getCanvasDimensions,
   primaryHorizontalSplitPx,
+  resolveGridWindow,
   resolveLayerY,
   slotsFor,
   splitPxFor,
@@ -144,6 +145,8 @@ export function resolveRow(
     pipH: row.pipH,
     pipSwapVideos: row.pipSwapVideos,
     gridLayout: effectiveGridLayout,
+    gridWindowY: row.gridWindowY,
+    gridWindowH: row.gridWindowH,
     splitFeather,
   }, totalW);
 
@@ -156,8 +159,11 @@ export function resolveRow(
   // 严禁在此强行将 slots.short 覆盖为 1080x1920，必须保留目标窗口独立物理尺寸 (440x780)，
   // 确保用户可在小窗/分屏内自由调整 shortFraming (FocusX, FocusY, Zoom) 居中对准人物。
 
+  const gridWin = layout === 'grid' ? resolveGridWindow(row.gridWindowY, row.gridWindowH, totalH) : null;
+  // 多格视窗模式（如由 9:16 对播加线转来）与对播保持一致：中缝锚点固定在画布 splitY，
+  // 挪动视窗 Y / 高度时，锚定中缝的标题卡与邀约卡稳稳待在原地，不会被视窗拖着跑
   const rowSplitPx =
-    layout === 'grid'
+    layout === 'grid' && !gridWin
       ? primaryHorizontalSplitPx(effectiveGridLayout, totalH)
       : splitPxFor(rowSplit, totalH);
   const defaultSplitPx = splitPxFor(defaults.splitY, totalH);
@@ -749,6 +755,17 @@ export function resolveRow(
     };
   }
 
+  let gridWindowSpec: RenderSpec['gridWindow'] = null;
+  if (gridWin) {
+    const rawGridBg = (row.duetBgColor || '#000000').trim();
+    gridWindowSpec = {
+      y: gridWin.y,
+      h: gridWin.h,
+      bgSource: row.duetBgSource === 'color' ? 'color' : 'long',
+      bgColor: /^#([0-9a-fA-F]{6}|[0-9a-fA-F]{3})$/.test(rawGridBg) ? rawGridBg : '#000000',
+    };
+  }
+
   // 旧版「全屏 Hook（截正文前 N 秒）」已由「时序分段」取代，不再生效
   const rawHookEnabled = false;
   const hookDuration = 3.0;
@@ -856,6 +873,7 @@ export function resolveRow(
     shortRight: shortRightSchedule,
     extraShorts,
     gridCells: slots.gridCells,
+    gridWindow: gridWindowSpec,
     gridSplitLines: slots.gridSplitLines,
     duet: duetSpec,
     pip: pipSpec,

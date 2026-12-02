@@ -1,4 +1,4 @@
-import { Project, Preset, MediaInfo } from '../../shared/types.js';
+import { Project, Preset, MediaInfo, LayerGroupTemplate } from '../../shared/types.js';
 import type { TextStyleTemplate } from '../../shared/templates.js';
 
 const API_BASE = '';
@@ -13,6 +13,12 @@ export interface AppSettings {
   autoDateFolder?: boolean;
   includeIndex?: boolean;
   indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot';
+  /** 贴纸面板「我的素材库」挂载的本地文件夹（全局，跨项目共享） */
+  assetLibraryFolders?: string[];
+  /** 贴纸面板「我的素材库」单独添加/拖入的本地文件（全局，跨项目共享） */
+  assetLibraryFiles?: string[];
+  /** 是否开启本地 MCP 外部 AI 控制接口（默认关闭） */
+  mcpEnabled?: boolean;
   outputDir: string;
   mediaRoots: string[];
 }
@@ -131,6 +137,32 @@ export async function saveTextStyle(id: string, tpl: TextStyleTemplate): Promise
 
 export async function deleteTextStyle(id: string): Promise<void> {
   const res = await fetch(`${API_BASE}/api/text-styles/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+export async function fetchLayerGroups(): Promise<LayerGroupTemplate[]> {
+  const res = await fetch(`${API_BASE}/api/layer-groups`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.groups || [];
+}
+
+export async function saveLayerGroup(id: string, tpl: LayerGroupTemplate): Promise<LayerGroupTemplate> {
+  const res = await fetch(`${API_BASE}/api/layer-groups/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(tpl),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.error || `HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  return json.group || tpl;
+}
+
+export async function deleteLayerGroup(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/layer-groups/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 
@@ -307,6 +339,10 @@ export interface ScannedFolderGroup {
 export interface ScannedMediaResult {
   folders: ScannedFolderGroup[];
   allFiles: string[];
+  /** 拖入/扫描路径中原本就是文件夹的真实路径列表 */
+  mountedDirs?: string[];
+  /** 拖入/扫描路径中原本就是独立文件的真实路径列表 */
+  looseFiles?: string[];
 }
 
 /** 批量扫描一组绝对路径（支持多个文件夹、含子文件夹的父目录、或文件列表） */
@@ -315,17 +351,19 @@ export async function scanPaths(
   exts?: string[],
   recursive = true
 ): Promise<ScannedMediaResult> {
-  if (!paths || paths.length === 0) return { folders: [], allFiles: [] };
+  if (!paths || paths.length === 0) return { folders: [], allFiles: [], mountedDirs: [], looseFiles: [] };
   const res = await fetch(`${API_BASE}/api/fs/scan-paths`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ paths, exts, recursive }),
   });
-  if (!res.ok) return { folders: [], allFiles: [] };
+  if (!res.ok) return { folders: [], allFiles: [], mountedDirs: [], looseFiles: [] };
   const json = await res.json();
   return {
     folders: json.folders || [],
     allFiles: json.allFiles || [],
+    mountedDirs: Array.isArray(json.mountedDirs) ? json.mountedDirs : [],
+    looseFiles: Array.isArray(json.looseFiles) ? json.looseFiles : [],
   };
 }
 
@@ -508,11 +546,13 @@ export async function extractDroppedMedia(
       exts: options.exts,
     }),
   });
-  if (!res.ok) return { folders: [], allFiles: [] };
+  if (!res.ok) return { folders: [], allFiles: [], mountedDirs: [], looseFiles: [] };
   const json = await res.json();
   return {
     folders: json.folders || [],
     allFiles: json.allFiles || [],
+    mountedDirs: Array.isArray(json.mountedDirs) ? json.mountedDirs : [],
+    looseFiles: Array.isArray(json.looseFiles) ? json.looseFiles : [],
   };
 }
 

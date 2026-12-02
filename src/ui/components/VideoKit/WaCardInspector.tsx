@@ -131,7 +131,7 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
         <RichTextEditor
           value={layer.phones}
           onChange={(phones) => onPatch({ phones })}
-          placeholder="+44 7301 902 513"
+          placeholder="+00 0000 000 000"
           minRows={2}
           style={{ fontFamily: 'ui-monospace, Consolas, monospace' }}
         />

@@ -1,8 +1,9 @@
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { nanoid } from 'nanoid';
-import { Project, Preset, Row, MediaInfo, MediaLayer, ProjectDefaults, WatermarkItem, TabLayout, CanvasRatio, GridNode, GridPreset, TabRandomAssignConfig, TabMountedFolder } from '../../shared/types.js';
-import { batchReplaceOverlayMediaInRows, cloneBatchTab } from '../../shared/row-layers.js';
+import { Project, Preset, Row, MediaInfo, MediaLayer, Layer, ProjectDefaults, WatermarkItem, TabLayout, CanvasRatio, GridNode, GridPreset, TabRandomAssignConfig, TabMountedFolder, LayerGroupTemplate } from '../../shared/types.js';
+import { batchReplaceOverlayMediaInRows, cloneBatchTab, getRowLayers } from '../../shared/row-layers.js';
+import { cloneLayersForInsert } from '../../shared/layer-groups.js';
 import { BUILTIN_PRESETS, createDefaultProject, createEmptyRow, DEFAULT_WATERMARKS, isBuiltinPreset } from '../../shared/defaults.js';
 import { normalizeLegacyLayer, sanitizeAndMigrateProject } from '../../shared/migrate.js';
 import * as api from '../api/index.js';
@@ -100,6 +101,9 @@ interface AppStore {
   assignInitialFiles: string[];
   isPreviewCollapsed: boolean;
   togglePreview: () => void;
+  workspaceViewMode: 'single' | 'grid';
+  setWorkspaceViewMode: (mode: 'single' | 'grid') => void;
+  toggleWorkspaceViewMode: () => void;
   isLeftSidebarCollapsed: boolean;
   toggleLeftSidebar: () => void;
   isActionPanelCollapsed: boolean;
@@ -127,6 +131,7 @@ interface AppStore {
   // 初始化
   init: () => Promise<void>;
   saveProjectNow: () => Promise<void>;
+  syncProjectFromServer: (projectName: string) => Promise<void>;
 
   // 对话框控制
   openDialog: (name: keyof DialogState, assignCol?: string, initialFiles?: string[]) => void;
@@ -152,6 +157,8 @@ interface AppStore {
   applyCanvasRatioToAllRows: (canvasRatio: CanvasRatio) => void;
   saveCustomGridPreset: (name: string, tree: GridNode) => void;
   deleteCustomGridPreset: (id: string) => void;
+  renameCustomGridPreset: (id: string, name: string) => void;
+  overwriteCustomGridPreset: (id: string, tree: GridNode) => void;
   distributeFolderToMultiShorts: (files: string[], randomOrder?: boolean) => void;
   renameTab: (id: string, name: string) => void;
   deleteTab: (id: string) => void;
@@ -218,6 +225,10 @@ interface AppStore {
   setPreviewTime: (t: number) => void;
   selectedLayerId: string | null;
   setSelectedLayerId: (id: string | null) => void;
+  selectedLayerIds: string[];
+  setSelectedLayerIds: (ids: string[]) => void;
+  toggleLayerMultiSelect: (id: string, includeCurrentSelected?: boolean) => void;
+  clearSelectedLayerIds: () => void;
 
   // 预设（图层组模板）
   reloadPresets: () => Promise<void>;
@@ -230,6 +241,21 @@ interface AppStore {
   reloadTextStyles: () => Promise<void>;
   saveTextStyle: (tpl: TextStyleTemplate) => Promise<TextStyleTemplate>;
   deleteTextStyle: (id: string) => Promise<void>;
+  /** 常用覆层组合模板（可跨任务一键插入复用） */
+  layerGroups: LayerGroupTemplate[];
+  reloadLayerGroups: () => Promise<void>;
+  saveLayerGroup: (tpl: LayerGroupTemplate) => Promise<LayerGroupTemplate>;
+  deleteLayerGroup: (id: string) => Promise<void>;
+  appendLayerGroupToRows: (rowIds: string[], tpl: LayerGroupTemplate) => number;
+  /** 跨任务图层剪贴板（支持单个覆层或整组覆层在任意任务间原位复制粘贴） */
+  layerClipboard: {
+    layers: Layer[];
+    label: string;
+    sourceRowId: string | null;
+  } | null;
+  copyLayersToClipboard: (layers: Layer[], label?: string, sourceRowId?: string | null) => void;
+  pasteClipboardLayersToRows: (rowIds: string[]) => { count: number; lastInsertedLayerId: string | null };
+  clearLayerClipboard: () => void;
   /** 导入模板文件（图层组模板 + 文字样式），全部作为新的「我的模板」 */
   importTemplates: (json: unknown) => Promise<{ presets: number; textStyles: number; skipped: number }>;
 
@@ -286,6 +312,19 @@ function syncCustomTitleLayersFromTitle(row: Row, nextTitle: string): void {
   }
 }
 
+/** 更换主视频 (longVideo) 时统一同步：重置时长 + 从新文件名提取标题、安全导出名并同步自定义标题卡 */
+export function applyLongVideoReplacement(row: Row, nextLongVideo: string): void {
+  row.longVideo = nextLongVideo;
+  row.duration = null;
+  if (!nextLongVideo) return;
+  const base = nextLongVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+  const clean = cleanTitleFromFilename(nextLongVideo) || base;
+  if (!clean) return;
+  row.exportName = sanitizeFilename(clean);
+  row.texts = { ...row.texts, title: clean };
+  syncCustomTitleLayersFromTitle(row, clean);
+}
+
 // 工程编辑历史：由文件末尾的 useStore.subscribe 自动记录所有 project 变化（见 history.ts / T002）
 const editHistory = new EditHistory<Project>();
 // >0 时不记录历史（撤销/重做/加载工程本身产生的变化）
@@ -305,6 +344,8 @@ export const useStore = create<AppStore>()(
     watermarks: structuredClone(DEFAULT_WATERMARKS),
     presets: BUILTIN_PRESETS,
     textStyles: [],
+    layerGroups: [],
+    layerClipboard: null,
     probeMap: {},
     probingPaths: {},
     activeTabId: 'tab-default',
@@ -312,6 +353,7 @@ export const useStore = create<AppStore>()(
     lastSelectedRowId: null,
     activeRowId: null,
     selectedLayerId: null,
+    selectedLayerIds: [],
     previewTime: 0,
     queueState: null,
     settings: null,
@@ -344,6 +386,17 @@ export const useStore = create<AppStore>()(
     togglePreview: () => {
       set((state) => {
         state.isPreviewCollapsed = !state.isPreviewCollapsed;
+      });
+    },
+    workspaceViewMode: 'single',
+    setWorkspaceViewMode: (mode) => {
+      set((state) => {
+        state.workspaceViewMode = mode;
+      });
+    },
+    toggleWorkspaceViewMode: () => {
+      set((state) => {
+        state.workspaceViewMode = state.workspaceViewMode === 'grid' ? 'single' : 'grid';
       });
     },
     isLeftSidebarCollapsed: false,
@@ -573,11 +626,12 @@ export const useStore = create<AppStore>()(
       if (initInFlight) return initInFlight;
       initInFlight = (async () => {
       try {
-        const [settings, presetList, projectList, styleList] = await Promise.all([
+        const [settings, presetList, projectList, styleList, groupList] = await Promise.all([
           api.fetchSettings(),
           api.fetchPresets(),
           api.fetchProjects(),
           api.fetchTextStyles().catch(() => [] as TextStyleTemplate[]),
+          api.fetchLayerGroups().catch(() => [] as LayerGroupTemplate[]),
         ]);
 
         set((state) => {
@@ -586,6 +640,7 @@ export const useStore = create<AppStore>()(
             state.presets = mergeLoadedPresets(presetList);
           }
           state.textStyles = styleList;
+          state.layerGroups = groupList;
         });
 
         // 优先载入上次处于活跃状态的项目，或最新修改的项目
@@ -596,19 +651,26 @@ export const useStore = create<AppStore>()(
             projectList[0];
           const raw = await api.fetchProject(targetMeta.id);
           let fullProj = sanitizeAndMigrateProject(raw);
-          // 若上次因后端重启或网络异常存在未成功落盘的本地编辑备份，优先恢复并立即同步写回后端
+          // 若上次因后端重启或网络异常存在未成功落盘的本地编辑备份，仅当本地备份时间严格晚于服务端文件修改时间时才恢复，
+          // 防止旧标签页缓存反向覆盖 MCP 或其他窗口更新后的新工程文件
           try {
             const unsavedFor = localStorage.getItem('split_studio_unsaved_backup_for');
+            const unsavedTs = Number(localStorage.getItem('split_studio_unsaved_backup_ts') || '0');
+            const serverMtime = targetMeta.updatedAt ? Date.parse(targetMeta.updatedAt) : 0;
+            const localIsNewer = Number.isFinite(unsavedTs) && unsavedTs > 0 && (!Number.isFinite(serverMtime) || unsavedTs > serverMtime);
             if (unsavedFor && (unsavedFor === targetMeta.id || unsavedFor === fullProj.name)) {
-              const cached = localStorage.getItem('split_studio_project_backup');
-              if (cached) {
-                const recovered = sanitizeAndMigrateProject(JSON.parse(cached));
-                if (recovered && Array.isArray(recovered.tabs) && recovered.tabs.length > 0) {
-                  fullProj = recovered;
-                  await api.saveProject(fullProj.name || targetMeta.id, fullProj);
+              if (localIsNewer) {
+                const cached = localStorage.getItem('split_studio_project_backup');
+                if (cached) {
+                  const recovered = sanitizeAndMigrateProject(JSON.parse(cached));
+                  if (recovered && Array.isArray(recovered.tabs) && recovered.tabs.length > 0) {
+                    fullProj = recovered;
+                    await api.saveProject(fullProj.name || targetMeta.id, fullProj);
+                  }
                 }
               }
               localStorage.removeItem('split_studio_unsaved_backup_for');
+              localStorage.removeItem('split_studio_unsaved_backup_ts');
             }
           } catch {}
           const wms = fullProj.watermarks || structuredClone(DEFAULT_WATERMARKS);
@@ -709,6 +771,7 @@ export const useStore = create<AppStore>()(
         hasUnsavedServerChanges = false;
         try {
           localStorage.removeItem('split_studio_unsaved_backup_for');
+          localStorage.removeItem('split_studio_unsaved_backup_ts');
         } catch {}
         set((state) => {
           state.isSaving = false;
@@ -718,11 +781,77 @@ export const useStore = create<AppStore>()(
         hasUnsavedServerChanges = true;
         try {
           localStorage.setItem('split_studio_unsaved_backup_for', projName);
+          localStorage.setItem('split_studio_unsaved_backup_ts', String(Date.now()));
         } catch {}
         console.error('Auto-save failed:', err);
         set((state) => {
           state.isSaving = false;
         });
+      }
+    },
+
+    syncProjectFromServer: async (projectName: string) => {
+      const currentName = get().project.name || 'default';
+      if (currentName !== projectName) return;
+      // 取消尚未执行的防抖保存，避免旧内存状态反写覆盖 MCP 刚落盘的改动
+      if (autoSaveTimer) {
+        clearTimeout(autoSaveTimer);
+        autoSaveTimer = null;
+      }
+      deferredSaveFn = null;
+      try {
+        const fresh = await api.fetchProject(projectName);
+        if ((get().project.name || 'default') !== projectName) return;
+        hasUnsavedServerChanges = false;
+        set((state) => {
+          state.project = fresh;
+          const tabs = fresh.tabs || [];
+          if (!tabs.some((t) => t.id === state.activeTabId)) {
+            state.activeTabId = tabs[0]?.id || 'tab-default';
+          }
+          const activeTab = tabs.find((t) => t.id === state.activeTabId);
+          const rowIds = new Set((activeTab?.rows || []).map((r) => r.id));
+          if (!state.activeRowId || !rowIds.has(state.activeRowId)) {
+            state.activeRowId = activeTab?.rows[0]?.id || null;
+          }
+          state.selectedRowIds = state.selectedRowIds.filter((id) => rowIds.has(id));
+          if (fresh.watermarks) {
+            state.watermarks = fresh.watermarks;
+          }
+          state.lastSavedTime = new Date();
+        });
+        try {
+          localStorage.setItem('split_studio_active_project_id', projectName);
+          localStorage.setItem('split_studio_project_backup', JSON.stringify(fresh));
+          localStorage.removeItem('split_studio_unsaved_backup_for');
+          localStorage.removeItem('split_studio_unsaved_backup_ts');
+        } catch {}
+
+        // 对新增的未探测视频路径补触发一次 ffprobe
+        const probeMap = get().probeMap;
+        const missingPaths = new Set<string>();
+        for (const tab of fresh.tabs || []) {
+          for (const row of tab.rows || []) {
+            const videoFields = [
+              row.longVideo,
+              row.shortIntro,
+              row.shortOutro,
+              row.shortLoop,
+              row.shortLoopRight,
+              row.shortLoop3,
+              row.shortLoop4,
+              row.shortLoop5,
+            ];
+            for (const vp of videoFields) {
+              if (vp && !probeMap[vp]) missingPaths.add(vp);
+            }
+          }
+        }
+        if (missingPaths.size > 0) {
+          get().probePaths(Array.from(missingPaths));
+        }
+      } catch (err) {
+        console.warn('[MCP sync] 拉取外部变更失败:', err);
       }
     },
 
@@ -846,6 +975,7 @@ export const useStore = create<AppStore>()(
         const tab = state.project.tabs.find((t) => t.id === tabId);
         state.activeRowId = tab?.rows[0]?.id || null;
         state.selectedRowIds = [];
+        state.selectedLayerIds = [];
       });
       // 切换标签页时，自动探测新标签页中的所有媒体文件时长，避免时长回退至 10s
       const tab = get().project.tabs.find((t) => t.id === tabId);
@@ -1028,6 +1158,24 @@ export const useStore = create<AppStore>()(
       set((state) => {
         if (!state.project.customGridPresets) return;
         state.project.customGridPresets = state.project.customGridPresets.filter((p) => p.id !== id);
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    renameCustomGridPreset: (id, name) => {
+      const nextName = name.trim();
+      if (!nextName) return;
+      set((state) => {
+        const target = state.project.customGridPresets?.find((p) => p.id === id);
+        if (target) target.name = nextName;
+      });
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    overwriteCustomGridPreset: (id, tree) => {
+      set((state) => {
+        const target = state.project.customGridPresets?.find((p) => p.id === id);
+        if (target) target.tree = JSON.parse(JSON.stringify(tree));
       });
       scheduleAutoSave(get().saveProjectNow);
     },
@@ -1418,8 +1566,13 @@ export const useStore = create<AppStore>()(
                       const base = (val as string).split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
                       const clean = cleanTitleFromFilename(val as string) || base;
                       if (clean) {
-                        if (!patch.exportName) row.exportName = clean;
-                        if (!patch.texts?.title) row.texts = { ...row.texts, title: clean };
+                        if (!patch.exportName) row.exportName = sanitizeFilename(clean);
+                        if (!patch.texts?.title) {
+                          row.texts = { ...row.texts, title: clean };
+                          if (patch.customLayers === undefined) {
+                            syncCustomTitleLayersFromTitle(row, clean);
+                          }
+                        }
                       }
                     }
                   }
@@ -1469,13 +1622,7 @@ export const useStore = create<AppStore>()(
               (row as any)[col] = normNew;
               rowUpdated = true;
               if (col === 'longVideo') {
-                row.duration = null;
-                const base = normNew.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
-                const clean = cleanTitleFromFilename(normNew) || base;
-                if (clean) {
-                  row.exportName = clean;
-                  row.texts = { ...row.texts, title: clean };
-                }
+                applyLongVideoReplacement(row, normNew);
               }
               if (col === 'shortIntro' && normNew) {
                 row.enableIntro = true;
@@ -1969,7 +2116,7 @@ export const useStore = create<AppStore>()(
             }
             if (candidates.length > 0) {
               const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-              row.longVideo = chosen;
+              applyLongVideoReplacement(row, chosen);
               touchedPaths.push(chosen);
               updatedCount++;
             }
@@ -2168,11 +2315,11 @@ export const useStore = create<AppStore>()(
 
             if (candidates.length > 0) {
               const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-              row.longVideo = chosen;
+              applyLongVideoReplacement(row, chosen);
               replacedWith = chosen;
               touchedPaths.push(chosen);
             } else {
-              row.longVideo = '';
+              applyLongVideoReplacement(row, '');
             }
           } else {
             const slotPool = (activeTab.mediaPools?.[options.slotKey]?.files || []).filter(
@@ -2647,6 +2794,8 @@ export const useStore = create<AppStore>()(
           targetRow.duetBgColor = masterRow.duetBgColor;
           targetRow.duetWindowY = masterRow.duetWindowY;
           targetRow.duetWindowH = masterRow.duetWindowH;
+          targetRow.gridWindowY = masterRow.gridWindowY;
+          targetRow.gridWindowH = masterRow.gridWindowH;
           targetRow.duetSplitX = masterRow.duetSplitX;
           targetRow.duetSwapVideos = masterRow.duetSwapVideos;
           targetRow.enableIntro = masterRow.enableIntro;
@@ -2675,6 +2824,7 @@ export const useStore = create<AppStore>()(
     setActiveRow: (id) => {
       set((state) => {
         state.activeRowId = id;
+        state.selectedLayerIds = [];
       });
       if (id) {
         const currentTab = get().project.tabs.find((t) => t.id === get().activeTabId);
@@ -2711,6 +2861,33 @@ export const useStore = create<AppStore>()(
     setSelectedLayerId: (id) => {
       set((state) => {
         state.selectedLayerId = id;
+      });
+    },
+    setSelectedLayerIds: (ids) => {
+      set((state) => {
+        state.selectedLayerIds = Array.from(new Set(ids));
+      });
+    },
+    toggleLayerMultiSelect: (id, includeCurrentSelected = true) => {
+      set((state) => {
+        const nextSet = new Set(state.selectedLayerIds);
+        if (
+          nextSet.size === 0 &&
+          includeCurrentSelected &&
+          state.selectedLayerId &&
+          state.selectedLayerId !== id
+        ) {
+          nextSet.add(state.selectedLayerId);
+        }
+        if (nextSet.has(id)) nextSet.delete(id);
+        else nextSet.add(id);
+        state.selectedLayerIds = Array.from(nextSet);
+        state.selectedLayerId = id;
+      });
+    },
+    clearSelectedLayerIds: () => {
+      set((state) => {
+        state.selectedLayerIds = [];
       });
     },
 
@@ -2770,6 +2947,114 @@ export const useStore = create<AppStore>()(
       await api.deleteTextStyle(id);
       set((state) => {
         state.textStyles = state.textStyles.filter((s) => s.id !== id);
+      });
+    },
+
+    reloadLayerGroups: async () => {
+      const groups = await api.fetchLayerGroups();
+      set((state) => {
+        state.layerGroups = groups;
+      });
+    },
+
+    saveLayerGroup: async (tpl) => {
+      const saved = await api.saveLayerGroup(tpl.id, tpl);
+      set((state) => {
+        const idx = state.layerGroups.findIndex((g) => g.id === saved.id);
+        if (idx !== -1) state.layerGroups[idx] = saved;
+        else state.layerGroups.unshift(saved);
+      });
+      return saved;
+    },
+
+    deleteLayerGroup: async (id) => {
+      await api.deleteLayerGroup(id);
+      set((state) => {
+        state.layerGroups = state.layerGroups.filter((g) => g.id !== id);
+      });
+    },
+
+    appendLayerGroupToRows: (rowIds, tpl) => {
+      if (!rowIds.length || !tpl.layers?.length) return 0;
+      const targetSet = new Set(rowIds);
+      let updatedCount = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        for (const row of tab.rows) {
+          if (!targetSet.has(row.id)) continue;
+          const preset =
+            state.presets.find((p) => p.id === (row.presetId || state.project.defaults.presetId)) ||
+            state.presets[0];
+          const existing = getRowLayers(row as any, preset?.layers);
+          const cloned = cloneLayersForInsert(tpl.layers, tpl.name);
+          row.customLayers = [...existing, ...cloned] as any;
+          updatedCount++;
+        }
+      });
+      if (updatedCount > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return updatedCount;
+    },
+
+    copyLayersToClipboard: (layers, label, sourceRowId = null) => {
+      if (!Array.isArray(layers) || layers.length === 0) return;
+      const cloned = structuredClone(layers);
+      const cleanLabel =
+        (label || '').trim() ||
+        (cloned.length >= 2
+          ? cloned.find((l) => l.groupName)?.groupName ||
+            `${cloned[0]?.name || '图层'} 等${cloned.length}层`
+          : cloned[0]?.name || '覆层');
+      set((state) => {
+        state.layerClipboard = {
+          layers: cloned as any,
+          label: cleanLabel,
+          sourceRowId,
+        };
+      });
+    },
+
+    pasteClipboardLayersToRows: (rowIds) => {
+      const clip = get().layerClipboard;
+      if (!clip || !clip.layers.length || !rowIds.length) {
+        return { count: 0, lastInsertedLayerId: null };
+      }
+      const targetSet = new Set(rowIds);
+      let count = 0;
+      let lastInsertedLayerId: string | null = null;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        for (const row of tab.rows) {
+          if (!targetSet.has(row.id)) continue;
+          const preset =
+            state.presets.find((p) => p.id === (row.presetId || state.project.defaults.presetId)) ||
+            state.presets[0];
+          const existing = getRowLayers(row as any, preset?.layers);
+          const sameSource = clip.sourceRowId !== null && row.id === clip.sourceRowId;
+          const cloned = cloneLayersForInsert(
+            clip.layers as any,
+            clip.layers.length >= 2 ? clip.label : undefined,
+            sameSource ? { dx: 30, dy: 30 } : { dx: 0, dy: 0 }
+          );
+          row.customLayers = [...existing, ...cloned] as any;
+          count++;
+          if (cloned[0]?.id && (row.id === state.activeRowId || !lastInsertedLayerId)) {
+            lastInsertedLayerId = cloned[0].id;
+          }
+        }
+      });
+      if (count > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return { count, lastInsertedLayerId };
+    },
+
+    clearLayerClipboard: () => {
+      set((state) => {
+        state.layerClipboard = null;
       });
     },
 
@@ -2968,6 +3253,7 @@ if (typeof window !== 'undefined') {
         localStorage.setItem('split_studio_active_project_id', projName);
         localStorage.setItem('split_studio_project_backup', JSON.stringify(proj));
         localStorage.setItem('split_studio_unsaved_backup_for', projName);
+        localStorage.setItem('split_studio_unsaved_backup_ts', String(Date.now()));
       }
     } catch {}
   });

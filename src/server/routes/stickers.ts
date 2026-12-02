@@ -53,7 +53,7 @@ function writeFileAtomic(targetPath: string, content: string | Buffer): void {
   fs.renameSync(tmpPath, targetPath);
 }
 
-function searchFluentNames(q: string, limit: number): { total: number; names: string[] } {
+export function searchFluentNames(q: string, limit: number): { total: number; names: string[] } {
   const dataset = getFluentDataset();
   const allKeys = Object.keys(dataset.icons);
   const query = (q || '').trim();
@@ -164,6 +164,94 @@ export function sanitizeSvgMarkup(rawSvg: string): string {
     .replace(/(?:href|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '');
 }
 
+const ICONIFY_API_HOSTS = [
+  'https://api.iconify.design',
+  'https://api.simplesvg.com',
+  'https://api.unisvg.com',
+] as const;
+
+const iconifySvgMemCache = new Map<string, string>();
+const MAX_MEM_SVG_CACHE = 600;
+
+function putMemSvgCache(key: string, svg: string): void {
+  if (iconifySvgMemCache.size >= MAX_MEM_SVG_CACHE) {
+    const oldest = iconifySvgMemCache.keys().next().value;
+    if (oldest) iconifySvgMemCache.delete(oldest);
+  }
+  iconifySvgMemCache.set(key, svg);
+}
+
+interface IconifyBatchPayload {
+  width?: number;
+  height?: number;
+  icons?: Record<string, { body: string; width?: number; height?: number }>;
+  aliases?: Record<string, { parent: string }>;
+}
+
+async function fetchIconifyBatchPrefix(
+  prefix: string,
+  names: string[]
+): Promise<Record<string, string>> {
+  const uniqueNames = Array.from(new Set(names.filter(Boolean)));
+  if (uniqueNames.length === 0) return {};
+
+  for (const host of ICONIFY_API_HOSTS) {
+    const url = `${host}/${encodeURIComponent(prefix)}.json?icons=${uniqueNames
+      .map((n) => encodeURIComponent(n))
+      .join(',')}`;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) continue;
+      const data = (await res.json()) as IconifyBatchPayload;
+      const out: Record<string, string> = {};
+      for (const name of uniqueNames) {
+        let icon = data.icons?.[name];
+        if (!icon && data.aliases?.[name]) {
+          icon = data.icons?.[data.aliases[name].parent];
+        }
+        if (!icon || !icon.body) continue;
+        const svg = sanitizeSvgMarkup(
+          buildStandaloneSvg(
+            icon.body,
+            icon.width ?? data.width ?? 32,
+            icon.height ?? data.height ?? 32,
+            512
+          )
+        );
+        putMemSvgCache(`${prefix}:${name}`, svg);
+        out[name] = svg;
+      }
+      return out;
+    } catch {
+      // try next Iconify API mirror host
+    }
+  }
+  return {};
+}
+
+async function preloadIconifyBatch(
+  items: Array<{ prefix: string; name: string }>
+): Promise<void> {
+  const grouped = new Map<string, string[]>();
+  for (const { prefix, name } of items) {
+    if (prefix === 'fluent-emoji') continue;
+    const key = `${prefix}:${name}`;
+    if (iconifySvgMemCache.has(key)) continue;
+    const cachePath = path.join(stickerCacheDir, `iconify-${prefix}-${name}.svg`);
+    if (fs.existsSync(cachePath) && fs.statSync(cachePath).size > 0) continue;
+    const list = grouped.get(prefix);
+    if (list) list.push(name);
+    else grouped.set(prefix, [name]);
+  }
+
+  if (grouped.size === 0) return;
+  await Promise.allSettled(
+    Array.from(grouped.entries()).map(([prefix, names]) =>
+      fetchIconifyBatchPrefix(prefix, names)
+    )
+  );
+}
+
 async function ensureIconifySvgCached(prefix: string, name: string): Promise<string> {
   if (prefix === 'fluent-emoji') {
     const icon = resolveFluentIcon(name);
@@ -183,18 +271,70 @@ async function ensureIconifySvgCached(prefix: string, name: string): Promise<str
     return cachePath;
   }
 
-  const url = `https://api.iconify.design/${encodeURIComponent(prefix)}/${encodeURIComponent(name)}.svg?width=512&height=512`;
-  const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-  if (!res.ok) {
-    throw new Error(`Iconify 返回 HTTP ${res.status}`);
+  const memHit = iconifySvgMemCache.get(`${prefix}:${name}`);
+  if (memHit) {
+    writeFileAtomic(cachePath, memHit);
+    return cachePath;
   }
-  const svgText = await res.text();
-  if (!svgText.includes('<svg')) {
-    throw new Error('Iconify 返回的不是有效 SVG');
+
+  const batchMap = await fetchIconifyBatchPrefix(prefix, [name]);
+  if (batchMap[name]) {
+    writeFileAtomic(cachePath, batchMap[name]);
+    return cachePath;
   }
-  const cleanSvg = sanitizeSvgMarkup(svgText);
-  writeFileAtomic(cachePath, cleanSvg);
-  return cachePath;
+
+  let lastStatus = 0;
+  let lastErr = '';
+  for (const host of ICONIFY_API_HOSTS) {
+    const url = `${host}/${encodeURIComponent(prefix)}/${encodeURIComponent(name)}.svg?width=512&height=512`;
+    try {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) {
+        lastStatus = res.status;
+        continue;
+      }
+      const svgText = await res.text();
+      if (!svgText.includes('<svg')) {
+        lastErr = 'Iconify 返回的不是有效 SVG';
+        continue;
+      }
+      const cleanSvg = sanitizeSvgMarkup(svgText);
+      putMemSvgCache(`${prefix}:${name}`, cleanSvg);
+      writeFileAtomic(cachePath, cleanSvg);
+      return cachePath;
+    } catch (err) {
+      lastErr = (err as Error).message;
+    }
+  }
+  throw new Error(
+    lastStatus ? `Iconify 返回 HTTP ${lastStatus}` : lastErr || 'Iconify SVG 请求失败'
+  );
+}
+
+export function materializeFluentEmoji(rawName: string): {
+  name: string;
+  src: string;
+  absPath: string;
+  width: number;
+  height: number;
+} {
+  const name = (rawName || '').trim();
+  if (!/^[a-z0-9-]+$/.test(name)) {
+    throw new Error(`无效的 Fluent Emoji 名称: ${rawName}`);
+  }
+  const icon = resolveFluentIcon(name);
+  if (!icon) {
+    throw new Error(`离线 Fluent Emoji 库中未找到: ${name}`);
+  }
+  const relPath = `data/sticker-cache/fluent-${name}.svg`;
+  const absPath = path.join(stickerCacheDir, `fluent-${name}.svg`);
+  if (!fs.existsSync(absPath) || fs.statSync(absPath).size === 0) {
+    writeFileAtomic(
+      absPath,
+      sanitizeSvgMarkup(buildStandaloneSvg(icon.body, icon.width, icon.height, 512))
+    );
+  }
+  return { name, src: relPath, absPath, width: 512, height: 512 };
 }
 
 export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
@@ -339,44 +479,48 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
           : [...SAFE_ICONIFY_PREFIXES];
 
       const upstreamQuery = q ? pickUpstreamIconifyQuery(q) : 'heart';
-      const url = `https://api.iconify.design/search?query=${encodeURIComponent(
-        upstreamQuery
-      )}&prefixes=${encodeURIComponent(allowedPrefixes.join(','))}&limit=${limit}`;
+      for (const host of ICONIFY_API_HOSTS) {
+        const url = `${host}/search?query=${encodeURIComponent(
+          upstreamQuery
+        )}&prefixes=${encodeURIComponent(allowedPrefixes.join(','))}&limit=${limit}`;
+        try {
+          const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+          if (!res.ok) continue;
+          const data = (await res.json()) as { icons?: string[] };
+          const items = (data.icons || [])
+            .map((id) => ({ raw: id, parsed: parseIconifyId(id) }))
+            .filter(
+              (x): x is { raw: string; parsed: { prefix: string; name: string } } =>
+                Boolean(x.parsed)
+            )
+            .slice(0, limit)
+            .map(({ raw, parsed }) => ({
+              id: raw,
+              prefix: parsed.prefix,
+              name: parsed.name,
+              previewUrl: `/api/stickers/iconify/svg?id=${encodeURIComponent(raw)}`,
+            }));
 
-      try {
-        const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
-        if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        const data = (await res.json()) as { icons?: string[] };
-        const items = (data.icons || [])
-          .map((id) => ({ raw: id, parsed: parseIconifyId(id) }))
-          .filter(
-            (x): x is { raw: string; parsed: { prefix: string; name: string } } =>
-              Boolean(x.parsed)
-          )
-          .slice(0, limit)
-          .map(({ raw, parsed }) => ({
-            id: raw,
-            prefix: parsed.prefix,
-            name: parsed.name,
-            previewUrl: `/api/stickers/iconify/svg?id=${encodeURIComponent(raw)}`,
-          }));
-
-        return { items, offlineFallback: false };
-      } catch {
-        const { names } = searchFluentNames(q || 'heart', limit);
-        return {
-          offlineFallback: true,
-          items: names.map((name) => {
-            const id = `fluent-emoji:${name}`;
-            return {
-              id,
-              prefix: 'fluent-emoji',
-              name,
-              previewUrl: `/api/stickers/fluent/svg/${encodeURIComponent(name)}`,
-            };
-          }),
-        };
+          await preloadIconifyBatch(items);
+          return { items, offlineFallback: false };
+        } catch {
+          // try next Iconify API mirror host
+        }
       }
+
+      const { names } = searchFluentNames(q || 'heart', limit);
+      return {
+        offlineFallback: true,
+        items: names.map((name) => {
+          const id = `fluent-emoji:${name}`;
+          return {
+            id,
+            prefix: 'fluent-emoji',
+            name,
+            previewUrl: `/api/stickers/fluent/svg/${encodeURIComponent(name)}`,
+          };
+        }),
+      };
     }
   );
 
@@ -388,6 +532,16 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
         return reply.status(400).send({ error: 'Invalid or disallowed icon id' });
       }
       try {
+        if (parsed.prefix !== 'fluent-emoji') {
+          const memHit = iconifySvgMemCache.get(`${parsed.prefix}:${parsed.name}`);
+          if (memHit) {
+            reply.header('Content-Type', 'image/svg+xml; charset=utf-8');
+            reply.header('Content-Security-Policy', SVG_SANDBOX_CSP);
+            reply.header('X-Content-Type-Options', 'nosniff');
+            reply.header('Cache-Control', 'public, max-age=86400');
+            return reply.send(memHit);
+          }
+        }
         const svgPath = await ensureIconifySvgCached(parsed.prefix, parsed.name);
         const svgText = sanitizeSvgMarkup(fs.readFileSync(svgPath, 'utf8'));
         reply.header('Content-Type', 'image/svg+xml; charset=utf-8');

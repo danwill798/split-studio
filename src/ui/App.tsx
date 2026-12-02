@@ -5,6 +5,7 @@ import * as api from './api/index.js';
 import { TopMenuBar } from './components/TopMenuBar.js';
 import { LeftTaskSidebar } from './components/LeftTaskSidebar.js';
 import { PreviewPanel } from './components/Preview/PreviewPanel.js';
+import { TaskReviewGrid } from './components/Preview/TaskReviewGrid.js';
 import { dispatchPreviewCommand, PreviewCommand } from './components/Preview/previewCommands.js';
 import { RightWorkspace } from './components/RightWorkspace.js';
 import { PromptModal } from './components/PromptModal.js';
@@ -126,10 +127,13 @@ export default function App() {
   const {
     init,
     saveProjectNow,
+    syncProjectFromServer,
+    settings,
     openMountChoice,
     undo,
     redo,
     togglePreviewLock,
+    workspaceViewMode,
     dialogs,
     dropFilesData,
     mountChoiceData,
@@ -139,10 +143,13 @@ export default function App() {
     useShallow((s) => ({
       init: s.init,
       saveProjectNow: s.saveProjectNow,
+      syncProjectFromServer: s.syncProjectFromServer,
+      settings: s.settings,
       openMountChoice: s.openMountChoice,
       undo: s.undo,
       redo: s.redo,
       togglePreviewLock: s.togglePreviewLock,
+      workspaceViewMode: s.workspaceViewMode,
       dialogs: s.dialogs,
       dropFilesData: s.dropFilesData,
       mountChoiceData: s.mountChoiceData,
@@ -154,6 +161,23 @@ export default function App() {
   useEffect(() => {
     init();
   }, [init]);
+
+  // 仅当用户在「设置」中开启 MCP 外部 AI 控制接口时，才订阅后端工程变更 SSE（关闭时零连接开销）
+  useEffect(() => {
+    if (!settings?.mcpEnabled || typeof EventSource === 'undefined') return;
+    const es = new EventSource('/api/projects/events');
+    es.onmessage = (event) => {
+      try {
+        const data = JSON.parse(event.data);
+        if (data?.type === 'project-updated' && data?.source === 'mcp' && typeof data.projectName === 'string') {
+          syncProjectFromServer(data.projectName);
+        }
+      } catch {}
+    };
+    return () => {
+      es.close();
+    };
+  }, [settings?.mcpEnabled, syncProjectFromServer]);
 
   // 全局快捷键监听 (Ctrl+S 保存, Ctrl+Z 撤销, Ctrl+Shift+Z/Ctrl+Y 重做, L 切换预览锁定, S 换副 / W 互换主副 / R 循环画幅)
   useEffect(() => {
@@ -406,9 +430,15 @@ export default function App() {
         </ErrorBoundary>
 
         <div style={{ flex: 1, height: '100%', overflow: 'hidden', minWidth: 0, background: '#070a12' }}>
-          <ErrorBoundary fallbackTitle="视频预览工作台异常">
-            <PreviewPanel />
-          </ErrorBoundary>
+          {workspaceViewMode === 'grid' ? (
+            <ErrorBoundary fallbackTitle="多卡视觉审核视图异常">
+              <TaskReviewGrid />
+            </ErrorBoundary>
+          ) : (
+            <ErrorBoundary fallbackTitle="视频预览工作台异常">
+              <PreviewPanel />
+            </ErrorBoundary>
+          )}
         </div>
 
         <ErrorBoundary fallbackTitle="右侧参数检查器异常">

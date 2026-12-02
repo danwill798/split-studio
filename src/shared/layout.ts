@@ -79,8 +79,8 @@ export function computeCover(
 }
 
 /** 分界线允许范围 */
-export const SPLIT_MIN = 0.15;
-export const SPLIT_MAX = 0.85;
+export const SPLIT_MIN = 0.1;
+export const SPLIT_MAX = 0.9;
 
 export const clampSplit = (splitY: number | null | undefined): number =>
   Math.max(0.2, Math.min(0.8, splitY || 0.5));
@@ -669,6 +669,21 @@ export function normalizeGridTree(raw: unknown): GridNode {
 }
 
 /**
+ * 解析多格视窗（grid window）：返回有效的 { y, h }；未设置或已覆盖整张画布时返回 null（= 铺满全画布）
+ */
+export function resolveGridWindow(
+  windowY: number | null | undefined,
+  windowH: number | null | undefined,
+  totalH: number
+): { y: number; h: number } | null {
+  if (typeof windowH !== 'number' || !Number.isFinite(windowH)) return null;
+  const h = Math.max(120, Math.min(totalH, evenFloor(windowH)));
+  if (h >= totalH) return null;
+  const y = evenFloor(Math.max(0, Math.min(totalH - h, Math.round(windowY ?? (totalH - h) / 2))));
+  return { y, h };
+}
+
+/**
  * 解析 BSP 网格树为平坦的格子数组 (cells) 与可拖拽切割线数组 (lines)
  */
 export function resolveGridTree(
@@ -1104,6 +1119,8 @@ export function slotsFor(
     pipH?: number | null;
     pipSwapVideos?: boolean | null;
     gridLayout?: GridNode | null;
+    gridWindowY?: number | null;
+    gridWindowH?: number | null;
     splitFeather?: number | null;
   },
   totalW = 1080
@@ -1124,7 +1141,16 @@ export function slotsFor(
   }
 
   if (layout === 'grid') {
-    const { cells, lines } = resolveGridTree(duetOpts?.gridLayout, totalW, totalH);
+    const win = resolveGridWindow(duetOpts?.gridWindowY, duetOpts?.gridWindowH, totalH);
+    const { cells, lines } = resolveGridTree(duetOpts?.gridLayout, totalW, win ? win.h : totalH);
+    if (win) {
+      // 视窗模式：整棵切割树只铺在 [win.y, win.y + win.h] 这段区域，格子与切割线整体下移
+      for (const c of cells) c.slot = { ...c.slot, y: c.slot.y + win.y };
+      for (const l of lines) {
+        l.lineY += win.y;
+        l.bounds = { ...l.bounds, y: l.bounds.y + win.y };
+      }
+    }
     const longCell = cells.find((c) => c.role === 'long') || cells[0];
     const short1Cell =
       cells.find((c) => c.role === 'short1' && c.leafId !== longCell?.leafId) ||

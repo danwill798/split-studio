@@ -149,6 +149,10 @@ patchTextFile('src/ui/components/SettingsDialog.tsx', [
     "                <span>{isChecking ? '正在检测显卡...' : '⚡ 测试 NVENC 硬件加速'}</span>\r\n              </button>",
     "                <span>{isChecking ? '正在检测显卡...' : '⚡ 测试硬件加速'}</span>\r\n                </button>\r\n              </div>",
   ],
+  [
+    "cwd: 'D:\\\\Remotion\\\\split-studio'",
+    "cwd: '<你的 Split Studio 源码目录>'",
+  ],
 ]);
 
 console.log(`[sync-source] Applying overrides from ${overridesDir}...`);

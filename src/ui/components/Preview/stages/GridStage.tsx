@@ -1,5 +1,5 @@
-import React, { useState } from 'react';
-import { ArrowLeftRight, ArrowUpDown, Ban, FolderOpen, Shuffle } from 'lucide-react';
+import React, { useEffect, useState } from 'react';
+import { ArrowLeftRight, ArrowUpDown, Ban, FolderOpen, MoreHorizontal, ScanFace, Shuffle, Trash2 } from 'lucide-react';
 import {
   GridNode,
   GridSlotRole,
@@ -15,6 +15,8 @@ import {
   updateGridLeafRole,
   updateGridSplitRatio,
 } from '../../../../shared/layout.js';
+import { isMediaImage } from '../../../../shared/resolve.js';
+import { runRowFaceFraming, useFaceFramingBusy } from '../../../ai/faceFramingRunner.js';
 import * as api from '../../../api/index.js';
 import { DropHighlight } from '../DropHighlight.js';
 import { MediaSlot } from '../MediaSlot.js';
@@ -96,6 +98,8 @@ export interface GridStageProps {
   onFramingPointerMove: (slotType: FramingSlotType, e: React.PointerEvent<HTMLDivElement>) => void;
   onFramingPointerUp: (e: React.PointerEvent<HTMLDivElement>) => void;
   onFramingWheel: (slotType: FramingSlotType, e: React.WheelEvent) => void;
+  /** 视窗模式下主视频毛玻璃背景（与播放控制器同步） */
+  videoBgRef?: React.RefObject<HTMLVideoElement | null>;
 }
 
 export const GridStage: React.FC<GridStageProps> = ({
@@ -130,12 +134,90 @@ export const GridStage: React.FC<GridStageProps> = ({
   onFramingPointerMove,
   onFramingPointerUp,
   onFramingWheel,
+  videoBgRef,
 }) => {
   const [draggingGridLineId, setDraggingGridLineId] = useState<string | null>(null);
   const [hoveredGridLineId, setHoveredGridLineId] = useState<string | null>(null);
   const [selectedGridCellId, setSelectedGridCellId] = useState<string | null>(null);
   const [hoveredGridCellId, setHoveredGridCellId] = useState<string | null>(null);
   const [dragOverGridCellId, setDragOverGridCellId] = useState<string | null>(null);
+  const [openCellMenuId, setOpenCellMenuId] = useState<string | null>(null);
+  const [draggingCellFraming, setDraggingCellFraming] = useState(false);
+  const [gridWinDrag, setGridWinDrag] = useState<{
+    mode: 'top' | 'bottom' | 'move';
+    startClientY: number;
+    startY: number;
+    startH: number;
+  } | null>(null);
+  const [hoveredWinEdge, setHoveredWinEdge] = useState<'top' | 'bottom' | 'move' | null>(null);
+  const faceBusy = useFaceFramingBusy();
+
+  useEffect(() => {
+    if (!openCellMenuId) return;
+    const onDown = () => setOpenCellMenuId(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') setOpenCellMenuId(null);
+    };
+    window.addEventListener('pointerdown', onDown);
+    window.addEventListener('keydown', onKey);
+    return () => {
+      window.removeEventListener('pointerdown', onDown);
+      window.removeEventListener('keydown', onKey);
+    };
+  }, [openCellMenuId]);
+
+  const gridWin = spec.gridWindow || null;
+  const canvasH = spec.height || 1920;
+  const minWinH = 200;
+  const maxWinH = Math.max(minWinH, canvasH - 2);
+
+  const handleGridWinPointerDown = (
+    mode: 'top' | 'bottom' | 'move',
+    e: React.PointerEvent<HTMLDivElement>
+  ) => {
+    if (previewLocked || !gridWin) return;
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setGridWinDrag({
+      mode,
+      startClientY: e.clientY,
+      startY: gridWin.y,
+      startH: gridWin.h,
+    });
+  };
+
+  const handleGridWinPointerMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    if (!gridWinDrag) return;
+    const deltaY = (e.clientY - gridWinDrag.startClientY) / previewScale;
+    const snapEven = (v: number) => Math.round(v / 2) * 2;
+
+    if (gridWinDrag.mode === 'move') {
+      const h = Math.min(maxWinH, Math.max(minWinH, gridWinDrag.startH));
+      const maxY = Math.max(0, canvasH - h);
+      const nextY = Math.max(0, Math.min(maxY, snapEven(gridWinDrag.startY + deltaY)));
+      onUpdateRow(activeRow.id, { gridWindowY: nextY, gridWindowH: h });
+    } else if (gridWinDrag.mode === 'top') {
+      // 拉动上边线：底边固定不动，自由调整顶边位置与视窗高度
+      const bottom = Math.min(canvasH, gridWinDrag.startY + gridWinDrag.startH);
+      const maxTop = Math.max(0, bottom - minWinH);
+      const nextY = Math.max(0, Math.min(maxTop, snapEven(gridWinDrag.startY + deltaY)));
+      const nextH = Math.min(maxWinH, Math.max(minWinH, snapEven(bottom - nextY)));
+      onUpdateRow(activeRow.id, { gridWindowY: nextY, gridWindowH: nextH });
+    } else {
+      // 拉动下边线：顶边固定不动，自由调整视窗高度与底边位置
+      const maxH = Math.min(maxWinH, Math.max(minWinH, canvasH - gridWinDrag.startY));
+      const nextH = Math.max(minWinH, Math.min(maxH, snapEven(gridWinDrag.startH + deltaY)));
+      onUpdateRow(activeRow.id, { gridWindowY: gridWinDrag.startY, gridWindowH: nextH });
+    }
+  };
+
+  const handleGridWinPointerUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    try {
+      (e.currentTarget as HTMLElement).releasePointerCapture(e.pointerId);
+    } catch {}
+    setGridWinDrag(null);
+  };
 
   const handleGridLinePointerDown = (lineId: string, e: React.PointerEvent<HTMLDivElement>) => {
     if (previewLocked) return;
@@ -156,7 +238,7 @@ export const GridStage: React.FC<GridStageProps> = ({
       line.dir === 'h'
         ? (canvasY - line.bounds.y) / Math.max(1, line.bounds.h)
         : (canvasX - line.bounds.x) / Math.max(1, line.bounds.w);
-    ratio = Math.max(0.15, Math.min(0.85, ratio));
+    ratio = Math.max(0.1, Math.min(0.9, ratio));
     if (Math.abs(ratio - 0.5) < 0.02) ratio = 0.5;
     ratio = Math.round(ratio * 100) / 100;
     onUpdateEffectiveGridTree(updateGridSplitRatio(effectiveGridTree, draggingGridLineId, ratio));
@@ -169,8 +251,303 @@ export const GridStage: React.FC<GridStageProps> = ({
     setDraggingGridLineId(null);
   };
 
+  const gridCanvasW = Math.max(1, ...(spec.gridCells || []).map((c) => c.slot.x + c.slot.w));
+  const bgLongSrc = gridWin && gridWin.bgSource === 'long' ? activeRow.longVideo : '';
+
   return (
     <>
+      {gridWin && (
+        // 视窗模式背景层：与对播一致（主视频毛玻璃 / 纯色），格子只铺在视窗区域
+        <div
+          style={{
+            position: 'absolute',
+            inset: 0,
+            overflow: 'hidden',
+            background: gridWin.bgSource === 'color' ? gridWin.bgColor : '#0d1117',
+            zIndex: 1,
+            pointerEvents: 'none',
+          }}
+        >
+          {bgLongSrc &&
+            (isMediaImage(bgLongSrc, probeMap[bgLongSrc]) ? (
+              <img
+                src={`/media?path=${encodeURIComponent(bgLongSrc)}`}
+                style={{
+                  position: 'absolute',
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  filter: 'blur(16px) brightness(0.85) contrast(1.05)',
+                  transform: 'scale(1.18)',
+                  userSelect: 'none',
+                }}
+                alt=""
+              />
+            ) : (
+              <video
+                ref={videoBgRef}
+                src={`/media?path=${encodeURIComponent(bgLongSrc)}`}
+                muted
+                playsInline
+                loop
+                preload="auto"
+                onLoadedData={(e) => {
+                  const el = e.target as HTMLVideoElement;
+                  if (!isPlaying && el.currentTime === 0) el.currentTime = 0.001;
+                }}
+                style={{
+                  position: 'absolute',
+                  width: '100%',
+                  height: '100%',
+                  objectFit: 'cover',
+                  filter: 'blur(16px) brightness(0.85) contrast(1.05)',
+                  transform: 'scale(1.18)',
+                }}
+              />
+            ))}
+        </div>
+      )}
+      {gridWin && showGuides && (
+        <>
+          {/* 视窗上边线：直接上下拖动独立调整顶边位置（底边保持不动） */}
+          <div
+            onPointerDown={(e) => handleGridWinPointerDown('top', e)}
+            onPointerMove={handleGridWinPointerMove}
+            onPointerUp={handleGridWinPointerUp}
+            onMouseEnter={() => setHoveredWinEdge('top')}
+            onMouseLeave={() => setHoveredWinEdge((cur) => (cur === 'top' ? null : cur))}
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: gridWin.y * previewScale - 6,
+              width: '100%',
+              height: 12,
+              cursor: 'ns-resize',
+              zIndex: gridWinDrag?.mode === 'top' ? 56 : 49,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              userSelect: 'none',
+            }}
+            title={`上下拖动调整视窗顶边（当前 Y=${gridWin.y}px，底边固定不动）`}
+          >
+            <div
+              style={{
+                width: '100%',
+                height: gridWinDrag?.mode === 'top' || hoveredWinEdge === 'top' ? 3 : 2,
+                background:
+                  gridWinDrag?.mode === 'top'
+                    ? '#38bdf8'
+                    : hoveredWinEdge === 'top'
+                    ? '#7dd3fc'
+                    : 'rgba(56, 189, 248, 0.85)',
+                boxShadow:
+                  gridWinDrag?.mode === 'top' || hoveredWinEdge === 'top'
+                    ? '0 0 8px #38bdf8, 0 0 3px rgba(0,0,0,0.95)'
+                    : '0 0 3px rgba(0,0,0,0.9)',
+                pointerEvents: 'none',
+              }}
+            />
+            {(gridWinDrag?.mode === 'top' || hoveredWinEdge === 'top') && (
+              <div
+                style={{
+                  position: 'absolute',
+                  top: 10,
+                  background: gridWinDrag?.mode === 'top' ? '#0284c7' : 'rgba(15, 23, 42, 0.92)',
+                  border: '1px solid #38bdf8',
+                  borderRadius: 6,
+                  padding: '1px 7px',
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  color: '#fff',
+                  whiteSpace: 'nowrap',
+                  pointerEvents: 'none',
+                  boxShadow: '0 2px 6px rgba(0,0,0,0.75)',
+                }}
+              >
+                {gridWinDrag?.mode === 'top'
+                  ? `顶边 Y: ${gridWin.y}px · 高 ${gridWin.h}px`
+                  : `↕ 上下拖动顶边 (Y: ${gridWin.y}px)`}
+              </div>
+            )}
+          </div>
+
+          {/* 视窗整体平移 & 快捷定位胶囊（按住条本身整体上下挪动视窗，高度不变） */}
+          <div
+            onPointerDown={(e) => handleGridWinPointerDown('move', e)}
+            onPointerMove={handleGridWinPointerMove}
+            onPointerUp={handleGridWinPointerUp}
+            onMouseEnter={() => setHoveredWinEdge('move')}
+            onMouseLeave={() => setHoveredWinEdge((cur) => (cur === 'move' ? null : cur))}
+            style={{
+              position: 'absolute',
+              left: '50%',
+              transform: 'translateX(-50%)',
+              top:
+                gridWin.y * previewScale >= 28
+                  ? gridWin.y * previewScale - 24
+                  : gridWin.y * previewScale + 8,
+              zIndex: gridWinDrag?.mode === 'move' ? 56 : 50,
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              padding: '2px 6px',
+              borderRadius: 7,
+              background:
+                gridWinDrag?.mode === 'move'
+                  ? '#0284c7'
+                  : hoveredWinEdge === 'move'
+                  ? 'rgba(14, 165, 233, 0.92)'
+                  : 'rgba(15, 23, 42, 0.9)',
+              border: `1px solid ${
+                gridWinDrag?.mode === 'move' || hoveredWinEdge === 'move'
+                  ? '#7dd3fc'
+                  : 'rgba(56, 189, 248, 0.5)'
+              }`,
+              boxShadow: '0 2px 10px rgba(0,0,0,0.7)',
+              fontSize: 8.5,
+              fontWeight: 700,
+              color: '#e0f2fe',
+              whiteSpace: 'nowrap',
+              cursor: 'ns-resize',
+              userSelect: 'none',
+              pointerEvents: 'auto',
+            }}
+            title="按住此处上下拖动整体平移视窗位置；拖动上下蓝线可单独调整顶边/底边"
+          >
+            <span>↕ 视窗 Y:{gridWin.y}</span>
+            <span style={{ opacity: 0.35 }}>|</span>
+            {[
+              {
+                label: '居中',
+                title: '视窗垂直居中',
+                onClick: () =>
+                  onUpdateRow(activeRow.id, {
+                    gridWindowY: Math.max(0, Math.round((canvasH - gridWin.h) / 2 / 2) * 2),
+                    gridWindowH: gridWin.h,
+                  }),
+              },
+              {
+                label: '留顶',
+                title: '下移视窗，为上方大标题留出充足空间',
+                onClick: () => {
+                  const h = Math.min(maxWinH, canvasH <= 1400 ? 880 : 1080);
+                  const y = Math.min(Math.max(0, canvasH - h), canvasH <= 1400 ? 220 : 520);
+                  onUpdateRow(activeRow.id, { gridWindowY: y, gridWindowH: h });
+                },
+              },
+              {
+                label: '留底',
+                title: '上移视窗，为底部邀约卡留出空间',
+                onClick: () => {
+                  const h = Math.min(maxWinH, canvasH <= 1400 ? 880 : 1080);
+                  const y = Math.min(Math.max(0, canvasH - h), canvasH <= 1400 ? 40 : 180);
+                  onUpdateRow(activeRow.id, { gridWindowY: y, gridWindowH: h });
+                },
+              },
+              {
+                label: '铺满',
+                title: '取消视窗模式，让多格铺满整张画布',
+                onClick: () =>
+                  onUpdateRow(activeRow.id, { gridWindowY: null, gridWindowH: null }),
+              },
+            ].map((btn) => (
+              <button
+                key={btn.label}
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => {
+                  e.stopPropagation();
+                  btn.onClick();
+                }}
+                style={{
+                  padding: '0 4px',
+                  height: 15,
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  background: 'rgba(56, 189, 248, 0.22)',
+                  border: '1px solid rgba(56, 189, 248, 0.5)',
+                  borderRadius: 3,
+                  color: '#bae6fd',
+                  cursor: 'pointer',
+                }}
+                title={btn.title}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+
+          {/* 视窗下边线：直接上下拖动独立调整底边位置与视窗高度（顶边保持不动） */}
+          <div
+            onPointerDown={(e) => handleGridWinPointerDown('bottom', e)}
+            onPointerMove={handleGridWinPointerMove}
+            onPointerUp={handleGridWinPointerUp}
+            onMouseEnter={() => setHoveredWinEdge('bottom')}
+            onMouseLeave={() => setHoveredWinEdge((cur) => (cur === 'bottom' ? null : cur))}
+            onDoubleClick={(e) => {
+              e.stopPropagation();
+              const stdH = Math.min(maxWinH, 1080);
+              const nextY = Math.min(gridWin.y, Math.max(0, canvasH - stdH));
+              onUpdateRow(activeRow.id, { gridWindowY: nextY, gridWindowH: stdH });
+            }}
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: (gridWin.y + gridWin.h) * previewScale - 6,
+              width: '100%',
+              height: 12,
+              cursor: 'ns-resize',
+              zIndex: gridWinDrag?.mode === 'bottom' ? 56 : 49,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              userSelect: 'none',
+            }}
+            title={`上下拖动调整视窗底边与高度（当前高 ${gridWin.h}px，双击恢复 1080px）`}
+          >
+            <div
+              style={{
+                width: '100%',
+                height: gridWinDrag?.mode === 'bottom' || hoveredWinEdge === 'bottom' ? 3 : 2,
+                background:
+                  gridWinDrag?.mode === 'bottom'
+                    ? '#38bdf8'
+                    : hoveredWinEdge === 'bottom'
+                    ? '#7dd3fc'
+                    : 'rgba(56, 189, 248, 0.85)',
+                boxShadow:
+                  gridWinDrag?.mode === 'bottom' || hoveredWinEdge === 'bottom'
+                    ? '0 0 8px #38bdf8, 0 0 3px rgba(0,0,0,0.95)'
+                    : '0 0 3px rgba(0,0,0,0.9)',
+                pointerEvents: 'none',
+              }}
+            />
+            {(gridWinDrag?.mode === 'bottom' || hoveredWinEdge === 'bottom') && (
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: 10,
+                  background: gridWinDrag?.mode === 'bottom' ? '#0284c7' : 'rgba(15, 23, 42, 0.92)',
+                  border: '1px solid #38bdf8',
+                  borderRadius: 6,
+                  padding: '1px 7px',
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  color: '#fff',
+                  whiteSpace: 'nowrap',
+                  pointerEvents: 'none',
+                  boxShadow: '0 2px 6px rgba(0,0,0,0.75)',
+                }}
+              >
+                {gridWinDrag?.mode === 'bottom'
+                  ? `底边 ${gridWin.y + gridWin.h}px · 高 ${gridWin.h}px`
+                  : `↕ 拖动底边 (高 ${gridWin.h}px · 双击恢复1080)`}
+              </div>
+            )}
+          </div>
+        </>
+      )}
       {(spec.gridCells || []).map((cell) => {
         const slotType = roleToSlotType(cell.role);
         const rowField = roleToRowField(cell.role);
@@ -205,10 +582,16 @@ export const GridStage: React.FC<GridStageProps> = ({
             onMouseLeave={() => setHoveredGridCellId((prev) => (prev === cell.leafId ? null : prev))}
             onPointerDown={(e) => {
               setSelectedGridCellId(cell.leafId);
+              setOpenCellMenuId(null);
+              if (e.button === 0 && !previewLocked) setDraggingCellFraming(true);
               onFramingPointerDown(slotType, e);
             }}
             onPointerMove={(e) => onFramingPointerMove(slotType, e)}
-            onPointerUp={onFramingPointerUp}
+            onPointerUp={(e) => {
+              setDraggingCellFraming(false);
+              onFramingPointerUp(e);
+            }}
+            onPointerCancel={() => setDraggingCellFraming(false)}
             onWheel={(e) => onFramingWheel(slotType, e)}
             onDragOver={(e) => {
               e.preventDefault();
@@ -360,299 +743,222 @@ export const GridStage: React.FC<GridStageProps> = ({
               </div>
             )}
 
-            {showGuides && (isHoveredCell || isSelectedCell) && (
-              <div
-                className="pv-hover-ctrl pv-fade-in"
-                onPointerDown={(e) => e.stopPropagation()}
-                style={{
-                  position: 'absolute',
-                  top: 3,
-                  left: 2,
-                  right: 2,
-                  margin: '0 auto',
-                  width: 'fit-content',
-                  maxWidth: 'calc(100% - 4px)',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  flexWrap: 'wrap',
-                  gap: 2,
-                  padding: '2px 3px',
-                  borderRadius: 5,
-                  background: 'rgba(15, 23, 42, 0.92)',
-                  border: '1px solid rgba(255,255,255,0.18)',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.65)',
-                  zIndex: 95,
-                  pointerEvents: 'auto',
-                }}
-              >
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onUpdateEffectiveGridTree(
-                      updateGridLeafRole(effectiveGridTree, cell.leafId, cycleRole(cell.role))
-                    );
-                  }}
+            {showGuides && (isHoveredCell || openCellMenuId === cell.leafId) && !draggingCellFraming && (() => {
+              // 按格子像素尺寸自动精简为单行（绝不折行铺满画面），其余操作收进顶层「···」菜单
+              const isTiny = cellW < 96 || cellH < 64;
+              const isCompact = !isTiny && (cellW < 168 || cellH < 96);
+              const isMenuOpen = openCellMenuId === cell.leafId;
+              const iconBtnBase: React.CSSProperties = {
+                width: 17,
+                height: 17,
+                padding: 0,
+                borderRadius: 3,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                flexShrink: 0,
+              };
+              return (
+                <div
+                  className="pv-fade-in"
+                  onPointerDown={(e) => e.stopPropagation()}
                   style={{
-                    height: 17,
-                    padding: '0 3px',
-                    background: cell.role === 'long' ? '#0284c7' : '#334155',
-                    color: '#fff',
-                    border: 'none',
-                    borderRadius: 3,
-                    fontSize: 8.5,
-                    fontWeight: 700,
-                    cursor: 'pointer',
+                    position: 'absolute',
+                    top: Math.min(8, Math.max(4, Math.floor(cellH * 0.08))),
+                    right: Math.min(8, Math.max(4, Math.floor(cellW * 0.06))),
+                    maxWidth: 'calc(100% - 12px)',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    flexWrap: 'nowrap',
+                    gap: 2,
+                    padding: isTiny ? 1 : '2px 3px',
+                    borderRadius: 5,
+                    background: 'rgba(15, 23, 42, 0.9)',
+                    border: isMenuOpen
+                      ? '1px solid rgba(56, 189, 248, 0.7)'
+                      : '1px solid rgba(255,255,255,0.18)',
+                    boxShadow: '0 2px 8px rgba(0,0,0,0.65)',
+                    zIndex: 45,
+                    pointerEvents: 'auto',
                   }}
-                  title={`当前绑定：${roleToLabel(cell.role)}（点击切换绑定的视频槽位：主视频 / 副1~副5）`}
                 >
-                  {shortTag}↻
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onUpdateEffectiveGridTree(splitGridLeaf(effectiveGridTree, cell.leafId, 'h', 0.5));
-                  }}
-                  style={{
-                    width: 17,
-                    height: 17,
-                    padding: 0,
-                    background: 'rgba(56, 189, 248, 0.16)',
-                    color: '#38bdf8',
-                    border: '1px solid rgba(56, 189, 248, 0.45)',
-                    borderRadius: 3,
-                    fontSize: 9,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                  title="水平切割：在此格中间加一条横线（上下一分为二）"
-                >
-                  ━
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onUpdateEffectiveGridTree(splitGridLeaf(effectiveGridTree, cell.leafId, 'v', 0.5));
-                  }}
-                  style={{
-                    width: 17,
-                    height: 17,
-                    padding: 0,
-                    background: 'rgba(56, 189, 248, 0.16)',
-                    color: '#38bdf8',
-                    border: '1px solid rgba(56, 189, 248, 0.45)',
-                    borderRadius: 3,
-                    fontSize: 9,
-                    fontWeight: 800,
-                    cursor: 'pointer',
-                  }}
-                  title="垂直切割：在此格中间加一条竖线（左右一分为二）"
-                >
-                  ┃
-                </button>
-                {(spec.gridCells?.length || 0) > 1 && (
+                  {!isTiny && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onUpdateEffectiveGridTree(
+                          updateGridLeafRole(effectiveGridTree, cell.leafId, cycleRole(cell.role))
+                        );
+                      }}
+                      style={{
+                        height: 17,
+                        padding: '0 4px',
+                        background: cell.role === 'long' ? '#0284c7' : '#334155',
+                        color: '#fff',
+                        border: 'none',
+                        borderRadius: 3,
+                        fontSize: 8.5,
+                        fontWeight: 700,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                        flexShrink: 0,
+                      }}
+                      title={`当前绑定：${roleToLabel(cell.role)}（点击切换绑定的视频槽位：主视频 / 副1~副5）`}
+                    >
+                      {shortTag}↻
+                    </button>
+                  )}
+
+                  {!isTiny && !isCompact && (
+                    <>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdateEffectiveGridTree(splitGridLeaf(effectiveGridTree, cell.leafId, 'h', 0.5));
+                        }}
+                        style={{
+                          ...iconBtnBase,
+                          background: 'rgba(56, 189, 248, 0.16)',
+                          color: '#38bdf8',
+                          border: '1px solid rgba(56, 189, 248, 0.45)',
+                          fontSize: 9,
+                          fontWeight: 800,
+                        }}
+                        title="水平切割：在此格中间加一条横线（上下一分为二）"
+                      >
+                        ━
+                      </button>
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onUpdateEffectiveGridTree(splitGridLeaf(effectiveGridTree, cell.leafId, 'v', 0.5));
+                        }}
+                        style={{
+                          ...iconBtnBase,
+                          background: 'rgba(56, 189, 248, 0.16)',
+                          color: '#38bdf8',
+                          border: '1px solid rgba(56, 189, 248, 0.45)',
+                          fontSize: 9,
+                          fontWeight: 800,
+                        }}
+                        title="垂直切割：在此格中间加一条竖线（左右一分为二）"
+                      >
+                        ┃
+                      </button>
+                      <button
+                        type="button"
+                        disabled={Boolean(faceBusy)}
+                        onClick={async (e) => {
+                          e.stopPropagation();
+                          await runRowFaceFraming(activeRow.id, [roleToSlotType(cell.role)]);
+                        }}
+                        style={{
+                          ...iconBtnBase,
+                          background: 'rgba(56, 189, 248, 0.2)',
+                          color: '#7dd3fc',
+                          border: '1px solid rgba(56, 189, 248, 0.5)',
+                          cursor: faceBusy ? 'wait' : 'pointer',
+                        }}
+                        title={`AI 追脸：只对这一格 (${roleToLabel(cell.role)}) 识别人脸并缩放居正`}
+                      >
+                        <ScanFace size={10} />
+                      </button>
+                    </>
+                  )}
+
+                  {!isTiny && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onQuickShuffleSubVideos({
+                          rowId: activeRow.id,
+                          slotKey: rowField,
+                        });
+                      }}
+                      style={{
+                        ...iconBtnBase,
+                        background: 'rgba(148, 163, 184, 0.2)',
+                        color: '#e2e8f0',
+                        border: '1px solid rgba(148, 163, 184, 0.45)',
+                      }}
+                      title={`随机换当前这格 (${roleToLabel(cell.role)}) 的视频`}
+                    >
+                      <Shuffle size={10} />
+                    </button>
+                  )}
+
+                  {!isTiny && !isCompact && (
+                    <button
+                      type="button"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onExcludeSubVideo({
+                          rowId: activeRow.id,
+                          slotKey: rowField,
+                        });
+                      }}
+                      style={{
+                        ...iconBtnBase,
+                        background: 'rgba(239, 68, 68, 0.22)',
+                        color: '#fca5a5',
+                        border: '1px solid rgba(248, 113, 113, 0.55)',
+                      }}
+                      title={`排除此格 (${roleToLabel(cell.role)}) 视频`}
+                    >
+                      <Ban size={9.5} />
+                    </button>
+                  )}
+
                   <button
                     type="button"
                     onClick={(e) => {
                       e.stopPropagation();
-                      if (selectedGridCellId === cell.leafId) {
-                        setSelectedGridCellId(null);
-                      }
-                      const next = removeGridLeaf(effectiveGridTree, cell.leafId);
-                      if (next) onUpdateEffectiveGridTree(next);
+                      setOpenCellMenuId((cur) => (cur === cell.leafId ? null : cell.leafId));
                     }}
                     style={{
-                      width: 17,
-                      height: 17,
-                      padding: 0,
-                      background: 'rgba(239, 68, 68, 0.2)',
-                      color: '#fca5a5',
-                      border: '1px solid rgba(248, 113, 113, 0.45)',
-                      borderRadius: 3,
-                      fontSize: 9,
-                      fontWeight: 800,
-                      cursor: 'pointer',
+                      ...iconBtnBase,
+                      background: isMenuOpen ? 'rgba(56, 189, 248, 0.3)' : 'rgba(148, 163, 184, 0.16)',
+                      color: isMenuOpen ? '#e0f2fe' : '#cbd5e1',
+                      border: isMenuOpen
+                        ? '1px solid rgba(56, 189, 248, 0.7)'
+                        : '1px solid rgba(148, 163, 184, 0.4)',
                     }}
-                    title="合并删除：删除此格并将空间合并给相邻格子"
+                    title={`${roleToLabel(cell.role)} 更多操作（切割 / 追脸 / 选文件 / 删除）`}
                   >
-                    ✕
+                    <MoreHorizontal size={11} />
                   </button>
-                )}
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onQuickShuffleSubVideos({
-                      rowId: activeRow.id,
-                      slotKey: rowField,
-                    });
-                  }}
-                  style={{
-                    width: 17,
-                    height: 17,
-                    padding: 0,
-                    background: 'rgba(148, 163, 184, 0.2)',
-                    color: '#e2e8f0',
-                    border: '1px solid rgba(148, 163, 184, 0.45)',
-                    borderRadius: 3,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                  title={`只随机换当前这一个格子 (${roleToLabel(cell.role)}) 的视频`}
-                >
-                  <Shuffle size={10} />
-                </button>
-                <button
-                  type="button"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    onExcludeSubVideo({
-                      rowId: activeRow.id,
-                      slotKey: rowField,
-                    });
-                  }}
-                  style={{
-                    width: 17,
-                    height: 17,
-                    padding: 0,
-                    background: 'rgba(239, 68, 68, 0.22)',
-                    color: '#fca5a5',
-                    border: '1px solid rgba(248, 113, 113, 0.55)',
-                    borderRadius: 3,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                  title={`排除此格 (${roleToLabel(cell.role)}) 视频`}
-                >
-                  <Ban size={9.5} />
-                </button>
-                <button
-                  type="button"
-                  onClick={async (e) => {
-                    e.stopPropagation();
-                    const files = await api.pickFiles({
-                      kind: 'video',
-                      multiple: false,
-                      title: `选择 ${roleToLabel(cell.role)} 视频素材`,
-                    });
-                    if (files.length > 0) {
-                      onUpdateRow(activeRow.id, { [rowField]: files[0] });
-                      onProbePaths([files[0]]);
-                    }
-                  }}
-                  style={{
-                    width: 17,
-                    height: 17,
-                    padding: 0,
-                    background: 'rgba(148, 163, 184, 0.16)',
-                    color: '#cbd5e1',
-                    border: '1px solid rgba(148, 163, 184, 0.4)',
-                    borderRadius: 3,
-                    cursor: 'pointer',
-                    display: 'inline-flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                  }}
-                  title={`选择本地视频赋给 ${roleToLabel(cell.role)}`}
-                >
-                  <FolderOpen size={10} />
-                </button>
-              </div>
-            )}
+                </div>
+              );
+            })()}
 
-            {showGuides && (
+            {/* 左下角极简只读角标（pointerEvents: none，不遮挡、不抢拖拽） */}
+            {showGuides && !draggingCellFraming && cellH >= 52 && (
               <div
-                className="pv-hover-ctrl"
-                onPointerDown={(e) => e.stopPropagation()}
                 style={{
                   position: 'absolute',
-                  bottom: 3,
-                  left: 3,
-                  background: 'rgba(15, 23, 42, 0.85)',
+                  bottom: 4,
+                  left: 5,
+                  background: 'rgba(15, 23, 42, 0.72)',
                   border:
                     cell.role === 'long'
-                      ? '1px solid rgba(56, 189, 248, 0.4)'
-                      : '1px solid rgba(148, 163, 184, 0.35)',
-                  padding: '1px 4px',
-                  borderRadius: 4,
-                  fontSize: 8.5,
+                      ? '1px solid rgba(56, 189, 248, 0.35)'
+                      : '1px solid rgba(148, 163, 184, 0.25)',
+                  padding: '0 4px',
+                  borderRadius: 3,
+                  fontSize: 8,
                   fontWeight: 700,
+                  lineHeight: '14px',
                   color: cell.role === 'long' ? '#7dd3fc' : '#cbd5e1',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  pointerEvents: 'auto',
-                  zIndex: 38,
-                  boxShadow: '0 1px 4px rgba(0,0,0,0.65)',
+                  pointerEvents: 'none',
+                  zIndex: 18,
                 }}
               >
-                <span>{shortTag}</span>
-                {cell.role !== 'long' && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onQuickShuffleSubVideos({
-                        rowId: activeRow.id,
-                        slotKey: rowField,
-                      });
-                    }}
-                    style={{
-                      height: 14,
-                      padding: '0 3px',
-                      background: 'rgba(148, 163, 184, 0.2)',
-                      color: '#e2e8f0',
-                      border: '1px solid rgba(148, 163, 184, 0.45)',
-                      borderRadius: 3,
-                      fontSize: 8,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 1.5,
-                    }}
-                    title={`随机切换 (${roleToLabel(cell.role)}) 视频`}
-                  >
-                    <Shuffle size={8.5} />
-                  </button>
-                )}
-                {cell.role !== 'long' && (
-                  <button
-                    type="button"
-                    onClick={(e) => {
-                      e.stopPropagation();
-                      onExcludeSubVideo({
-                        rowId: activeRow.id,
-                        slotKey: rowField,
-                      });
-                    }}
-                    style={{
-                      height: 14,
-                      padding: '0 3px',
-                      background: 'rgba(239, 68, 68, 0.25)',
-                      color: '#fca5a5',
-                      border: '1px solid rgba(248, 113, 113, 0.55)',
-                      borderRadius: 3,
-                      fontSize: 8,
-                      fontWeight: 700,
-                      cursor: 'pointer',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 1,
-                    }}
-                    title={`排除 (${roleToLabel(cell.role)}) 视频`}
-                  >
-                    <Ban size={7.5} />
-                    <span>排除</span>
-                  </button>
-                )}
+                {shortTag}
               </div>
             )}
           </div>
@@ -661,6 +967,7 @@ export const GridStage: React.FC<GridStageProps> = ({
 
       {showGuides &&
         (spec.gridSplitLines || []).map((line) => {
+          const gridStageW = gridCanvasW;
           const isH = line.dir === 'h';
           const isDragging = draggingGridLineId === line.splitId;
           const isHovered = hoveredGridLineId === line.splitId;
@@ -685,12 +992,12 @@ export const GridStage: React.FC<GridStageProps> = ({
               }}
               style={{
                 position: 'absolute',
-                left: isH ? line.lineX * previewScale : line.lineX * previewScale - 8,
-                top: isH ? line.lineY * previewScale - 8 : line.lineY * previewScale,
-                width: isH ? line.lineW * previewScale : 16,
-                height: isH ? 16 : line.lineH * previewScale,
+                left: isH ? line.lineX * previewScale : line.lineX * previewScale - 6,
+                top: isH ? line.lineY * previewScale - 6 : line.lineY * previewScale,
+                width: isH ? line.lineW * previewScale : 12,
+                height: isH ? 12 : line.lineH * previewScale,
                 cursor: isH ? 'ns-resize' : 'ew-resize',
-                zIndex: 42,
+                zIndex: isDragging ? 55 : 49,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',
@@ -771,10 +1078,24 @@ export const GridStage: React.FC<GridStageProps> = ({
               {isHovered && !isDragging && (
                 <div
                   className="pv-fade-in"
-                  onPointerDown={(e) => e.stopPropagation()}
+                  // 工具条整体偏移到切割线一侧（与拖拽热区无缝衔接，悬停不丢失），不再盖住线本身；
+                  // 底板/比例标签本身也可直接按住拖动切割线，只有按钮会拦截指针事件
                   onClick={(e) => e.stopPropagation()}
+                  title={`${isH ? '按住此处上下拖动切割线' : '按住此处左右拖动切割线'}，双击恢复 50% 均分`}
                   style={{
                     position: 'absolute',
+                    ...(isH
+                      ? {
+                          left: '50%',
+                          transform: 'translateX(-50%)',
+                          ...(line.lineY * previewScale > 30 ? { bottom: '100%' } : { top: '100%' }),
+                        }
+                      : {
+                          top: '50%',
+                          transform: 'translateY(-50%)',
+                          ...(line.lineX > gridStageW / 2 ? { right: '100%' } : { left: '100%' }),
+                        }),
+                    cursor: isH ? 'ns-resize' : 'ew-resize',
                     background: 'rgba(15, 23, 42, 0.96)',
                     border: '1px solid rgba(56, 189, 248, 0.6)',
                     borderRadius: 6,
@@ -794,6 +1115,7 @@ export const GridStage: React.FC<GridStageProps> = ({
                   <span style={{ color: '#7dd3fc', fontSize: 8.5 }}>{pct}%:{100 - pct}%</span>
                   <button
                     type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       onUpdateEffectiveGridTree(swapGridSplitChildren(effectiveGridTree, line.splitId));
@@ -817,6 +1139,7 @@ export const GridStage: React.FC<GridStageProps> = ({
                   </button>
                   <button
                     type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       onUpdateEffectiveGridTree(updateGridSplitRatio(effectiveGridTree, line.splitId, 0.5));
@@ -836,6 +1159,7 @@ export const GridStage: React.FC<GridStageProps> = ({
                   </button>
                   <button
                     type="button"
+                    onPointerDown={(e) => e.stopPropagation()}
                     onClick={(e) => {
                       e.stopPropagation();
                       onUpdateEffectiveGridTree(removeGridSplit(effectiveGridTree, line.splitId));
@@ -862,6 +1186,182 @@ export const GridStage: React.FC<GridStageProps> = ({
             </div>
           );
         })}
+
+      {/* 格子「···」完整操作菜单（渲染在画布顶层，脱离小格子 overflow:hidden 裁切） */}
+      {showGuides &&
+        openCellMenuId &&
+        (() => {
+          const cell = (spec.gridCells || []).find((c) => c.leafId === openCellMenuId);
+          if (!cell) return null;
+          const rowField = roleToRowField(cell.role);
+          const stageW = (spec.width || 1080) * previewScale;
+          const stageH = (spec.height || 1920) * previewScale;
+          const menuW = 136;
+          const menuEstH = cell.role === 'long' ? 168 : 210;
+          const cellRightPx = (cell.slot.x + cell.slot.w) * previewScale;
+          const cellTopPx = cell.slot.y * previewScale;
+          const left = Math.max(6, Math.min(stageW - menuW - 6, cellRightPx - menuW - 4));
+          const top = Math.max(6, Math.min(stageH - menuEstH - 6, cellTopPx + 24));
+
+          const itemStyle: React.CSSProperties = {
+            width: '100%',
+            padding: '4px 8px',
+            background: 'transparent',
+            border: 'none',
+            borderRadius: 4,
+            color: '#e2e8f0',
+            fontSize: 10.5,
+            fontWeight: 500,
+            textAlign: 'left',
+            cursor: 'pointer',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            whiteSpace: 'nowrap',
+          };
+
+          const closeAnd = (fn: () => unknown) => (e: React.MouseEvent) => {
+            e.stopPropagation();
+            setOpenCellMenuId(null);
+            void fn();
+          };
+
+          return (
+            <div
+              className="pv-fade-in"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => e.stopPropagation()}
+              style={{
+                position: 'absolute',
+                left,
+                top,
+                width: menuW,
+                padding: 4,
+                borderRadius: 7,
+                background: 'rgba(13, 17, 34, 0.97)',
+                border: '1px solid rgba(56, 189, 248, 0.45)',
+                boxShadow: '0 8px 24px rgba(0, 0, 0, 0.8)',
+                zIndex: 98,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 1,
+                pointerEvents: 'auto',
+              }}
+            >
+              <div
+                style={{
+                  padding: '2px 7px 4px',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  color: '#7dd3fc',
+                  borderBottom: '1px solid rgba(255,255,255,0.08)',
+                  marginBottom: 2,
+                }}
+              >
+                {roleToLabel(cell.role)} ({cell.slot.w}×{cell.slot.h})
+              </div>
+              <button
+                type="button"
+                style={itemStyle}
+                onClick={closeAnd(() =>
+                  onUpdateEffectiveGridTree(
+                    updateGridLeafRole(effectiveGridTree, cell.leafId, cycleRole(cell.role))
+                  )
+                )}
+              >
+                <span style={{ width: 12, textAlign: 'center', color: '#38bdf8' }}>↻</span>
+                <span>切换槽位</span>
+              </button>
+              <button
+                type="button"
+                style={itemStyle}
+                onClick={closeAnd(() =>
+                  onUpdateEffectiveGridTree(splitGridLeaf(effectiveGridTree, cell.leafId, 'h', 0.5))
+                )}
+              >
+                <span style={{ width: 12, textAlign: 'center', color: '#38bdf8', fontWeight: 800 }}>━</span>
+                <span>水平切割</span>
+              </button>
+              <button
+                type="button"
+                style={itemStyle}
+                onClick={closeAnd(() =>
+                  onUpdateEffectiveGridTree(splitGridLeaf(effectiveGridTree, cell.leafId, 'v', 0.5))
+                )}
+              >
+                <span style={{ width: 12, textAlign: 'center', color: '#38bdf8', fontWeight: 800 }}>┃</span>
+                <span>垂直切割</span>
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(faceBusy)}
+                style={{ ...itemStyle, color: '#7dd3fc' }}
+                onClick={closeAnd(() => runRowFaceFraming(activeRow.id, [roleToSlotType(cell.role)]))}
+              >
+                <ScanFace size={11} />
+                <span>AI 追脸</span>
+              </button>
+              <button
+                type="button"
+                style={itemStyle}
+                onClick={closeAnd(() =>
+                  onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: rowField })
+                )}
+              >
+                <Shuffle size={11} />
+                <span>随机换视频</span>
+              </button>
+              <button
+                type="button"
+                style={{ ...itemStyle, color: '#fca5a5' }}
+                onClick={closeAnd(() =>
+                  onExcludeSubVideo({ rowId: activeRow.id, slotKey: rowField })
+                )}
+              >
+                <Ban size={11} />
+                <span>排除并换下个</span>
+              </button>
+              <button
+                type="button"
+                style={itemStyle}
+                onClick={closeAnd(async () => {
+                  const files = await api.pickFiles({
+                    kind: 'video',
+                    multiple: false,
+                    title: `选择 ${roleToLabel(cell.role)} 视频素材`,
+                  });
+                  if (files.length > 0) {
+                    onUpdateRow(activeRow.id, { [rowField]: files[0] });
+                    onProbePaths([files[0]]);
+                  }
+                })}
+              >
+                <FolderOpen size={11} />
+                <span>选择本地视频…</span>
+              </button>
+              {(spec.gridCells?.length || 0) > 1 && (
+                <button
+                  type="button"
+                  style={{
+                    ...itemStyle,
+                    color: '#fca5a5',
+                    borderTop: '1px solid rgba(255,255,255,0.08)',
+                    marginTop: 2,
+                    paddingTop: 5,
+                  }}
+                  onClick={closeAnd(() => {
+                    if (selectedGridCellId === cell.leafId) setSelectedGridCellId(null);
+                    const next = removeGridLeaf(effectiveGridTree, cell.leafId);
+                    if (next) onUpdateEffectiveGridTree(next);
+                  })}
+                >
+                  <Trash2 size={11} />
+                  <span>合并删除此格</span>
+                </button>
+              )}
+            </div>
+          );
+        })()}
     </>
   );
 };

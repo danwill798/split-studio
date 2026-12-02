@@ -1,4 +1,4 @@
-import React, { useState, useRef } from 'react';
+import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
 import {
@@ -11,8 +11,72 @@ import {
   ChevronLeft,
   ChevronRight,
   Layers,
-  WrapText,
+  Pencil,
+  Search,
 } from 'lucide-react';
+
+interface LayoutBadgeMeta {
+  shortLabel: string;
+  title: string;
+  color: string;
+  bg: string;
+  border: string;
+}
+
+function getLayoutBadgeMeta(layout?: string): LayoutBadgeMeta {
+  if (layout === 'single') {
+    return {
+      shortLabel: '◻单屏',
+      title: '极简单屏纯享 (9:16单视频全屏展示/不分屏)',
+      color: '#10b981',
+      bg: 'rgba(16, 185, 129, 0.18)',
+      border: 'rgba(16, 185, 129, 0.4)',
+    };
+  }
+  if (layout === 'grid') {
+    return {
+      shortLabel: '✂️多格',
+      title: '自由多格画布 (1主+4副五分屏 / 自由增删拖动切割线)',
+      color: '#fb923c',
+      bg: 'rgba(249, 115, 22, 0.2)',
+      border: 'rgba(249, 115, 22, 0.45)',
+    };
+  }
+  if (layout === 'pip') {
+    return {
+      shortLabel: '🖼️合拍',
+      title: '悬浮小窗画中画合拍 (全画幅背景视频 + 右下角白框悬浮竖屏小窗)',
+      color: '#c084fc',
+      bg: 'rgba(168, 85, 247, 0.18)',
+      border: 'rgba(168, 85, 247, 0.38)',
+    };
+  }
+  if (layout === 'duet') {
+    return {
+      shortLabel: '👥并排',
+      title: '左右并排对播 (左540 + 右540 + 背景设置)',
+      color: '#34d399',
+      bg: 'rgba(16, 185, 129, 0.18)',
+      border: 'rgba(16, 185, 129, 0.35)',
+    };
+  }
+  if (layout === 'split3') {
+    return {
+      shortLabel: '🔱1+2',
+      title: 'T型三分屏 (1上主视频 + 2下并排副视频)',
+      color: '#facc15',
+      bg: 'rgba(234, 179, 8, 0.18)',
+      border: 'rgba(234, 179, 8, 0.35)',
+    };
+  }
+  return {
+    shortLabel: '📱1+1',
+    title: '经典双分屏 (1上1下)',
+    color: '#38bdf8',
+    bg: 'rgba(56, 189, 248, 0.15)',
+    border: 'rgba(56, 189, 248, 0.3)',
+  };
+}
 
 export const TabBar: React.FC = () => {
   const {
@@ -51,18 +115,63 @@ export const TabBar: React.FC = () => {
     }))
   );
 
+  // 浮层内指定批次重命名状态
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [editingName, setEditingName] = useState('');
+
+  // 顶栏当前批次直接改名状态
+  const [editingTopBar, setEditingTopBar] = useState(false);
+  const [topBarName, setTopBarName] = useState('');
+
+  // 纵向堆叠批次浮层状态
+  const [showTabPopover, setShowTabPopover] = useState(false);
+  const [popoverPos, setPopoverPos] = useState<{ top: number; left: number } | null>(null);
+  const [tabSearch, setTabSearch] = useState('');
+
   const [copyTip, setCopyTip] = useState<string>('');
   const [showAddMenu, setShowAddMenu] = useState(false);
   const [menuPos, setMenuPos] = useState<{ top: number; left: number } | null>(null);
-  // 默认开启多行自动换行平铺，书签再多也能一眼看到全部批次，无需来回拉滚动条
-  const [wrapTabs, setWrapTabs] = useState<boolean>(true);
-  const tabScrollRef = useRef<HTMLDivElement | null>(null);
 
-  const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
+  const switcherRef = useRef<HTMLButtonElement | null>(null);
+  const activeItemRef = useRef<HTMLDivElement | null>(null);
+
+  const tabs = project.tabs;
+  const currentTabIndexRaw = tabs.findIndex((t) => t.id === activeTabId);
+  const currentTabIndex = currentTabIndexRaw >= 0 ? currentTabIndexRaw : 0;
+  const currentTab = tabs[currentTabIndex] || tabs[0];
   const rowCount = currentTab?.rows.length || 0;
   const selectedCount = selectedRowIds.length;
+  const currentBadge = getLayoutBadgeMeta(currentTab?.layout);
+
+  // 切换当前页时退出顶栏编辑态
+  useEffect(() => {
+    setEditingTopBar(false);
+  }, [activeTabId]);
+
+  // 浮层打开时自动滚动到当前批次，并监听 Esc 关闭（未处于行内改名时）
+  useEffect(() => {
+    if (!showTabPopover) return;
+    const rafId = requestAnimationFrame(() => {
+      activeItemRef.current?.scrollIntoView({ block: 'nearest' });
+    });
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && editingTabId === null) {
+        setShowTabPopover(false);
+      }
+    };
+    window.addEventListener('keydown', handleKeyDown);
+    return () => {
+      cancelAnimationFrame(rafId);
+      window.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [showTabPopover, editingTabId]);
+
+  const filteredTabs = useMemo(() => {
+    const q = tabSearch.trim().toLowerCase();
+    return tabs
+      .map((tab, origIdx) => ({ tab, origIdx }))
+      .filter(({ tab }) => !q || tab.name.toLowerCase().includes(q));
+  }, [tabs, tabSearch]);
 
   const startRename = (id: string, currentName: string) => {
     setEditingTabId(id);
@@ -70,10 +179,55 @@ export const TabBar: React.FC = () => {
   };
 
   const saveRename = (id: string) => {
-    if (editingName.trim()) {
-      renameTab(id, editingName.trim());
+    const trimmed = editingName.trim();
+    if (trimmed) {
+      renameTab(id, trimmed);
     }
     setEditingTabId(null);
+  };
+
+  const startTopBarRename = () => {
+    if (!currentTab) return;
+    setShowTabPopover(false);
+    setShowAddMenu(false);
+    setTopBarName(currentTab.name);
+    setEditingTopBar(true);
+  };
+
+  const saveTopBarRename = () => {
+    if (currentTab) {
+      const trimmed = topBarName.trim();
+      if (trimmed) {
+        renameTab(currentTab.id, trimmed);
+      }
+    }
+    setEditingTopBar(false);
+  };
+
+  const toggleTabPopover = () => {
+    if (showTabPopover) {
+      setShowTabPopover(false);
+      setEditingTabId(null);
+      return;
+    }
+    setShowAddMenu(false);
+    setTabSearch('');
+    setEditingTabId(null);
+    if (switcherRef.current) {
+      const rect = switcherRef.current.getBoundingClientRect();
+      setPopoverPos({
+        top: rect.bottom + 5,
+        left: Math.max(8, Math.min(rect.left, window.innerWidth - 460)),
+      });
+    }
+    setShowTabPopover(true);
+  };
+
+  const stepActiveTab = (delta: number) => {
+    if (tabs.length <= 1) return;
+    const nextIdx = (currentTabIndex + delta + tabs.length) % tabs.length;
+    const target = tabs[nextIdx];
+    if (target) setActiveTab(target.id);
   };
 
   const handleInvertSelect = () => {
@@ -84,16 +238,10 @@ export const TabBar: React.FC = () => {
     });
   };
 
-  const scrollTabsBy = (delta: number) => {
-    if (tabScrollRef.current) {
-      tabScrollRef.current.scrollBy({ left: delta, behavior: 'smooth' });
-    }
-  };
-
   return (
     <div
       style={{
-        background: '#0d0d20',
+        background: '#101028',
         borderBottom: '1px solid #1a1a3a',
         display: 'flex',
         flexDirection: 'column',
@@ -102,22 +250,253 @@ export const TabBar: React.FC = () => {
         boxSizing: 'border-box',
       }}
     >
-      {/* ==================== 第一行：固定控制操作栏（永远置顶固定，绝不被书签挤走或隐藏） ==================== */}
+      {/* ==================== 单行顶部控制栏（彻底告别杂乱标签墙，把视野留给表格） ==================== */}
       <div
         style={{
-          height: 32,
+          height: 36,
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
           padding: '0 8px',
-          borderBottom: '1px solid #161630',
           background: '#101028',
           gap: 8,
         }}
       >
-        {/* 左侧固定区：新建标签页 + 当前页排版 + 批次快速跳转 + 平铺/单行切换 */}
-        <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, whiteSpace: 'nowrap' }}>
-          {/* ＋ 新建批次标签 (点击直接一键新建新表格，右侧小箭头可选特定排版) */}
+        {/* 左侧区：当前批次切换器 + 一键改名 + 前后翻页 + 新建 + 复制 + 排版/画幅 */}
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            gap: 6,
+            minWidth: 0,
+            flex: 1,
+            overflow: 'hidden',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {/* 1. 当前批次切换胶囊 + 直接改名 + 前后切表 */}
+          {editingTopBar && currentTab ? (
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                gap: 4,
+                flexShrink: 0,
+                background: '#161936',
+                border: '1px solid #38bdf8',
+                borderRadius: 5,
+                padding: '0 4px',
+                height: 26,
+              }}
+            >
+              <input
+                autoFocus
+                value={topBarName}
+                onFocus={(e) => e.currentTarget.select()}
+                onChange={(e) => setTopBarName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                    saveTopBarRename();
+                  } else if (e.key === 'Escape') {
+                    setEditingTopBar(false);
+                  }
+                }}
+                onBlur={saveTopBarRename}
+                style={{
+                  width: 220,
+                  height: 20,
+                  padding: '0 6px',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  background: '#0d1024',
+                  border: '1px solid #2c3566',
+                  borderRadius: 3,
+                  color: '#ffffff',
+                  outline: 'none',
+                }}
+              />
+              <button
+                type="button"
+                className="ghost"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={saveTopBarRename}
+                style={{
+                  height: 20,
+                  width: 20,
+                  padding: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#10b981',
+                }}
+                title="确认重命名 (Enter)"
+              >
+                <Check size={12} />
+              </button>
+              <button
+                type="button"
+                className="ghost"
+                onMouseDown={(e) => e.preventDefault()}
+                onClick={() => setEditingTopBar(false)}
+                style={{
+                  height: 20,
+                  width: 20,
+                  padding: 0,
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  color: '#94a3b8',
+                }}
+                title="取消重命名 (Esc)"
+              >
+                <X size={12} />
+              </button>
+            </div>
+          ) : (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 4, minWidth: 0, flexShrink: 1 }}>
+              {/* 批次切换胶囊（点击展开纵向堆叠浮层面板） */}
+              <button
+                ref={switcherRef}
+                type="button"
+                onClick={toggleTabPopover}
+                style={{
+                  height: 24,
+                  padding: '0 8px',
+                  borderRadius: 5,
+                  background: showTabPopover ? 'rgba(56, 189, 248, 0.2)' : 'rgba(56, 189, 248, 0.12)',
+                  border: showTabPopover
+                    ? '1px solid rgba(56, 189, 248, 0.65)'
+                    : '1px solid rgba(56, 189, 248, 0.35)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 5,
+                  cursor: 'pointer',
+                  minWidth: 0,
+                  maxWidth: 420,
+                }}
+                title={`当前：#${currentTabIndex + 1} ${currentTab?.name || ''} — 点击展开全部 ${tabs.length} 个批次（纵向堆叠列表）`}
+              >
+                <Layers size={12} color="#38bdf8" style={{ flexShrink: 0 }} />
+                <span style={{ fontSize: 10, color: '#38bdf8', fontWeight: 700, flexShrink: 0 }}>
+                  #{currentTabIndex + 1}
+                </span>
+                <span
+                  style={{
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    color: '#f1f5f9',
+                    maxWidth: 230,
+                    overflow: 'hidden',
+                    textOverflow: 'ellipsis',
+                    whiteSpace: 'nowrap',
+                  }}
+                >
+                  {currentTab?.name || '未命名批次'}
+                </span>
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    padding: '0 4px',
+                    borderRadius: 3,
+                    background: currentBadge.bg,
+                    color: currentBadge.color,
+                    border: `1px solid ${currentBadge.border}`,
+                    flexShrink: 0,
+                  }}
+                  title={currentBadge.title}
+                >
+                  {currentBadge.shortLabel}
+                </span>
+                <span style={{ fontSize: 10, color: '#94a3b8', flexShrink: 0 }}>
+                  ({rowCount}行 · 共{tabs.length}表)
+                </span>
+                <ChevronDown
+                  size={12}
+                  color="#38bdf8"
+                  style={{
+                    flexShrink: 0,
+                    transform: showTabPopover ? 'rotate(180deg)' : 'none',
+                    transition: 'transform 0.15s ease',
+                  }}
+                />
+              </button>
+
+              {/* 显眼的直接改名按钮 */}
+              <button
+                type="button"
+                onClick={startTopBarRename}
+                style={{
+                  height: 24,
+                  padding: '0 7px',
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: '#e2e8f0',
+                  background: 'rgba(148, 163, 184, 0.12)',
+                  border: '1px solid rgba(148, 163, 184, 0.28)',
+                  borderRadius: 4,
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 3,
+                  cursor: 'pointer',
+                  flexShrink: 0,
+                }}
+                title="重命名当前批次工作表"
+              >
+                <Pencil size={11} />
+                <span>改名</span>
+              </button>
+
+              {/* 前后快切批次按钮 */}
+              {tabs.length > 1 && (
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}>
+                  <button
+                    type="button"
+                    onClick={() => stepActiveTab(-1)}
+                    className="ghost"
+                    style={{
+                      width: 22,
+                      height: 24,
+                      padding: 0,
+                      borderRadius: 4,
+                      background: '#161835',
+                      border: '1px solid #262a52',
+                      color: '#cbd5e1',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                    }}
+                    title="切换到上一张批量表"
+                  >
+                    <ChevronLeft size={12} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => stepActiveTab(1)}
+                    className="ghost"
+                    style={{
+                      width: 22,
+                      height: 24,
+                      padding: 0,
+                      borderRadius: 4,
+                      background: '#161835',
+                      border: '1px solid #262a52',
+                      color: '#cbd5e1',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                    }}
+                    title="切换到下一张批量表"
+                  >
+                    <ChevronRight size={12} />
+                  </button>
+                </div>
+              )}
+            </div>
+          )}
+
+          {/* 2. ＋ 新建批次（右侧小箭头可选特定排版） */}
           <div
             style={{
               display: 'flex',
@@ -130,10 +509,11 @@ export const TabBar: React.FC = () => {
             }}
           >
             <button
+              type="button"
               onClick={() => addTab(undefined, currentTab?.layout || 'split2')}
               style={{
                 height: 22,
-                padding: '0 8px',
+                padding: '0 7px',
                 fontSize: 11,
                 fontWeight: 600,
                 color: '#38bdf8',
@@ -145,15 +525,17 @@ export const TabBar: React.FC = () => {
                 cursor: 'pointer',
                 whiteSpace: 'nowrap',
               }}
-              title="一键新建批次标签页（创建一张全新的独立表格）"
+              title="一键新建批次工作表（创建一张全新的独立表格）"
             >
               <Plus size={12} />
-              <span>新建标签页</span>
+              <span>新建</span>
             </button>
 
             <button
+              type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                setShowTabPopover(false);
                 const rect = e.currentTarget.getBoundingClientRect();
                 setMenuPos({ top: rect.bottom + 4, left: Math.max(8, rect.left - 110) });
                 setShowAddMenu(!showAddMenu);
@@ -170,13 +552,13 @@ export const TabBar: React.FC = () => {
                 justifyContent: 'center',
                 cursor: 'pointer',
               }}
-              title="选择特定分屏排版新建标签页"
+              title="选择特定分屏排版新建批次表"
             >
               <ChevronDown size={11} />
             </button>
           </div>
 
-          {/* 📋 复制当前批量表格（完整保留全表行、分屏排版、文案与覆层参数） */}
+          {/* 3. 📋 复制当前批量表格 */}
           <button
             type="button"
             onClick={() => {
@@ -188,7 +570,7 @@ export const TabBar: React.FC = () => {
               }
             }}
             style={{
-              height: 22,
+              height: 24,
               padding: '0 8px',
               fontSize: 11,
               fontWeight: 600,
@@ -208,19 +590,19 @@ export const TabBar: React.FC = () => {
             title={`完整复制当前批量表格「${currentTab?.name || ''}」的全部 ${rowCount} 行任务、排版、画幅与覆层配置，快速生成新批次`}
           >
             <Copy size={11} />
-            <span>{copyTip || '复制当前表格'}</span>
+            <span>{copyTip || '复制表'}</span>
           </button>
 
-          <div style={{ width: 1, height: 14, background: '#252545' }} />
+          <div style={{ width: 1, height: 14, background: '#252545', flexShrink: 0 }} />
 
-          {/* 当前标签页排版模式切换器 (强制不换行，绝不竖排挤压) */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0, whiteSpace: 'nowrap' }}>
-            <span style={{ fontSize: 11, color: '#94a3b8', whiteSpace: 'nowrap' }}>当前页排版:</span>
+          {/* 4. 当前页排版切换器 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: 11, color: '#94a3b8' }}>排版:</span>
             <select
-              value={currentTab.layout || 'split2'}
-              onChange={(e) => setTabLayout(currentTab.id, e.target.value as any)}
+              value={currentTab?.layout || 'split2'}
+              onChange={(e) => currentTab && setTabLayout(currentTab.id, e.target.value as any)}
               style={{
-                height: 22,
+                height: 24,
                 padding: '0 6px',
                 fontSize: 11,
                 fontWeight: 600,
@@ -230,46 +612,47 @@ export const TabBar: React.FC = () => {
                 borderRadius: 4,
                 cursor: 'pointer',
               }}
-              title="更改当前批次标签页的统一排版结构"
+              title="更改当前批次的统一排版结构"
             >
               <option value="single">◻ 极简单屏 (9:16单视频纯享/不分屏)</option>
               <option value="split2">📱 经典双分屏 (1上1下)</option>
               <option value="pip">🖼️ 悬浮小窗 (画中画合拍)</option>
-              <option value="duet">👥 左右并排 (毛玻璃背景)</option>
+              <option value="duet">👥 左右并排 (可设模糊/纯色背景)</option>
               <option value="split3">🔱 T型三分屏 (1上2下并排)</option>
               <option value="grid">✂️ 自由多格 (1主+4副/自由切割)</option>
             </select>
           </div>
 
-          {/* 当前标签页画布画幅比例切换器 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0, whiteSpace: 'nowrap' }}>
-            <span style={{ fontSize: 11, color: '#94a3b8', whiteSpace: 'nowrap' }}>画幅比例:</span>
+          {/* 5. 画幅比例切换器 */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, whiteSpace: 'nowrap' }}>
+            <span style={{ fontSize: 11, color: '#94a3b8' }}>画幅:</span>
             <select
-              value={currentTab.canvasRatio || '9:16'}
+              value={currentTab?.canvasRatio || '9:16'}
               onChange={(e) => {
+                if (!currentTab) return;
                 const ratio = e.target.value as any;
                 setTabCanvasRatio(currentTab.id, ratio);
                 applyCanvasRatioToAllRows(ratio);
               }}
               style={{
-                height: 22,
+                height: 24,
                 padding: '0 6px',
                 fontSize: 11,
                 fontWeight: 600,
-                background: currentTab.canvasRatio === '1:1' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(56, 189, 248, 0.15)',
-                border: currentTab.canvasRatio === '1:1' ? '1px solid #10b981' : '1px solid #38bdf8',
-                color: currentTab.canvasRatio === '1:1' ? '#34d399' : '#38bdf8',
+                background: currentTab?.canvasRatio === '1:1' ? 'rgba(16, 185, 129, 0.2)' : 'rgba(56, 189, 248, 0.15)',
+                border: currentTab?.canvasRatio === '1:1' ? '1px solid #10b981' : '1px solid #38bdf8',
+                color: currentTab?.canvasRatio === '1:1' ? '#34d399' : '#38bdf8',
                 borderRadius: 4,
                 cursor: 'pointer',
               }}
-              title="更改当前批次标签页的统一画布画幅比例（并同步整表）"
+              title="更改当前批次的统一画布画幅比例（并同步整表）"
             >
               <option value="9:16">📱 9:16 竖屏 (1080×1920)</option>
               <option value="1:1">⬛ 1:1 正方形 (1080×1080 · 对播推荐)</option>
               <option value="4:5">🖼️ 4:5 信息流 (1080×1350)</option>
               <option value="16:9">🖥️ 16:9 横屏 (1920×1080)</option>
             </select>
-            {selectedCount > 0 && (
+            {selectedCount > 0 && currentTab && (
               <button
                 type="button"
                 onClick={() => {
@@ -278,7 +661,7 @@ export const TabBar: React.FC = () => {
                   alert(`已将【${targetRatio}】画幅比例应用到已勾选的 ${selectedCount} 行任务！`);
                 }}
                 style={{
-                  height: 22,
+                  height: 24,
                   padding: '0 7px',
                   fontSize: 10.5,
                   fontWeight: 600,
@@ -297,78 +680,21 @@ export const TabBar: React.FC = () => {
               </button>
             )}
           </div>
-
-          {/* 批次快速跳转下拉框（多书签时一键直达任意批次） */}
-          {project.tabs.length > 1 && (
-            <>
-              <div style={{ width: 1, height: 14, background: '#252545' }} />
-              <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, whiteSpace: 'nowrap' }}>
-                <Layers size={11} color="#94a3b8" />
-                <span style={{ fontSize: 10, color: '#94a3b8' }}>共 {project.tabs.length} 个批次:</span>
-                <select
-                  value={currentTab.id}
-                  onChange={(e) => setActiveTab(e.target.value)}
-                  style={{
-                    height: 22,
-                    padding: '0 6px',
-                    fontSize: 10,
-                    background: '#181834',
-                    border: '1px solid #2e2e56',
-                    color: '#e2e8f0',
-                    borderRadius: 4,
-                    cursor: 'pointer',
-                  }}
-                  title="快速跳转到任意批次标签页"
-                >
-                  {project.tabs.map((t, idx) => (
-                    <option key={t.id} value={t.id}>
-                      #{idx + 1} {t.name} ({t.rows.length}行)
-                    </option>
-                  ))}
-                </select>
-              </div>
-            </>
-          )}
-
-          {/* 书签平铺换行 / 单行滚动 切换按钮 */}
-          {project.tabs.length > 5 && (
-            <button
-              onClick={() => setWrapTabs(!wrapTabs)}
-              className="ghost"
-              style={{
-                height: 22,
-                padding: '0 7px',
-                fontSize: 10,
-                color: wrapTabs ? '#38bdf8' : '#94a3b8',
-                background: wrapTabs ? 'rgba(56, 189, 248, 0.1)' : 'rgba(255, 255, 255, 0.03)',
-                border: wrapTabs ? '1px solid rgba(56, 189, 248, 0.3)' : '1px solid rgba(255, 255, 255, 0.08)',
-                borderRadius: 4,
-                display: 'flex',
-                alignItems: 'center',
-                gap: 3,
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-              title={wrapTabs ? '当前：多行自动换行平铺（点击切换为单行横向滚动）' : '当前：单行横向滚动（点击切换为多行自动换行平铺，一眼看全所有书签）'}
-            >
-              <WrapText size={11} />
-              <span>{wrapTabs ? '多行平铺' : '单行滚动'}</span>
-            </button>
-          )}
         </div>
 
         {/* 右侧固定区：清空行 + 全选/反选/取消/删除选中 + 添加行 */}
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0, whiteSpace: 'nowrap' }}>
-          {/* 清空当前批次所有行 */}
           <button
+            type="button"
             onClick={() => {
+              if (!currentTab) return;
               if (confirm(`确定清空当前批次「${currentTab.name}」的全部 ${rowCount} 行吗？`)) {
                 deleteRows(currentTab.rows.map((r) => r.id));
               }
             }}
             className="ghost"
             style={{
-              height: 22,
+              height: 24,
               padding: '0 7px',
               fontSize: 10,
               color: '#f87171',
@@ -389,12 +715,12 @@ export const TabBar: React.FC = () => {
 
           <div style={{ width: 1, height: 14, background: '#252545', margin: '0 2px' }} />
 
-          {/* 全选 */}
           <button
+            type="button"
             onClick={() => selectAllRows(true)}
             className="ghost"
             style={{
-              height: 22,
+              height: 24,
               padding: '0 6px',
               fontSize: 10,
               color: '#cbd5e1',
@@ -408,12 +734,12 @@ export const TabBar: React.FC = () => {
             全选
           </button>
 
-          {/* 反选 */}
           <button
+            type="button"
             onClick={handleInvertSelect}
             className="ghost"
             style={{
-              height: 22,
+              height: 24,
               padding: '0 6px',
               fontSize: 10,
               color: '#cbd5e1',
@@ -427,13 +753,13 @@ export const TabBar: React.FC = () => {
             反选
           </button>
 
-          {/* 取消选择 */}
           {selectedCount > 0 && (
             <button
+              type="button"
               onClick={() => selectAllRows(false)}
               className="ghost"
               style={{
-                height: 22,
+                height: 24,
                 padding: '0 6px',
                 fontSize: 10,
                 color: '#94a3b8',
@@ -446,16 +772,16 @@ export const TabBar: React.FC = () => {
             </button>
           )}
 
-          {/* 删除选中行 */}
           {selectedCount > 0 && (
             <button
+              type="button"
               onClick={() => {
                 if (confirm(`确定删除勾选的 ${selectedCount} 行吗？`)) {
                   deleteRows(selectedRowIds);
                 }
               }}
               style={{
-                height: 22,
+                height: 24,
                 padding: '0 6px',
                 fontSize: 10,
                 background: 'rgba(220, 38, 38, 0.2)',
@@ -477,11 +803,11 @@ export const TabBar: React.FC = () => {
 
           <div style={{ width: 1, height: 14, background: '#252545', margin: '0 2px' }} />
 
-          {/* ＋ 添加行 */}
           <button
+            type="button"
             onClick={() => addRow(true)}
             style={{
-              height: 22,
+              height: 24,
               padding: '0 8px',
               borderRadius: 3,
               background: 'rgba(40, 90, 40, 0.6)',
@@ -503,261 +829,425 @@ export const TabBar: React.FC = () => {
         </div>
       </div>
 
-      {/* ==================== 第二行：独立书签页导航行（独占一整行，支持自动换行平铺或单行滚动） ==================== */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          padding: '4px 8px',
-          background: '#0a0a1a',
-          gap: 4,
-          minHeight: 30,
-        }}
-      >
-        {/* 单行模式下左翻页箭头 */}
-        {!wrapTabs && project.tabs.length > 6 && (
-          <button
-            onClick={() => scrollTabsBy(-260)}
-            className="ghost"
-            style={{
-              height: 24,
-              width: 20,
-              padding: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#94a3b8',
-              background: '#14142c',
-              border: '1px solid #252545',
-              borderRadius: 4,
-              flexShrink: 0,
-              cursor: 'pointer',
+      {/* ==================== 纵向堆叠批次工作表浮层面板 ==================== */}
+      {showTabPopover && popoverPos && (
+        <>
+          <div
+            style={{ position: 'fixed', inset: 0, zIndex: 99998 }}
+            onClick={() => {
+              setShowTabPopover(false);
+              setEditingTabId(null);
             }}
-            title="向左滚动书签栏"
+          />
+          <div
+            style={{
+              position: 'fixed',
+              top: popoverPos.top,
+              left: popoverPos.left,
+              width: 450,
+              maxWidth: 'calc(100vw - 16px)',
+              maxHeight: 'min(540px, calc(100vh - 76px))',
+              zIndex: 99999,
+              background: '#11132a',
+              border: '1px solid #2e3464',
+              borderRadius: 10,
+              boxShadow: '0 16px 44px rgba(0, 0, 0, 0.78)',
+              display: 'flex',
+              flexDirection: 'column',
+              overflow: 'hidden',
+            }}
+            onClick={(e) => e.stopPropagation()}
           >
-            <ChevronLeft size={13} />
-          </button>
-        )}
+            {/* 浮层头部：总数 + 新建空白表 + 搜索框 */}
+            <div
+              style={{
+                padding: '10px 12px 8px',
+                borderBottom: '1px solid #1e2347',
+                background: '#141634',
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 8,
+                flexShrink: 0,
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                  <Layers size={13} color="#38bdf8" />
+                  <span style={{ fontSize: 12, fontWeight: 700, color: '#f1f5f9' }}>
+                    全部批次工作表 ({tabs.length})
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    addTab(undefined, currentTab?.layout || 'split2');
+                  }}
+                  style={{
+                    height: 22,
+                    padding: '0 8px',
+                    borderRadius: 4,
+                    background: 'rgba(56, 189, 248, 0.14)',
+                    border: '1px solid rgba(56, 189, 248, 0.38)',
+                    color: '#38bdf8',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    cursor: 'pointer',
+                  }}
+                >
+                  <Plus size={11} />
+                  <span>新建空白表</span>
+                </button>
+              </div>
 
-        {/* 书签页列表容器 */}
-        <div
-          ref={tabScrollRef}
-          onWheel={(e) => {
-            if (!wrapTabs && tabScrollRef.current && e.deltaY !== 0) {
-              tabScrollRef.current.scrollLeft += e.deltaY;
-            }
-          }}
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            flexWrap: wrapTabs ? 'wrap' : 'nowrap',
-            gap: 5,
-            overflowX: wrapTabs ? 'visible' : 'auto',
-            overflowY: wrapTabs ? 'auto' : 'hidden',
-            maxHeight: wrapTabs ? 88 : undefined,
-            flex: 1,
-            minWidth: 0,
-          }}
-        >
-          {project.tabs.map((tab) => {
-            const isActive = tab.id === activeTabId;
-            const isEditing = editingTabId === tab.id;
-            const isSingle = tab.layout === 'single';
-            const isSplit3 = tab.layout === 'split3';
-            const isDuet = tab.layout === 'duet';
-            const isPip = tab.layout === 'pip';
-            const isGrid = tab.layout === 'grid';
-
-            return (
-              <div
-                key={tab.id}
-                onClick={() => setActiveTab(tab.id)}
-                onDoubleClick={() => startRename(tab.id, tab.name)}
-                style={{
-                  height: 25,
-                  padding: '0 8px',
-                  borderRadius: 4,
-                  background: isActive ? 'rgba(56, 189, 248, 0.16)' : '#13132b',
-                  color: isActive ? '#38bdf8' : '#94a3b8',
-                  fontSize: 11,
-                  fontWeight: isActive ? 700 : 500,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                  cursor: 'pointer',
-                  border: isActive ? '1px solid #38bdf8' : '1px solid #222244',
-                  boxShadow: isActive ? '0 0 8px rgba(56, 189, 248, 0.2)' : 'none',
-                  whiteSpace: 'nowrap',
-                  flexShrink: 0,
-                  transition: 'all 0.12s ease',
-                }}
-                title={`「${tab.name}」(${tab.rows.length}行) — 单击切换批次，双击重命名`}
-              >
-                {isEditing ? (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 3 }} onClick={(e) => e.stopPropagation()}>
-                    <input
-                      autoFocus
-                      value={editingName}
-                      onChange={(e) => setEditingName(e.target.value)}
-                      onKeyDown={(e) => {
-                        if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                          saveRename(tab.id);
-                        }
-                        if (e.key === 'Escape') setEditingTabId(null);
-                      }}
-                      onBlur={() => saveRename(tab.id)}
-                      style={{
-                        height: 19,
-                        width: 76,
-                        padding: '0 4px',
-                        fontSize: 10,
-                        background: '#1a1a36',
-                        border: '1px solid #4c9eff',
-                        color: '#ffffff',
-                      }}
-                    />
-                    <button className="ghost" style={{ padding: 1 }} onClick={() => saveRename(tab.id)}>
-                      <Check size={11} color="#10b981" />
-                    </button>
-                  </div>
-                ) : (
-                  <>
-                    <span>{tab.name}</span>
-                    {/* 紧凑版排版形式标识徽章（悬停显示完整名称，节省横向空间让每行容纳更多书签） */}
-                    <span
-                      style={{
-                        fontSize: 9,
-                        padding: '0px 4px',
-                        borderRadius: 3,
-                        background: isSingle
-                          ? 'rgba(16, 185, 129, 0.18)'
-                          : isGrid
-                          ? 'rgba(249, 115, 22, 0.2)'
-                          : isPip
-                          ? 'rgba(168, 85, 247, 0.18)'
-                          : isDuet
-                          ? 'rgba(16, 185, 129, 0.18)'
-                          : isSplit3
-                          ? 'rgba(234, 179, 8, 0.18)'
-                          : 'rgba(56, 189, 248, 0.15)',
-                        color: isSingle ? '#10b981' : isGrid ? '#fb923c' : isPip ? '#c084fc' : isDuet ? '#34d399' : isSplit3 ? '#facc15' : '#38bdf8',
-                        border: isSingle
-                          ? '1px solid rgba(16, 185, 129, 0.4)'
-                          : isGrid
-                          ? '1px solid rgba(249, 115, 22, 0.45)'
-                          : isPip
-                          ? '1px solid rgba(168, 85, 247, 0.38)'
-                          : isDuet
-                          ? '1px solid rgba(16, 185, 129, 0.35)'
-                          : isSplit3
-                          ? '1px solid rgba(234, 179, 8, 0.35)'
-                          : '1px solid rgba(56, 189, 248, 0.3)',
-                      }}
-                      title={
-                        isSingle
-                          ? '极简单屏纯享 (9:16单视频全屏展示/不分屏)'
-                          : isGrid
-                          ? '自由多格画布 (1主+4副五分屏 / 自由增删拖动切割线)'
-                          : isPip
-                          ? '悬浮小窗画中画合拍 (全画幅背景视频 + 右下角白框悬浮竖屏小窗)'
-                          : isDuet
-                          ? '左右并排对播 (左540 + 右540 + 毛玻璃背景)'
-                          : isSplit3
-                          ? 'T型三分屏 (1上主视频 + 2下并排副视频)'
-                          : '经典双分屏 (1上1下)'
-                      }
-                    >
-                      {isSingle ? '◻单屏' : isGrid ? '✂️多格' : isPip ? '🖼️合拍' : isDuet ? '👥并排' : isSplit3 ? '🔱1+2' : '📱1+1'}
-                    </span>
-                    <span style={{ fontSize: 10, opacity: 0.65 }}>({tab.rows.length})</span>
+              {tabs.length >= 4 && (
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    background: '#0c0e22',
+                    border: '1px solid #252a54',
+                    borderRadius: 5,
+                    padding: '0 8px',
+                    height: 28,
+                  }}
+                >
+                  <Search size={12} color="#64748b" style={{ flexShrink: 0 }} />
+                  <input
+                    autoFocus
+                    value={tabSearch}
+                    onChange={(e) => setTabSearch(e.target.value)}
+                    placeholder="搜索批次名称（如日期、项目名）..."
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      background: 'transparent',
+                      border: 'none',
+                      outline: 'none',
+                      color: '#e2e8f0',
+                      fontSize: 11.5,
+                    }}
+                  />
+                  {tabSearch && (
                     <button
                       type="button"
                       className="ghost"
+                      onClick={() => setTabSearch('')}
                       style={{
-                        padding: 1,
-                        margin: 0,
-                        opacity: isActive ? 0.85 : 0.55,
-                        color: isActive ? '#38bdf8' : '#94a3b8',
+                        padding: 2,
+                        color: '#64748b',
                         display: 'flex',
                         alignItems: 'center',
                       }}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        duplicateTab(tab.id);
-                      }}
-                      title={`复制「${tab.name}」整张批量表格（保留全部配置与行参数）`}
+                      title="清空搜索"
                     >
-                      <Copy size={10} />
+                      <X size={11} />
                     </button>
-                    {project.tabs.length > 1 && (
-                      <button
-                        className="ghost"
-                        style={{ padding: 1, margin: 0, opacity: 0.6, display: 'flex', alignItems: 'center' }}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          if (confirm(`确定删除批次标签「${tab.name}」吗？`)) {
-                            deleteTab(tab.id);
-                          }
-                        }}
-                        title="删除此批次"
-                      >
-                        <X size={10} />
-                      </button>
-                    )}
-                  </>
-                )}
-              </div>
-            );
-          })}
+                  )}
+                </div>
+              )}
+            </div>
 
-          {/* 书签队尾快捷 + 号按钮 */}
-          <button
-            onClick={() => addTab(undefined, currentTab?.layout || 'split2')}
-            style={{
-              height: 25,
-              width: 25,
-              padding: 0,
-              borderRadius: 4,
-              background: 'rgba(56, 189, 248, 0.1)',
-              border: '1px dashed rgba(56, 189, 248, 0.4)',
-              color: '#38bdf8',
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: 'pointer',
-              flexShrink: 0,
-            }}
-            title="快速新建下一个批次书签页"
-          >
-            <Plus size={13} />
-          </button>
-        </div>
+            {/* 纵向堆叠列表体 */}
+            <div
+              style={{
+                flex: 1,
+                overflowY: 'auto',
+                padding: 6,
+                display: 'flex',
+                flexDirection: 'column',
+                gap: 4,
+              }}
+            >
+              {filteredTabs.length === 0 ? (
+                <div
+                  style={{
+                    padding: '28px 12px',
+                    textAlign: 'center',
+                    fontSize: 12,
+                    color: '#64748b',
+                  }}
+                >
+                  未找到包含「{tabSearch}」的批次工作表
+                </div>
+              ) : (
+                filteredTabs.map(({ tab, origIdx }) => {
+                  const isActive = tab.id === activeTabId;
+                  const isEditing = editingTabId === tab.id;
+                  const badge = getLayoutBadgeMeta(tab.layout);
 
-        {/* 单行模式下右翻页箭头 */}
-        {!wrapTabs && project.tabs.length > 6 && (
-          <button
-            onClick={() => scrollTabsBy(260)}
-            className="ghost"
-            style={{
-              height: 24,
-              width: 20,
-              padding: 0,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              color: '#94a3b8',
-              background: '#14142c',
-              border: '1px solid #252545',
-              borderRadius: 4,
-              flexShrink: 0,
-              cursor: 'pointer',
-            }}
-            title="向右滚动书签栏"
-          >
-            <ChevronRight size={13} />
-          </button>
-        )}
-      </div>
+                  return (
+                    <div
+                      key={tab.id}
+                      ref={isActive ? activeItemRef : undefined}
+                      onClick={() => {
+                        if (isEditing) return;
+                        setActiveTab(tab.id);
+                        setShowTabPopover(false);
+                      }}
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 8,
+                        padding: '7px 9px',
+                        borderRadius: 6,
+                        background: isActive ? 'rgba(56, 189, 248, 0.14)' : '#161835',
+                        border: isActive
+                          ? '1px solid rgba(56, 189, 248, 0.5)'
+                          : '1px solid #22264a',
+                        boxShadow: isActive ? 'inset 3px 0 0 #38bdf8' : 'none',
+                        cursor: isEditing ? 'default' : 'pointer',
+                        transition: 'background 0.12s ease, border-color 0.12s ease',
+                      }}
+                    >
+                      {isEditing ? (
+                        <div
+                          style={{ display: 'flex', alignItems: 'center', gap: 5, flex: 1, minWidth: 0 }}
+                          onClick={(e) => e.stopPropagation()}
+                        >
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontFamily: 'monospace',
+                              color: '#38bdf8',
+                              minWidth: 26,
+                              flexShrink: 0,
+                            }}
+                          >
+                            #{origIdx + 1}
+                          </span>
+                          <input
+                            autoFocus
+                            value={editingName}
+                            onFocus={(e) => e.currentTarget.select()}
+                            onChange={(e) => setEditingName(e.target.value)}
+                            onKeyDown={(e) => {
+                              if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                                saveRename(tab.id);
+                              } else if (e.key === 'Escape') {
+                                setEditingTabId(null);
+                              }
+                            }}
+                            onBlur={() => saveRename(tab.id)}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              height: 24,
+                              padding: '0 7px',
+                              fontSize: 12,
+                              background: '#0c0e22',
+                              border: '1px solid #38bdf8',
+                              borderRadius: 4,
+                              color: '#ffffff',
+                              outline: 'none',
+                            }}
+                          />
+                          <button
+                            type="button"
+                            className="ghost"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => saveRename(tab.id)}
+                            style={{
+                              height: 24,
+                              width: 24,
+                              padding: 0,
+                              color: '#10b981',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                            }}
+                            title="保存名称 (Enter)"
+                          >
+                            <Check size={13} />
+                          </button>
+                          <button
+                            type="button"
+                            className="ghost"
+                            onMouseDown={(e) => e.preventDefault()}
+                            onClick={() => setEditingTabId(null)}
+                            style={{
+                              height: 24,
+                              width: 24,
+                              padding: 0,
+                              color: '#94a3b8',
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                            }}
+                            title="取消 (Esc)"
+                          >
+                            <X size={13} />
+                          </button>
+                        </div>
+                      ) : (
+                        <>
+                          <span
+                            style={{
+                              fontSize: 10.5,
+                              fontFamily: 'monospace',
+                              fontWeight: isActive ? 700 : 500,
+                              color: isActive ? '#38bdf8' : '#64748b',
+                              minWidth: 26,
+                              flexShrink: 0,
+                            }}
+                          >
+                            #{origIdx + 1}
+                          </span>
+
+                          <div
+                            onDoubleClick={(e) => {
+                              e.stopPropagation();
+                              startRename(tab.id, tab.name);
+                            }}
+                            style={{
+                              flex: 1,
+                              minWidth: 0,
+                              fontSize: 12,
+                              lineHeight: 1.35,
+                              wordBreak: 'break-word',
+                              color: isActive ? '#f0f9ff' : '#e2e8f0',
+                              fontWeight: isActive ? 700 : 500,
+                            }}
+                            title="点击切换到此批次 · 双击或点右侧 ✎ 重命名"
+                          >
+                            {tab.name}
+                          </div>
+
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              padding: '1px 5px',
+                              borderRadius: 3,
+                              background: badge.bg,
+                              color: badge.color,
+                              border: `1px solid ${badge.border}`,
+                              flexShrink: 0,
+                            }}
+                            title={badge.title}
+                          >
+                            {badge.shortLabel}
+                          </span>
+
+                          <span
+                            style={{
+                              fontSize: 10,
+                              color: '#94a3b8',
+                              minWidth: 34,
+                              textAlign: 'right',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {tab.rows.length}行
+                          </span>
+
+                          <div
+                            style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => startRename(tab.id, tab.name)}
+                              style={{
+                                width: 22,
+                                height: 22,
+                                padding: 0,
+                                borderRadius: 4,
+                                background: 'rgba(148, 163, 184, 0.1)',
+                                border: '1px solid rgba(148, 163, 184, 0.22)',
+                                color: '#cbd5e1',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                              }}
+                              title="重命名此批次"
+                            >
+                              <Pencil size={11} />
+                            </button>
+
+                            <button
+                              type="button"
+                              className="ghost"
+                              onClick={() => duplicateTab(tab.id)}
+                              style={{
+                                width: 22,
+                                height: 22,
+                                padding: 0,
+                                borderRadius: 4,
+                                background: 'rgba(245, 158, 11, 0.1)',
+                                border: '1px solid rgba(245, 158, 11, 0.24)',
+                                color: '#fcd34d',
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                cursor: 'pointer',
+                              }}
+                              title={`复制「${tab.name}」整张批量表格`}
+                            >
+                              <Copy size={11} />
+                            </button>
+
+                            {tabs.length > 1 && (
+                              <button
+                                type="button"
+                                className="ghost"
+                                onClick={() => {
+                                  if (confirm(`确定删除批次标签「${tab.name}」吗？`)) {
+                                    deleteTab(tab.id);
+                                  }
+                                }}
+                                style={{
+                                  width: 22,
+                                  height: 22,
+                                  padding: 0,
+                                  borderRadius: 4,
+                                  background: 'rgba(248, 113, 113, 0.1)',
+                                  border: '1px solid rgba(248, 113, 113, 0.24)',
+                                  color: '#f87171',
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  cursor: 'pointer',
+                                }}
+                                title="删除此批次"
+                              >
+                                <Trash2 size={11} />
+                              </button>
+                            )}
+                          </div>
+                        </>
+                      )}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+
+            {/* 浮层底部提示 */}
+            <div
+              style={{
+                padding: '6px 12px',
+                borderTop: '1px solid #1e2347',
+                background: '#0d0f24',
+                fontSize: 10.5,
+                color: '#64748b',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                flexShrink: 0,
+              }}
+            >
+              <span>点击切换批次 · 点 ✎ 或双击名称即可改名 · Esc 关闭</span>
+            </div>
+          </div>
+        </>
+      )}
 
       {/* 浮动排版选择菜单 (使用 fixed 定位，绝不被父容器高度和 overflow 裁剪) */}
       {showAddMenu && menuPos && (
@@ -906,8 +1396,8 @@ export const TabBar: React.FC = () => {
             >
               <span style={{ fontSize: 14 }}>👥</span>
               <div>
-                <div style={{ fontWeight: 700, color: '#34d399' }}>左右并排 (毛玻璃背景)</div>
-                <div style={{ fontSize: 9, color: '#94a3b8' }}>左540 + 右540 居中并排 + 全画幅毛玻璃</div>
+                <div style={{ fontWeight: 700, color: '#34d399' }}>左右并排 (可设背景)</div>
+                <div style={{ fontSize: 9, color: '#94a3b8' }}>左540 + 右540 居中并排 + 模糊/纯色背景</div>
               </div>
             </button>
 

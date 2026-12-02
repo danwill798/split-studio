@@ -351,6 +351,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       const allowedExts = new Set(exts.map((e) => e.toLowerCase()));
 
       const folders: Array<{ folderPath: string; folderName: string; files: string[] }> = [];
+      const mountedDirs: string[] = [];
       const looseFiles: string[] = [];
       const allFilesSet = new Set<string>();
 
@@ -371,6 +372,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
                   .map((e) => path.join(resolved, e.name))
                   .sort(naturalSort);
 
+            mountedDirs.push(resolved);
             folders.push({
               folderPath: resolved,
               folderName: path.basename(resolved) || resolved,
@@ -402,6 +404,8 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       return {
         folders,
         allFiles: Array.from(allFilesSet),
+        mountedDirs,
+        looseFiles,
       };
     }
   );
@@ -600,10 +604,12 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     const folders: Array<{ folderPath: string; folderName: string; files: string[] }> = [];
+    const mountedDirs: string[] = [];
     const allFilesSet = new Set<string>();
 
     for (const folderPath of resolvedFolderPaths) {
       if (!folderPath) continue;
+      mountedDirs.push(folderPath);
       const files = collectFilesRecursive(folderPath, allowedExts, 5, 0);
       folders.push({
         folderPath,
@@ -628,6 +634,8 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     return {
       folders,
       allFiles: Array.from(allFilesSet),
+      mountedDirs,
+      looseFiles: validLooseFiles,
     };
   });
 

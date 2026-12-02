@@ -14,10 +14,13 @@ This lightweight desktop distribution of Split Studio does NOT bundle FFmpeg/FFp
 4. Fluent Emoji (@iconify-json/fluent-emoji)
    License: MIT License (Microsoft Fluent Emoji)
 
-5. Bundled Fonts (resources/public/fonts/)
+5. MediaPipe Tasks Vision & BlazeFace Short-Range Model (@mediapipe/tasks-vision)
+   License: Apache License 2.0
+
+6. Bundled Fonts (resources/public/fonts/)
    Each font family carries its own open-source license (SIL OFL 1.1 / Apache 2.0 / MIT).
    See resources/public/fonts/LICENSES for individual font license texts.
 
-6. Optional External Tools (FFmpeg / FFprobe)
+7. Optional External Tools (FFmpeg / FFprobe)
    Users provide their own FFmpeg / FFprobe binaries (placed in ./bin, userData/bin, or system PATH).
    Please comply with the license terms (LGPL/GPL) of the FFmpeg build you choose to use.

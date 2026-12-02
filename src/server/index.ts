@@ -11,6 +11,7 @@ import { probeRoutes } from './routes/probe.js';
 import { fsRoutes } from './routes/fs.js';
 import { renderRoutes } from './routes/render.js';
 import { stickerRoutes } from './routes/stickers.js';
+import { mcpRoutes } from './routes/mcp.js';
 import { resourcesDir as defaultResourcesDir } from './services/storage.js';
 import { ElectronStillRenderFn, setStillRenderer } from './services/stills.js';
 import { ALLOWED_ORIGINS, registerAllowedPort, registerSecurityGuard } from './security.js';
@@ -57,6 +58,7 @@ export async function startServer(
   await fastify.register(fsRoutes);
   await fastify.register(renderRoutes);
   await fastify.register(stickerRoutes);
+  await fastify.register(mcpRoutes);
 
   const resDir = opts.resourcesDir || defaultResourcesDir;
 
@@ -96,6 +98,20 @@ export async function startServer(
             "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox"
           );
         }
+      },
+    });
+  }
+
+  const publicModelsPath = path.join(resDir, 'public', 'models');
+  if (fs.existsSync(publicModelsPath)) {
+    await fastify.register(fastifyStatic, {
+      root: publicModelsPath,
+      prefix: '/models/',
+      decorateReply: false,
+      setHeaders: (reply) => {
+        reply.header('Access-Control-Allow-Origin', '*');
+        reply.header('Access-Control-Allow-Methods', 'GET, HEAD, OPTIONS');
+        reply.header('X-Content-Type-Options', 'nosniff');
       },
     });
   }

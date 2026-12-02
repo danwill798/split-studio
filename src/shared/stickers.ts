@@ -363,6 +363,22 @@ export const BUILTIN_STICKERS: BuiltinSticker[] = [
 
   // ─── 3. ❤️ 互动点赞升空 & 社交号码 ───
   {
+    id: 'ear-listen',
+    name: '👂 3D 立体金黄耳朵 (高清透明底 · 倾听提醒 ear)',
+    shortName: '3D金黄耳朵 👂',
+    src: 'public/stickers/ear-listen.png',
+    svgSrc: 'public/stickers/svg/ear-listen.svg',
+    previewUrl: '/stickers/ear-listen.png',
+    naturalWidth: 512,
+    naturalHeight: 512,
+    defaultW: 160,
+    defaultH: 160,
+    defaultX: 780,
+    defaultY: 1120,
+    badge: '3D立体',
+    category: 'reaction',
+  },
+  {
     id: 'floating-hearts-left',
     name: '❤️ 左侧爱心点赞动态升空 (左下角互动氛围)',
     shortName: '左侧爱心升空❤️',

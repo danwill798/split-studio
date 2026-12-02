@@ -4,7 +4,8 @@
  */
 import type { WaCardLayer, WaCardVariant, Layer } from './types.js';
 
-export const WA_DEFAULT_PHONES = '+44 7301 902 513\n+44 7415 266 987';
+export const WA_DEFAULT_PHONES = '+00 0000 000 000\n+00 1111 111 111';
+export const WA_SANDWICH_DEFAULT_PHONES = '+00 000000000\n+00 1111111111';
 /** 胶囊卡片默认文案：3 行结构 + 重点词高亮 */
 export const WA_PILL_DEFAULT_TEXT =
   'Want to Grow Closer to God?\nJoin our [color=#8B3A0E]FREE[/color] WhatsApp Bible Study.\n📱 send "[color=#8B3A0E]BIBLE STUDY[/color]" on WhatsApp:';
@@ -307,7 +308,9 @@ export function buildWaVariantPatch(layer: WaCardLayer, variant: WaCardVariant):
     const themePatch = buildWaPillThemePatch(nextLayer, themeId);
     const fullWidthReset = layer.sizing === 'fullWidth' ? { sizing: 'auto' as const, w: 880, x: 100 } : {};
     const phonesRestore =
-      layer.phones === '+33 755857485\n+39 3791962408' ? { phones: WA_DEFAULT_PHONES } : {};
+      layer.phones === WA_SANDWICH_DEFAULT_PHONES || layer.phones === '+33 755857485\n+39 3791962408'
+        ? { phones: WA_DEFAULT_PHONES }
+        : {};
     return {
       variant,
       phoneWeight: 900,
@@ -348,7 +351,7 @@ export function buildWaVariantPatch(layer: WaCardLayer, variant: WaCardVariant):
         : layer.defaultText,
       phones:
         layer.phones === WA_DEFAULT_PHONES
-          ? '+33 755857485\n+39 3791962408'
+          ? WA_SANDWICH_DEFAULT_PHONES
           : layer.phones,
       showDivider: false,
       showChevrons: false,

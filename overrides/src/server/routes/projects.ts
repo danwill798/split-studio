@@ -10,6 +10,7 @@ import {
   getSettings,
   isDevHardcodedPath,
 } from '../services/storage.js';
+import { onProjectUpdated } from '../services/projectEvents.js';
 import { safeJsonPath } from '../security.js';
 
 const projectsDir = path.join(dataDir, 'projects');
@@ -55,6 +56,37 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
     list.sort((a, b) => b.mtimeMs - a.mtimeMs);
 
     return { projects: list };
+  });
+
+  fastify.get('/api/projects/events', async (req, reply) => {
+    reply.raw.writeHead(200, {
+      'Content-Type': 'text/event-stream; charset=utf-8',
+      'Cache-Control': 'no-cache, no-transform',
+      Connection: 'keep-alive',
+    });
+    reply.raw.write(`data: ${JSON.stringify({ type: 'connected', ts: Date.now() })}\n\n`);
+
+    const unsub = onProjectUpdated((ev) => {
+      try {
+        reply.raw.write(`data: ${JSON.stringify(ev)}\n\n`);
+      } catch {
+        // ignore closed socket
+      }
+    });
+
+    const keepAlive = setInterval(() => {
+      try {
+        reply.raw.write(': keepalive\n\n');
+      } catch {
+        // ignore
+      }
+    }, 25000);
+
+    req.raw.on('close', () => {
+      clearInterval(keepAlive);
+      unsub();
+    });
+    return reply;
   });
 
   fastify.get<{ Params: { name: string } }>('/api/projects/:name', async (req, reply) => {

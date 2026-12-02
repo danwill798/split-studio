@@ -1370,7 +1370,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                         const resolvedPillBg = waInvite?.pillColor || pillThemeObj?.color || '#1d4ed8';
                         const resolvedPillPhoneColor = waInvite?.phoneColor || pillThemeObj?.phoneColor || '#FFFFFF';
                         const phonesList = (waInvite?.phones || '').split('\n').map((s) => s.trim()).filter(Boolean);
-                        const firstPhone = phonesList[0] || '+44 7301 902 513';
+                        const firstPhone = phonesList[0] || '+00 0000 000 000';
                         const rawBody = (waInvite?.defaultText || '').trim();
                         const firstBodyLine = rawBody.split('\n')[0] || '💬 WhatsApp 邀约卡';
                         const isFull = waInvite?.sizing === 'fullWidth' || variant === 'sandwich';
@@ -1982,7 +1982,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                     rows={2}
                     value={cloneModalState.phones}
                     onChange={(e) => setCloneModalState({ ...cloneModalState, phones: e.target.value })}
-                    placeholder="+44 7301 902 513"
+                    placeholder="+00 0000 000 000"
                     style={{
                       width: '100%',
                       padding: '6px 8px',

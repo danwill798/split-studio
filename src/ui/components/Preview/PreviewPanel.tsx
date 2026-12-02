@@ -2,12 +2,14 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { nanoid } from 'nanoid';
 import { useShallow } from 'zustand/react/shallow';
 import { getRowLayers } from '../../../shared/row-layers.js';
+import { buildDefaultGroupName, getGroupMembers, groupLayersByIds } from '../../../shared/layer-groups.js';
 import { isVideoMediaPath } from '../../../shared/media-layer.js';
 import { useStore } from '../../store/index.js';
 import { resolveRow } from '../../../shared/resolve.js';
 import {
   compactSubVideoSlotsAfterTreeChange,
   DEFAULT_GRID_LAYOUT,
+  primaryHorizontalSplitPx,
   resolveLayerY,
   splitGridLeaf,
   splitPxFor,
@@ -27,6 +29,7 @@ import { ShortVideoStack } from './ShortVideoStack.js';
 import { usePreviewPlaybackController } from './usePreviewPlaybackController.js';
 import { usePreviewLayerDrag } from './usePreviewLayerDrag.js';
 import { FramingSlotType, GridStage, roleToRowField } from './stages/GridStage.js';
+import { setFocusedFaceSlot } from '../../ai/faceFramingRunner.js';
 import { PipStage } from './stages/PipStage.js';
 import { DuetStage } from './stages/DuetStage.js';
 import { SplitStage } from './stages/SplitStage.js';
@@ -39,6 +42,10 @@ import {
 } from './SafeZoneOverlay.js';
 import './preview-hover.css';
 import { PREVIEW_CMD_EVENT, PreviewCommand } from './previewCommands.js';
+import {
+  clampViewportZoom,
+  PreviewViewportZoomBar,
+} from './PreviewViewportZoomBar.js';
 
 interface PreviewPanelProps {
   hideTopHeader?: boolean;
@@ -52,6 +59,11 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     activeRowId,
     selectedLayerId,
     setSelectedLayerId,
+    selectedLayerIds,
+    toggleLayerMultiSelect,
+    clearSelectedLayerIds,
+    copyLayersToClipboard,
+    showPrompt,
     presets,
     probeMap,
     previewTime,
@@ -71,6 +83,11 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       activeRowId: s.activeRowId,
       selectedLayerId: s.selectedLayerId,
       setSelectedLayerId: s.setSelectedLayerId,
+      selectedLayerIds: s.selectedLayerIds,
+      toggleLayerMultiSelect: s.toggleLayerMultiSelect,
+      clearSelectedLayerIds: s.clearSelectedLayerIds,
+      copyLayersToClipboard: s.copyLayersToClipboard,
+      showPrompt: s.showPrompt,
       presets: s.presets,
       probeMap: s.probeMap,
       previewTime: s.previewTime,
@@ -215,19 +232,108 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
 
   const previewContainerRef = useRef<HTMLDivElement>(null);
 
-  // 预览根容器宽度（用于把快捷浮窗停靠到画面外侧空白区，避免遮挡画面）
+  // 预览根容器宽高（用于停靠快捷浮窗 + 计算「适应窗口」缩放 + 滚动画布平移）
   const previewRootObserverRef = useRef<ResizeObserver | null>(null);
+  const previewScrollElRef = useRef<HTMLDivElement | null>(null);
+  const [previewScrollEl, setPreviewScrollEl] = useState<HTMLDivElement | null>(null);
   const [previewRootW, setPreviewRootW] = useState(0);
+  const [previewRootH, setPreviewRootH] = useState(0);
+  const [viewportZoom, setViewportZoom] = useState<number>(() => {
+    try {
+      const saved = Number(localStorage.getItem('preview_viewport_zoom'));
+      if (Number.isFinite(saved) && saved >= 0.5 && saved <= 3) return clampViewportZoom(saved);
+    } catch {}
+    return 1.0;
+  });
+  const setViewportZoomPersisted = React.useCallback((next: number) => {
+    const clamped = clampViewportZoom(next);
+    setViewportZoom(clamped);
+    try {
+      localStorage.setItem('preview_viewport_zoom', String(clamped));
+    } catch {}
+  }, []);
+
+  const [isPanningViewport, setIsPanningViewport] = useState(false);
+  const viewportPanRef = useRef<{
+    pointerId: number;
+    startX: number;
+    startY: number;
+    startScrollLeft: number;
+    startScrollTop: number;
+    canScroll: boolean;
+    moved: boolean;
+    isBlankBg: boolean;
+  } | null>(null);
+
   const previewRootRef = React.useCallback((el: HTMLDivElement | null) => {
     previewRootObserverRef.current?.disconnect();
     previewRootObserverRef.current = null;
+    previewScrollElRef.current = el;
+    setPreviewScrollEl(el);
     if (!el) return;
-    const update = () => setPreviewRootW(el.clientWidth);
+    const update = () => {
+      setPreviewRootW(el.clientWidth);
+      setPreviewRootH(el.clientHeight);
+    };
     update();
     const ro = new ResizeObserver(update);
     ro.observe(el);
     previewRootObserverRef.current = ro;
   }, []);
+
+  // Ctrl + 滚轮缩放预览画布视图（原生非 passive，拦截浏览器整页缩放）
+  useEffect(() => {
+    const el = previewScrollEl;
+    if (!el) return;
+    const onWheel = (e: WheelEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      e.preventDefault();
+      e.stopPropagation();
+      const step = e.deltaY < 0 ? 0.12 : -0.12;
+      setViewportZoom((prev) => {
+        const next = clampViewportZoom(prev + step);
+        try {
+          localStorage.setItem('preview_viewport_zoom', String(next));
+        } catch {}
+        return next;
+      });
+    };
+    el.addEventListener('wheel', onWheel, { passive: false });
+    return () => el.removeEventListener('wheel', onWheel);
+  }, [previewScrollEl]);
+
+  // Ctrl + / - / 0 快捷缩放预览画布视图
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (!e.ctrlKey && !e.metaKey) return;
+      const t = e.target as HTMLElement | null;
+      if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
+      if (e.key === '=' || e.key === '+') {
+        e.preventDefault();
+        setViewportZoom((prev) => {
+          const next = clampViewportZoom(prev + 0.15);
+          try {
+            localStorage.setItem('preview_viewport_zoom', String(next));
+          } catch {}
+          return next;
+        });
+      } else if (e.key === '-') {
+        e.preventDefault();
+        setViewportZoom((prev) => {
+          const next = clampViewportZoom(prev - 0.15);
+          try {
+            localStorage.setItem('preview_viewport_zoom', String(next));
+          } catch {}
+          return next;
+        });
+      } else if (e.key === '0') {
+        e.preventDefault();
+        setViewportZoomPersisted(1.0);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [setViewportZoomPersisted]);
 
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(() => {
     try {
@@ -264,9 +370,92 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
   const canvasW = spec?.width || 1080;
   const canvasH = spec?.height || 1920;
   const isSquare = canvasW === canvasH;
-  const previewW = 300;
+  const previewW = Math.round(300 * viewportZoom);
+  const toolbarW = Math.max(320, Math.min(previewW, 560));
   const previewScale = previewW / canvasW;
   const previewH = previewW * (canvasH / canvasW);
+  const rawGridTreeForSplit: GridNode =
+    activeRow?.gridLayout || currentTab?.gridLayout || DEFAULT_GRID_LAYOUT;
+  const effectiveSplitPx =
+    isGrid && !spec?.gridWindow
+      ? primaryHorizontalSplitPx(rawGridTreeForSplit, canvasH)
+      : splitPxFor(activeRow?.splitY ?? defaults.splitY ?? 0.5, canvasH);
+
+  const handleFitViewportZoom = () => {
+    if (!previewRootW || !previewRootH) {
+      setViewportZoomPersisted(1.0);
+      return;
+    }
+    const availW = Math.max(240, previewRootW - 60);
+    const availH = Math.max(240, previewRootH - 140);
+    const fitW = Math.min(availW, availH * (canvasW / canvasH));
+    setViewportZoomPersisted(Math.round((fitW / 300) * 20) / 20);
+  };
+
+  const handleViewportPanDown = (e: React.PointerEvent<HTMLDivElement>) => {
+    const el = previewScrollElRef.current;
+    if (!el) return;
+    const isMiddleBtn = e.button === 1;
+    const isBlankBg =
+      e.button === 0 &&
+      (e.target === el || (e.target as HTMLElement)?.getAttribute?.('data-pv-pan-bg') === '1');
+    if (!isMiddleBtn && !isBlankBg) return;
+    const canScroll = el.scrollWidth > el.clientWidth + 2 || el.scrollHeight > el.clientHeight + 2;
+    if (isMiddleBtn) {
+      if (!canScroll) return;
+      e.preventDefault();
+      setIsPanningViewport(true);
+    }
+    viewportPanRef.current = {
+      pointerId: e.pointerId,
+      startX: e.clientX,
+      startY: e.clientY,
+      startScrollLeft: el.scrollLeft,
+      startScrollTop: el.scrollTop,
+      canScroll,
+      moved: false,
+      isBlankBg,
+    };
+    try {
+      el.setPointerCapture(e.pointerId);
+    } catch {}
+  };
+
+  const handleViewportPanMove = (e: React.PointerEvent<HTMLDivElement>) => {
+    const pan = viewportPanRef.current;
+    const el = previewScrollElRef.current;
+    if (!pan || !el) return;
+    const dx = e.clientX - pan.startX;
+    const dy = e.clientY - pan.startY;
+    if (!pan.moved && Math.hypot(dx, dy) >= 3) {
+      pan.moved = true;
+      if (pan.canScroll) setIsPanningViewport(true);
+    }
+    if (pan.moved && pan.canScroll) {
+      el.scrollLeft = pan.startScrollLeft - dx;
+      el.scrollTop = pan.startScrollTop - dy;
+    }
+  };
+
+  const handleViewportPanUp = (e: React.PointerEvent<HTMLDivElement>) => {
+    const pan = viewportPanRef.current;
+    const el = previewScrollElRef.current;
+    if (!pan) return;
+    viewportPanRef.current = null;
+    setIsPanningViewport(false);
+    try {
+      el?.releasePointerCapture(e.pointerId);
+    } catch {}
+    // 单击黑色空白背景（未拖动平移）：自然释放输入框焦点并取消当前选中的覆层
+    if (pan.isBlankBg && !pan.moved) {
+      const activeEl = document.activeElement as HTMLElement | null;
+      if (activeEl && (activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA')) {
+        activeEl.blur();
+      }
+      if (selectedLayerId) setSelectedLayerId(null);
+      if (selectedLayerIds.length > 0) clearSelectedLayerIds();
+    }
+  };
 
   const handleUpdateLayerProps = (layerId: string, patch: Partial<any>) => {
     if (!activeRow) return;
@@ -274,6 +463,18 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       presets.find((p) => p.id === (activeRow.presetId || project.defaults.presetId)) || presets[0];
     const currentLayers = getRowLayers(activeRow, activePreset?.layers);
     const updated = currentLayers.map((l) => (l.id === layerId ? { ...l, ...patch } : l));
+    updateRow(activeRow.id, { customLayers: updated });
+  };
+
+  const handleBatchUpdateLayers = (patches: Record<string, Record<string, any>>) => {
+    if (!activeRow) return;
+    const activePreset =
+      presets.find((p) => p.id === (activeRow.presetId || project.defaults.presetId)) || presets[0];
+    const currentLayers = getRowLayers(activeRow, activePreset?.layers);
+    const updated = currentLayers.map((l) => {
+      const p = patches[l.id];
+      return p ? ({ ...l, ...p } as any) : l;
+    });
     updateRow(activeRow.id, { customLayers: updated });
   };
 
@@ -307,6 +508,46 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     }
     updateRow(activeRow.id, { customLayers: [...currentLayers, cloned] });
     setSelectedLayerId(newId);
+  };
+
+  const handleGroupMultiSelected = async () => {
+    if (!activeRow || selectedLayerIds.length < 2) return;
+    const activePreset =
+      presets.find((p) => p.id === (activeRow.presetId || project.defaults.presetId)) || presets[0];
+    const currentLayers = getRowLayers(activeRow, activePreset?.layers);
+    const matched = currentLayers.filter((l) => selectedLayerIds.includes(l.id));
+    if (matched.length < 2) return;
+    const defaultName = buildDefaultGroupName(matched);
+    const name = await showPrompt({
+      title: '合并打组覆层',
+      message: `将画布中已选的 ${matched.length} 个元素合并为联动组合：`,
+      defaultValue: defaultName,
+      placeholder: '输入组合名称...',
+      confirmText: '合并打组',
+    });
+    if (name === null) return;
+    const { layers: nextLayers, groupId } = groupLayersByIds(
+      currentLayers,
+      selectedLayerIds,
+      name.trim() || defaultName
+    );
+    if (!groupId) return;
+    updateRow(activeRow.id, { customLayers: nextLayers });
+    clearSelectedLayerIds();
+    setSelectedLayerId(matched[0].id);
+    showClipToast(`已合并打组「${name.trim() || defaultName}」✔`);
+  };
+
+  const handleCopyMultiSelected = () => {
+    if (!activeRow || selectedLayerIds.length === 0) return;
+    const activePreset =
+      presets.find((p) => p.id === (activeRow.presetId || project.defaults.presetId)) || presets[0];
+    const currentLayers = getRowLayers(activeRow, activePreset?.layers);
+    const matched = currentLayers.filter((l) => selectedLayerIds.includes(l.id));
+    if (matched.length === 0) return;
+    const label = buildDefaultGroupName(matched);
+    copyLayersToClipboard(matched, label, activeRow.id);
+    showClipToast(`已复制 ${matched.length} 层 · 切任务按 Ctrl+V 粘贴`);
   };
 
   const handlePickLayerMedia = async (layerId: string) => {
@@ -370,15 +611,25 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     }
   };
 
+  const [clipboardToast, setClipboardToast] = useState<string>('');
+  const clipboardTimerRef = useRef<any>(null);
+  const showClipToast = (msg: string) => {
+    setClipboardToast(msg);
+    if (clipboardTimerRef.current) clearTimeout(clipboardTimerRef.current);
+    clipboardTimerRef.current = setTimeout(() => setClipboardToast(''), 2200);
+  };
+
   const layerShortcutRef = useRef({
     selectedLayerId,
     previewLocked,
     handleDeleteLayer,
+    showClipToast,
   });
   layerShortcutRef.current = {
     selectedLayerId,
     previewLocked,
     handleDeleteLayer,
+    showClipToast,
   };
 
   useEffect(() => {
@@ -390,6 +641,75 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       ) {
         return;
       }
+
+      if ((e.ctrlKey || e.metaKey) && !e.altKey && !e.shiftKey) {
+        const key = e.key.toLowerCase();
+        if (key === 'c' || key === 'v') {
+          const st = useStore.getState();
+          const anyModalOpen =
+            Object.values(st.dialogs).some(Boolean) ||
+            Boolean(
+              st.textEditorData ||
+                st.multiPasteData ||
+                st.dropFilesData ||
+                st.mountChoiceData ||
+                st.promptModal
+            );
+          if (anyModalOpen) return;
+
+          const tab = st.project.tabs.find((tb) => tb.id === st.activeTabId) || st.project.tabs[0];
+          const row = tab?.rows.find((r) => r.id === st.activeRowId) || tab?.rows[0];
+          if (!row) return;
+
+          if (key === 'c') {
+            if (window.getSelection()?.toString().trim()) return;
+            const preset =
+              st.presets.find((p) => p.id === (row.presetId || st.project.defaults.presetId)) ||
+              st.presets[0];
+            const curLayers = getRowLayers(row, preset?.layers);
+            if (st.selectedLayerIds.length >= 2) {
+              const multi = curLayers.filter((l) => st.selectedLayerIds.includes(l.id));
+              if (multi.length >= 2) {
+                const label = `${multi[0]?.name || '组合'} 等${multi.length}层`;
+                e.preventDefault();
+                st.copyLayersToClipboard(multi, label, row.id);
+                layerShortcutRef.current.showClipToast(
+                  `已复制 ${multi.length} 层 · 切任务按 Ctrl+V 粘贴`
+                );
+                return;
+              }
+            }
+            const target = curLayers.find((l) => l.id === st.selectedLayerId);
+            if (!target) return;
+            const grpMembers = target.groupId ? getGroupMembers(curLayers, target.groupId) : [];
+            const payload = grpMembers.length >= 2 ? grpMembers : [target];
+            const label =
+              grpMembers.length >= 2 ? target.groupName || `${target.name || '组合'} 等${payload.length}层` : target.name;
+            e.preventDefault();
+            st.copyLayersToClipboard(payload, label, row.id);
+            layerShortcutRef.current.showClipToast(
+              `已复制「${label || '覆层'}」· 切任务按 Ctrl+V 粘贴`
+            );
+            return;
+          }
+
+          if (key === 'v') {
+            const clip = st.layerClipboard;
+            if (!clip || !clip.layers.length) return;
+            e.preventDefault();
+            const res = st.pasteClipboardLayersToRows([row.id]);
+            if (res.lastInsertedLayerId) {
+              st.setSelectedLayerId(res.lastInsertedLayerId);
+            }
+            const sameRow = clip.sourceRowId !== null && row.id === clip.sourceRowId;
+            layerShortcutRef.current.showClipToast(
+              `已粘贴「${clip.label}」${sameRow ? '' : '（原位）'}`
+            );
+            return;
+          }
+        }
+      }
+
       if (e.ctrlKey || e.metaKey || e.altKey) return;
       if (e.key === 'b' || e.key === 'B') {
         setLayerClampToCanvas((v) => {
@@ -453,9 +773,12 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     previewScale,
     canvasW,
     canvasH,
+    splitPx: effectiveSplitPx,
     layerClampToCanvas,
+    layers: spec?.layers,
     setSelectedLayerId,
     onUpdateLayerProps: handleUpdateLayerProps,
+    onBatchUpdateLayers: handleBatchUpdateLayers,
   });
 
   // 视频画面取景拖动与滚轮缩放状态
@@ -493,6 +816,8 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     slotType: FramingSlotType,
     e: React.PointerEvent<HTMLDivElement>
   ) => {
+    // 记录预览中点选的视频：右侧「AI 追脸 → 预览选中的视频」以此为目标
+    setFocusedFaceSlot(activeRow.id, slotType);
     if (previewLocked) return;
     e.preventDefault();
     (e.target as HTMLElement).setPointerCapture(e.pointerId);
@@ -537,9 +862,10 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     const isS5 = slotType === 'short5';
     const deltaY = e.clientY - dragStartRef.current.y;
     const deltaX = e.clientX - dragStartRef.current.x;
+    const dragSens = 0.4 / Math.max(0.6, viewportZoom);
 
-    const newFocusY = Math.max(0, Math.min(100, Math.round(dragStartRef.current.startFocusY - deltaY * 0.4)));
-    const newFocusX = Math.max(0, Math.min(100, Math.round(dragStartRef.current.startFocusX - deltaX * 0.4)));
+    const newFocusY = Math.max(0, Math.min(100, Math.round(dragStartRef.current.startFocusY - deltaY * dragSens)));
+    const newFocusX = Math.max(0, Math.min(100, Math.round(dragStartRef.current.startFocusX - deltaX * dragSens)));
 
     if (isLong) {
       updateRow(activeRow.id, {
@@ -592,6 +918,8 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
   };
 
   const handleFramingWheel = (slotType: FramingSlotType, e: React.WheelEvent) => {
+    // Ctrl/Cmd + 滚轮用于缩放画布视图本身，不改变视频槽位内部取景
+    if (e.ctrlKey || e.metaKey) return;
     e.preventDefault();
     const isLong = slotType === 'long';
     const isRight = slotType === 'shortRight';
@@ -656,6 +984,16 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
 
   const updateEffectiveGridTree = (nextTree: GridNode) => {
     const shiftPatch = compactSubVideoSlotsAfterTreeChange(activeRow, effectiveGridTree, nextTree, defaults);
+    if (nextTree.type === 'leaf') {
+      updateRow(activeRow.id, {
+        layout: 'single',
+        gridLayout: null,
+        gridWindowY: null,
+        gridWindowH: null,
+        ...shiftPatch,
+      });
+      return;
+    }
     updateRow(activeRow.id, { gridLayout: nextTree, ...shiftPatch });
   };
 
@@ -667,6 +1005,8 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       updateRow(activeRow.id, {
         layout: 'grid',
         gridLayout: finalTree,
+        gridWindowY: null,
+        gridWindowH: null,
       });
       return;
     }
@@ -684,6 +1024,8 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       updateRow(activeRow.id, {
         layout: 'grid',
         gridLayout: finalTree,
+        gridWindowY: null,
+        gridWindowH: null,
       });
       return;
     }
@@ -728,9 +1070,15 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       };
     }
     const finalTree = extraCut ? splitGridLeaf(baseTree, extraCut.leafId, extraCut.dir, 0.5) : baseTree;
+    // 对播（9:16 / 4:5 等）原本只占画布中间的视窗区域：转为多格时保留同一视窗与背景，避免一加线就铺满全屏
+    const duetWin =
+      isDuet && spec.duet && spec.duet.windowH < canvasH
+        ? { gridWindowY: spec.duet.windowY, gridWindowH: spec.duet.windowH }
+        : { gridWindowY: null, gridWindowH: null };
     updateRow(activeRow.id, {
       layout: 'grid',
       gridLayout: finalTree,
+      ...duetWin,
     });
   };
 
@@ -867,7 +1215,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       updateRow(activeRow.id, { [targetKey]: first });
       probePaths([first]);
     } else if (isDuet) {
-      const splitX = canvasW * Math.max(0.2, Math.min(0.8, activeRow.duetSplitX ?? 0.5));
+      const splitX = canvasW * Math.max(0.1, Math.min(0.9, activeRow.duetSplitX ?? 0.5));
       const duetSwapped = Boolean(spec.duet?.swapVideos ?? activeRow.duetSwapVideos);
       const targetKey =
         relX <= splitX
@@ -972,7 +1320,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
   const topRatio = Math.round((topHeight / previewH) * 100);
   const bottomRatio = 100 - topRatio;
   const featherVal = spec.splitFeather ?? 0;
-  const duetSplitRatio = Math.max(0.2, Math.min(0.8, activeRow.duetSplitX ?? 0.5));
+  const duetSplitRatio = Math.max(0.1, Math.min(0.9, activeRow.duetSplitX ?? 0.5));
   const isCurrentlySwapped = isPip ? pipCfg.swapVideos : isDuet ? duetSwap : !isLongTop;
   const stageActive = Boolean(
     spec.stageFx &&
@@ -993,6 +1341,14 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     if (isDuet) {
       patch.duetWindowH = 1080;
       patch.duetWindowY = nextRatio === '1:1' ? 0 : nextRatio === '4:5' ? 135 : 360;
+    } else if (isGrid && activeRow.gridWindowH != null) {
+      if (nextRatio === '4:5') {
+        patch.gridWindowY = 135;
+        patch.gridWindowH = 1080;
+      } else if (nextRatio === '9:16') {
+        patch.gridWindowY = 360;
+        patch.gridWindowH = 1080;
+      }
     }
     updateRow(activeRow.id, patch);
   };
@@ -1044,24 +1400,43 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       }}
     >
       <div
-        ref={previewRootRef}
         style={{
           flex: 1,
           minHeight: 0,
           width: '100%',
           position: 'relative',
-          display: 'flex',
-          flexDirection: 'column',
-          alignItems: 'center',
-          padding: '12px 20px',
-          boxSizing: 'border-box',
-          overflowY: 'auto',
+          overflow: 'hidden',
         }}
       >
-        <div style={{ margin: 'auto 0', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+        <div
+          ref={previewRootRef}
+          onPointerDown={handleViewportPanDown}
+          onPointerMove={handleViewportPanMove}
+          onPointerUp={handleViewportPanUp}
+          onPointerCancel={handleViewportPanUp}
+          style={{
+            width: '100%',
+            height: '100%',
+            display: 'flex',
+            padding: '14px 24px 48px',
+            boxSizing: 'border-box',
+            overflow: 'auto',
+            cursor: isPanningViewport ? 'grabbing' : undefined,
+          }}
+        >
+          <div
+            data-pv-pan-bg="1"
+            style={{
+              margin: 'auto',
+              display: 'flex',
+              flexDirection: 'column',
+              alignItems: 'center',
+              flexShrink: 0,
+            }}
+          >
         {!hideTopHeader && (
           <PreviewTopToolbar
-            previewW={previewW}
+            previewW={toolbarW}
             spec={spec}
             onToggleCanvasRatio={handleToggleCanvasRatio}
             activeRow={activeRow}
@@ -1174,6 +1549,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
               onFramingPointerMove={handleFramingPointerMove}
               onFramingPointerUp={handleFramingPointerUp}
               onFramingWheel={handleFramingWheel}
+              videoBgRef={videoBgRef}
             />
           ) : isPip ? (
             <PipStage
@@ -1316,9 +1692,14 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
             previewScale={previewScale}
             canvasW={canvasW}
             canvasH={canvasH}
-            splitPx={splitPxFor(activeRow.splitY ?? defaults.splitY ?? 0.5, canvasH)}
+            splitPx={effectiveSplitPx}
             selectedLayerId={selectedLayerId}
             setSelectedLayerId={setSelectedLayerId}
+            selectedLayerIds={selectedLayerIds}
+            onToggleMultiSelectLayer={(id) => toggleLayerMultiSelect(id, true)}
+            onClearMultiSelect={clearSelectedLayerIds}
+            onGroupMultiSelected={() => void handleGroupMultiSelected()}
+            onCopyMultiSelected={handleCopyMultiSelected}
             activeDraggingLayerId={activeDraggingLayerId}
             layerDragMode={layerDragMode}
             layerDragHint={layerDragHint}
@@ -1334,6 +1715,31 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
 
           {/* 平台安全区参考（仅预览，pointer-events: none，不进入导出） */}
           <SafeZoneOverlay mode={safeZone} />
+
+          {/* 跨任务复制粘贴轻提示 */}
+          {clipboardToast && (
+            <div
+              style={{
+                position: 'absolute',
+                top: 10,
+                left: '50%',
+                transform: 'translateX(-50%)',
+                background: 'rgba(15, 23, 42, 0.94)',
+                border: '1px solid rgba(56, 189, 248, 0.55)',
+                borderRadius: 6,
+                padding: '4px 10px',
+                fontSize: 10.5,
+                fontWeight: 700,
+                color: '#7dd3fc',
+                whiteSpace: 'nowrap',
+                zIndex: 70,
+                pointerEvents: 'none',
+                boxShadow: '0 4px 14px rgba(0,0,0,0.65)',
+              }}
+            >
+              {clipboardToast}
+            </div>
+          )}
 
           {/* 前置开场 / 后置收尾 状态提示浮标 */}
           {!isSingle &&
@@ -1370,12 +1776,42 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
           )}
         </div>
 
-        {/* 画布选中元素悬浮快捷属性条 (Quick HUD) */}
+        {/* 进度条与播放控制器 */}
+        <PreviewTransportBar
+          previewW={toolbarW}
+          spec={spec}
+          activeRow={activeRow}
+          defaults={defaults}
+          duration={duration}
+          previewTime={previewTime}
+          isPlaying={isPlaying}
+          muted={muted}
+          shortState={shortState}
+          isSingle={isSingle}
+          isGrid={isGrid}
+          isPip={isPip}
+          isDuet={isDuet}
+          pipCfg={pipCfg}
+          duetSplitRatio={duetSplitRatio}
+          topRatio={topRatio}
+          bottomRatio={bottomRatio}
+          featherVal={featherVal}
+          isCurrentlySwapped={isCurrentlySwapped}
+          onSeek={handleSeek}
+          onTogglePlay={handleTogglePlay}
+          onToggleMuted={() => setMuted(!muted)}
+          onSwapPositions={handleSwapPositions}
+          onUpdateRow={updateRow}
+        />
+          </div>
+        </div>
+
+        {/* 画布选中元素悬浮快捷属性条 (Quick HUD)：固定在视野层，缩放滚动画布时不会滚走 */}
         {showGuides &&
           (() => {
             const rawQuickLayer = timelineLayers.find((l) => l.id === selectedLayerId);
             const specQuickLayer = (spec.layers || []).find((l) => l.id === selectedLayerId);
-            const hudSplitPx = splitPxFor(activeRow.splitY ?? defaults.splitY ?? 0.5, canvasH);
+            const hudSplitPx = effectiveSplitPx;
             const defaultHudSplitPx = splitPxFor(defaults.splitY ?? 0.5, canvasH);
             const activeQuickLayer = rawQuickLayer
               ? {
@@ -1419,7 +1855,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
                 onClose={() => setSelectedLayerId(null)}
                 placement={placement}
                 width={hudWidth}
-                maxHeight="calc(100% - 32px)"
+                maxHeight="calc(100% - 64px)"
                 collapsed={hudCollapsed}
                 onToggleCollapsed={toggleHudCollapsed}
                 overlaysPreview={!canDock}
@@ -1427,34 +1863,12 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
             );
           })()}
 
-        {/* 进度条与播放控制器 */}
-        <PreviewTransportBar
-          previewW={previewW}
-          spec={spec}
-          activeRow={activeRow}
-          defaults={defaults}
-          duration={duration}
-          previewTime={previewTime}
-          isPlaying={isPlaying}
-          muted={muted}
-          shortState={shortState}
-          isSingle={isSingle}
-          isGrid={isGrid}
-          isPip={isPip}
-          isDuet={isDuet}
-          pipCfg={pipCfg}
-          duetSplitRatio={duetSplitRatio}
-          topRatio={topRatio}
-          bottomRatio={bottomRatio}
-          featherVal={featherVal}
-          isCurrentlySwapped={isCurrentlySwapped}
-          onSeek={handleSeek}
-          onTogglePlay={handleTogglePlay}
-          onToggleMuted={() => setMuted(!muted)}
-          onSwapPositions={handleSwapPositions}
-          onUpdateRow={updateRow}
+        {/* 右下角固定悬浮的画布视图缩放控制条 */}
+        <PreviewViewportZoomBar
+          zoom={viewportZoom}
+          onChangeZoom={setViewportZoomPersisted}
+          onFitZoom={handleFitViewportZoom}
         />
-        </div>
       </div>
 
       {!hideTopHeader && (

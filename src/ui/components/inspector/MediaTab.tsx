@@ -1,8 +1,23 @@
-import React from 'react';
-import { ArrowDown, ArrowUp, Film, FolderOpen, Music, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowDown, ArrowUp, Film, FolderOpen, Music, ScanFace, X } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
 import * as api from '../../api/index.js';
+import {
+  FACE_FRAMING_PRESETS,
+  FaceFramingPreset,
+  FaceSlotTarget,
+  listRowSubFaceTargets,
+} from '../../ai/faceFraming.js';
+import {
+  describeFaceRun,
+  faceSlotLabel,
+  runBatchFaceFraming,
+  runRowFaceFraming,
+  useFaceFramingBusy,
+  useFaceFramingPreset,
+  useFocusedFaceSlot,
+} from '../../ai/faceFramingRunner.js';
 import { PINGPONG_MAX_SNIPPET_SEC } from '../../../shared/loop-mode.js';
 import { Framing, Row, ShortMultiMode, TabLayout, VideoEnhanceOptions } from '../../../shared/types.js';
 import {
@@ -41,6 +56,7 @@ const dirname = (p?: string | null) => {
 export const MediaTab: React.FC = () => {
   const {
     project,
+    presets,
     activeTabId,
     activeRowId,
     selectedRowIds,
@@ -55,6 +71,7 @@ export const MediaTab: React.FC = () => {
   } = useStore(
     useShallow((s) => ({
       project: s.project,
+      presets: s.presets,
       activeTabId: s.activeTabId,
       activeRowId: s.activeRowId,
       selectedRowIds: s.selectedRowIds,
@@ -70,10 +87,14 @@ export const MediaTab: React.FC = () => {
   );
 
   const [flashNote, flash] = useFlashNote(2500);
+  const [facePreset, handleChangeFacePreset] = useFaceFramingPreset();
+  const faceBusy = useFaceFramingBusy();
+  const focusedFaceSlot = useFocusedFaceSlot(activeRowId || undefined);
 
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const activeRow =
     currentTab?.rows.find((r) => r.id === activeRowId) || currentTab?.rows[0];
+  const activeRowIdx = currentTab?.rows.findIndex((r) => r.id === activeRow?.id) ?? 0;
 
   if (!activeRow || !currentTab) {
     return <IxEmpty>请在左侧选择一行任务</IxEmpty>;
@@ -81,6 +102,8 @@ export const MediaTab: React.FC = () => {
 
   const defaults = project.defaults;
   const effectiveLayout: TabLayout = activeRow.layout || currentTab.layout || 'split2';
+  // 当前任务里「有素材且在当前排版中可见」的副视频，供「本任务全部副视频」追脸
+  const taskSubTargets = listRowSubFaceTargets(activeRow, Math.max(0, activeRowIdx), project, presets, probeMap);
   const effectiveGridTree = activeRow.gridLayout || currentTab.gridLayout || null;
   const longPos = activeRow.longPosition || defaults.longPosition || 'top';
   const pipSwap = Boolean(activeRow.pipSwapVideos);
@@ -358,6 +381,36 @@ export const MediaTab: React.FC = () => {
     probePaths(picked);
   };
 
+  const handleAutoFaceFrame = async (target: FaceSlotTarget) => {
+    const res = await runRowFaceFraming(activeRow.id, [target]);
+    if (res) flash(describeFaceRun(res));
+  };
+
+  /** 本任务全部副视频（副1~副5 中当前排版可见且有素材的格子） */
+  const handleTaskAllSubFaceFrame = async () => {
+    const res = await runRowFaceFraming(activeRow.id, 'all-subs');
+    if (res) flash(describeFaceRun(res));
+  };
+
+  /** 预览里点选的视频 */
+  const handleFocusedFaceFrame = async () => {
+    if (!focusedFaceSlot) return;
+    const res = await runRowFaceFraming(activeRow.id, [focusedFaceSlot]);
+    if (res) flash(describeFaceRun(res));
+  };
+
+  const handleBatchAutoFaceFrame = async () => {
+    const selectedSet = new Set(selectedRowIds);
+    const targetRows =
+      selectedRowIds.length > 0
+        ? currentTab.rows.filter((r) => selectedSet.has(r.id))
+        : currentTab.rows;
+    const res = await runBatchFaceFraming(targetRows, currentTab.rows);
+    if (res) {
+      flash(`批量追脸完成：${res.rowsOk}/${res.rowsTotal} 行 · ${res.slotsOk}/${res.slotsTotal} 个副视频`);
+    }
+  };
+
   return (
     <IxPanel
       footer={
@@ -488,6 +541,14 @@ export const MediaTab: React.FC = () => {
               title="高度占满视窗高度，两侧自然居中裁切"
             >
               居中占满
+            </IxButton>
+            <IxButton
+              disabled={!activeRow.longVideo || Boolean(faceBusy)}
+              onClick={() => void handleAutoFaceFrame('long')}
+              title="只对主视频：离线 AI 自动识别人物脸部并智能放大构图"
+            >
+              <ScanFace size={11} />
+              <span>AI 追脸</span>
             </IxButton>
           </IxRow>
         </IxDisclosure>
@@ -647,6 +708,17 @@ export const MediaTab: React.FC = () => {
               defaultValue={1}
               onChange={(v) => updateShortFraming({ zoom: v })}
             />
+            <IxRow label="构图风格" title={FACE_FRAMING_PRESETS[facePreset].desc}>
+              <IxSegmented<FaceFramingPreset>
+                value={facePreset}
+                options={[
+                  { value: 'closeup', label: '大头特写' },
+                  { value: 'extreme', label: '超近特写' },
+                  { value: 'medium', label: '标准头肩' },
+                ]}
+                onChange={handleChangeFacePreset}
+              />
+            </IxRow>
             <IxRow label="快速">
               <IxButton
                 onClick={() => updateShortFraming({ focusX: 50, focusY: 50, zoom: 1.0 })}
@@ -654,7 +726,54 @@ export const MediaTab: React.FC = () => {
               >
                 人物居中
               </IxButton>
+              <IxButton
+                disabled={!activeRow.shortLoop || Boolean(faceBusy)}
+                onClick={() => void handleAutoFaceFrame('short')}
+                title={`只对副视频 1：按「${FACE_FRAMING_PRESETS[facePreset].label}」自动识别人脸并缩放居正`}
+              >
+                <ScanFace size={11} />
+                <span>追脸副1</span>
+              </IxButton>
             </IxRow>
+            <IxRow label="AI 追脸" title="构图风格对以下所有追脸操作生效">
+              <IxButton
+                variant="primary"
+                disabled={Boolean(faceBusy) || taskSubTargets.length === 0}
+                onClick={() => void handleTaskAllSubFaceFrame()}
+                title={
+                  taskSubTargets.length > 0
+                    ? `当前任务的全部副视频：${taskSubTargets.map(faceSlotLabel).join('、')}`
+                    : '当前任务没有已选素材的副视频'
+                }
+              >
+                <ScanFace size={11} />
+                <span>{`本任务全部副视频${taskSubTargets.length > 1 ? ` (${taskSubTargets.length})` : ''}`}</span>
+              </IxButton>
+              <IxButton
+                disabled={Boolean(faceBusy) || currentTab.rows.length === 0}
+                onClick={() => void handleBatchAutoFaceFrame()}
+                title={
+                  selectedRowIds.length > 0
+                    ? `为已勾选的 ${selectedRowIds.length} 个任务的全部副视频追脸（同素材秒缓存）`
+                    : '为当前表格全部任务的全部副视频追脸（同素材秒缓存）'
+                }
+              >
+                <span>{selectedRowIds.length > 0 ? `勾选 ${selectedRowIds.length} 行` : '全表批量'}</span>
+              </IxButton>
+            </IxRow>
+            {focusedFaceSlot && (
+              <IxRow label="选中视频">
+                <IxButton
+                  disabled={Boolean(faceBusy)}
+                  onClick={() => void handleFocusedFaceFrame()}
+                  title="对预览画面中刚点选 / 拖动过取景的那个视频追脸"
+                >
+                  <ScanFace size={11} />
+                  <span>{`追脸预览选中的「${faceSlotLabel(focusedFaceSlot)}」`}</span>
+                </IxButton>
+              </IxRow>
+            )}
+            {faceBusy && <IxNote>{faceBusy}</IxNote>}
           </IxDisclosure>
 
           <IxDisclosure id="sub1-trim" title="截取与循环" summary={shortTrimSummary}>

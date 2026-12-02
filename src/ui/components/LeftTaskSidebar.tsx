@@ -1,4 +1,4 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
 import { TabLayout } from '../../shared/types.js';
@@ -10,6 +10,10 @@ import {
   Trash2,
   Plus,
   Shuffle,
+  Pencil,
+  Check,
+  X,
+  Sparkles,
 } from 'lucide-react';
 
 export const LeftTaskSidebar: React.FC = () => {
@@ -19,6 +23,7 @@ export const LeftTaskSidebar: React.FC = () => {
     setActiveTab,
     addTab,
     duplicateTab,
+    renameTab,
     activeRowId,
     setActiveRow,
     selectedRowIds,
@@ -30,6 +35,7 @@ export const LeftTaskSidebar: React.FC = () => {
     isLeftSidebarCollapsed,
     toggleLeftSidebar,
     quickShuffleSubVideos,
+    batchSmartPunctuateTitles,
     setSelectedRows,
     selectRowsByLayout,
     selectRowsByRange,
@@ -41,6 +47,7 @@ export const LeftTaskSidebar: React.FC = () => {
       setActiveTab: s.setActiveTab,
       addTab: s.addTab,
       duplicateTab: s.duplicateTab,
+      renameTab: s.renameTab,
       activeRowId: s.activeRowId,
       setActiveRow: s.setActiveRow,
       selectedRowIds: s.selectedRowIds,
@@ -52,6 +59,7 @@ export const LeftTaskSidebar: React.FC = () => {
       isLeftSidebarCollapsed: s.isLeftSidebarCollapsed,
       toggleLeftSidebar: s.toggleLeftSidebar,
       quickShuffleSubVideos: s.quickShuffleSubVideos,
+      batchSmartPunctuateTitles: s.batchSmartPunctuateTitles,
       setSelectedRows: s.setSelectedRows,
       selectRowsByLayout: s.selectRowsByLayout,
       selectRowsByRange: s.selectRowsByRange,
@@ -61,6 +69,20 @@ export const LeftTaskSidebar: React.FC = () => {
 
   const [rangeInput, setRangeInput] = useState('');
   const [tabCopyTip, setTabCopyTip] = useState(false);
+  const [punctTip, setPunctTip] = useState('');
+  const [isRenamingTab, setIsRenamingTab] = useState(false);
+  const [tabRenameDraft, setTabRenameDraft] = useState('');
+
+  const handleQuickPunctuate = () => {
+    const targetIds = selectedRowIds.length > 0 ? selectedRowIds : null;
+    const count = batchSmartPunctuateTitles(targetIds);
+    setPunctTip(count > 0 ? `补${count}行✔` : '已完整');
+    setTimeout(() => setPunctTip(''), 2000);
+  };
+
+  useEffect(() => {
+    setIsRenamingTab(false);
+  }, [activeTabId]);
 
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const rows = currentTab?.rows || [];
@@ -224,7 +246,7 @@ export const LeftTaskSidebar: React.FC = () => {
         </button>
       </div>
 
-      {/* 当前批量表格切换与一键复制栏 */}
+      {/* 当前批量表格切换与一键复制/改名栏 */}
       <div
         style={{
           height: 30,
@@ -237,83 +259,197 @@ export const LeftTaskSidebar: React.FC = () => {
           flexShrink: 0,
         }}
       >
-        <select
-          value={currentTab?.id || ''}
-          onChange={(e) => setActiveTab(e.target.value)}
-          style={{
-            flex: 1,
-            minWidth: 0,
-            height: 22,
-            fontSize: 11,
-            fontWeight: 600,
-            background: '#11142b',
-            border: '1px solid rgba(56, 189, 248, 0.28)',
-            borderRadius: 4,
-            color: '#e2e8f0',
-            padding: '0 4px',
-            cursor: 'pointer',
-          }}
-          title="切换当前编辑的批量工作表"
-        >
-          {project.tabs.map((t, i) => (
-            <option key={t.id} value={t.id}>
-              #{i + 1} {t.name} ({t.rows.length}行)
-            </option>
-          ))}
-        </select>
+        {isRenamingTab && currentTab ? (
+          <>
+            <input
+              autoFocus
+              value={tabRenameDraft}
+              onFocus={(e) => e.currentTarget.select()}
+              onChange={(e) => setTabRenameDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                  const trimmed = tabRenameDraft.trim();
+                  if (trimmed) renameTab(currentTab.id, trimmed);
+                  setIsRenamingTab(false);
+                } else if (e.key === 'Escape') {
+                  setIsRenamingTab(false);
+                }
+              }}
+              onBlur={() => {
+                const trimmed = tabRenameDraft.trim();
+                if (trimmed) renameTab(currentTab.id, trimmed);
+                setIsRenamingTab(false);
+              }}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 22,
+                fontSize: 11,
+                fontWeight: 600,
+                background: '#0d1024',
+                border: '1px solid #38bdf8',
+                borderRadius: 4,
+                color: '#ffffff',
+                padding: '0 6px',
+                outline: 'none',
+              }}
+            />
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => {
+                const trimmed = tabRenameDraft.trim();
+                if (trimmed) renameTab(currentTab.id, trimmed);
+                setIsRenamingTab(false);
+              }}
+              style={{
+                height: 22,
+                width: 22,
+                padding: 0,
+                borderRadius: 4,
+                background: 'rgba(16, 185, 129, 0.2)',
+                border: '1px solid rgba(16, 185, 129, 0.45)',
+                color: '#34d399',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+              title="保存名称 (Enter)"
+            >
+              <Check size={11} />
+            </button>
+            <button
+              type="button"
+              onMouseDown={(e) => e.preventDefault()}
+              onClick={() => setIsRenamingTab(false)}
+              style={{
+                height: 22,
+                width: 22,
+                padding: 0,
+                borderRadius: 4,
+                background: 'rgba(148, 163, 184, 0.14)',
+                border: '1px solid rgba(148, 163, 184, 0.3)',
+                color: '#94a3b8',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+              title="取消重命名 (Esc)"
+            >
+              <X size={11} />
+            </button>
+          </>
+        ) : (
+          <>
+            <select
+              value={currentTab?.id || ''}
+              onChange={(e) => setActiveTab(e.target.value)}
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 22,
+                fontSize: 11,
+                fontWeight: 600,
+                background: '#11142b',
+                border: '1px solid rgba(56, 189, 248, 0.28)',
+                borderRadius: 4,
+                color: '#e2e8f0',
+                padding: '0 4px',
+                cursor: 'pointer',
+              }}
+              title="切换当前编辑的批量工作表"
+            >
+              {project.tabs.map((t, i) => (
+                <option key={t.id} value={t.id}>
+                  #{i + 1} {t.name} ({t.rows.length}行)
+                </option>
+              ))}
+            </select>
 
-        <button
-          type="button"
-          onClick={() => {
-            if (!currentTab) return;
-            duplicateTab(currentTab.id);
-            setTabCopyTip(true);
-            setTimeout(() => setTabCopyTip(false), 1600);
-          }}
-          style={{
-            height: 22,
-            padding: '0 6px',
-            fontSize: 10,
-            fontWeight: 600,
-            borderRadius: 4,
-            background: tabCopyTip ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.14)',
-            border: tabCopyTip
-              ? '1px solid rgba(52, 211, 153, 0.45)'
-              : '1px solid rgba(245, 158, 11, 0.36)',
-            color: tabCopyTip ? '#34d399' : '#fcd34d',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 3,
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-          title={`复制当前批量表格「${currentTab?.name || ''}」（完整保留全部行、分屏与覆层参数）`}
-        >
-          <Copy size={10} />
-          <span>{tabCopyTip ? '已复制' : '复制表'}</span>
-        </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!currentTab) return;
+                setTabRenameDraft(currentTab.name);
+                setIsRenamingTab(true);
+              }}
+              style={{
+                height: 22,
+                width: 22,
+                padding: 0,
+                borderRadius: 4,
+                background: 'rgba(148, 163, 184, 0.12)',
+                border: '1px solid rgba(148, 163, 184, 0.28)',
+                color: '#cbd5e1',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+              title="重命名当前批量表格"
+            >
+              <Pencil size={10} />
+            </button>
 
-        <button
-          type="button"
-          onClick={() => addTab(undefined, currentTab?.layout || 'split2')}
-          style={{
-            height: 22,
-            width: 22,
-            padding: 0,
-            borderRadius: 4,
-            background: 'rgba(56, 189, 248, 0.12)',
-            border: '1px solid rgba(56, 189, 248, 0.32)',
-            color: '#38bdf8',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-            flexShrink: 0,
-          }}
-          title="新建一张空白批量表格"
-        >
-          <Plus size={11} />
-        </button>
+            <button
+              type="button"
+              onClick={() => {
+                if (!currentTab) return;
+                duplicateTab(currentTab.id);
+                setTabCopyTip(true);
+                setTimeout(() => setTabCopyTip(false), 1600);
+              }}
+              style={{
+                height: 22,
+                padding: '0 6px',
+                fontSize: 10,
+                fontWeight: 600,
+                borderRadius: 4,
+                background: tabCopyTip ? 'rgba(16, 185, 129, 0.2)' : 'rgba(245, 158, 11, 0.14)',
+                border: tabCopyTip
+                  ? '1px solid rgba(52, 211, 153, 0.45)'
+                  : '1px solid rgba(245, 158, 11, 0.36)',
+                color: tabCopyTip ? '#34d399' : '#fcd34d',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+              title={`复制当前批量表格「${currentTab?.name || ''}」（完整保留全部行、分屏与覆层参数）`}
+            >
+              <Copy size={10} />
+              <span>{tabCopyTip ? '已复制' : '复制表'}</span>
+            </button>
+
+            <button
+              type="button"
+              onClick={() => addTab(undefined, currentTab?.layout || 'split2')}
+              style={{
+                height: 22,
+                width: 22,
+                padding: 0,
+                borderRadius: 4,
+                background: 'rgba(56, 189, 248, 0.12)',
+                border: '1px solid rgba(56, 189, 248, 0.32)',
+                color: '#38bdf8',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                cursor: 'pointer',
+                flexShrink: 0,
+              }}
+              title="新建一张空白批量表格"
+            >
+              <Plus size={11} />
+            </button>
+          </>
+        )}
       </div>
 
       {/* 导出选择与快速复制控制栏 */}
@@ -381,6 +517,37 @@ export const LeftTaskSidebar: React.FC = () => {
           >
             <Shuffle size={10} />
             <span>换副屏</span>
+          </button>
+
+          <button
+            type="button"
+            onClick={handleQuickPunctuate}
+            className="ghost"
+            style={{
+              height: 23,
+              padding: '0 6px',
+              background: punctTip ? 'rgba(16, 185, 129, 0.2)' : 'rgba(168, 85, 247, 0.16)',
+              border: punctTip
+                ? '1px solid rgba(52, 211, 153, 0.45)'
+                : '1px solid rgba(168, 85, 247, 0.42)',
+              borderRadius: 4,
+              color: punctTip ? '#34d399' : '#d8b4fe',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              gap: 3,
+              fontSize: 10,
+              fontWeight: 600,
+              cursor: 'pointer',
+            }}
+            title={
+              selectedRowIds.length > 0
+                ? `一键为已勾选的 ${selectedRowIds.length} 行标题智能补全问号与分句标点`
+                : '一键为全表所有标题智能补全问号与分句标点（有勾选行时仅处理勾选行）'
+            }
+          >
+            <Sparkles size={10} />
+            <span>{punctTip || '补标点'}</span>
           </button>
 
           <button

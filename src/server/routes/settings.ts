@@ -101,6 +101,27 @@ function sanitizeSettingsPatch(raw: unknown, current: AppSettings): AppSettings 
       .filter((p): p is string => Boolean(p))
       .slice(0, 50);
   }
+  if (Array.isArray(body.assetLibraryFolders)) {
+    next.assetLibraryFolders = Array.from(
+      new Set(
+        body.assetLibraryFolders
+          .map(cleanPathStr)
+          .filter((p): p is string => Boolean(p))
+      )
+    ).slice(0, 30);
+  }
+  if (Array.isArray(body.assetLibraryFiles)) {
+    next.assetLibraryFiles = Array.from(
+      new Set(
+        body.assetLibraryFiles
+          .map(cleanPathStr)
+          .filter((p): p is string => Boolean(p))
+      )
+    ).slice(0, 500);
+  }
+  if (typeof body.mcpEnabled === 'boolean') {
+    next.mcpEnabled = body.mcpEnabled;
+  }
   return next;
 }
 

@@ -1,7 +1,14 @@
 import React, { useRef, useState } from 'react';
-import { ProjectDefaults, Row } from '../../../shared/types.js';
+import { Layer, ProjectDefaults, Row } from '../../../shared/types.js';
 import { detectSplitAnchorBias, layerAnchor, splitPxFor } from '../../../shared/layout.js';
 import { normalizeTextLayer } from '../../../shared/text-layer.js';
+import {
+  buildGroupScalePatches,
+  buildGroupTranslatePatches,
+  getGroupBounds,
+  getGroupMembers,
+  GroupBounds,
+} from '../../../shared/layer-groups.js';
 import { buildScalePatch } from '../layer-editor/quickTransform.js';
 
 export type LayerDragHandleMode = 'move' | 'nw' | 'ne' | 'se' | 'sw' | 'n' | 's' | 'e' | 'w';
@@ -13,9 +20,12 @@ export interface UsePreviewLayerDragParams {
   previewScale: number;
   canvasW: number;
   canvasH: number;
+  splitPx?: number;
   layerClampToCanvas: boolean;
+  layers?: Layer[];
   setSelectedLayerId: (id: string | null) => void;
   onUpdateLayerProps: (layerId: string, patch: Partial<any>) => void;
+  onBatchUpdateLayers?: (patches: Record<string, Record<string, any>>) => void;
 }
 
 export function usePreviewLayerDrag({
@@ -25,9 +35,12 @@ export function usePreviewLayerDrag({
   previewScale,
   canvasW,
   canvasH,
+  splitPx,
   layerClampToCanvas,
+  layers,
   setSelectedLayerId,
   onUpdateLayerProps,
+  onBatchUpdateLayers,
 }: UsePreviewLayerDragParams) {
   const [layerDragMode, setLayerDragMode] = useState<LayerDragHandleMode | null>(null);
   const [activeDraggingLayerId, setActiveDraggingLayerId] = useState<string | null>(null);
@@ -48,6 +61,8 @@ export function usePreviewLayerDrag({
     normalizedH?: boolean;
     layerType: string;
     startLayer?: any;
+    groupMembers?: Layer[];
+    groupBounds?: GroupBounds | null;
   }>({
     startX: 0,
     startY: 0,
@@ -107,6 +122,8 @@ export function usePreviewLayerDrag({
     // 仅导入的图片/视频媒体素材默认锁定原图比例；模板、蒙版、文字卡片等画布容器自由调节宽高
     const isLockedMedia = layer.type === 'media' && layer.lockRatio !== false;
     const isSplitAnchored = layerAnchor(layer as any) === 'split';
+    const siblings = !e.altKey && layer.groupId && layers ? getGroupMembers(layers, layer.groupId) : [];
+    const isGroupDrag = siblings.length >= 2 && Boolean(onBatchUpdateLayers);
 
     layerDragRef.current = {
       startX: e.clientX,
@@ -128,6 +145,8 @@ export function usePreviewLayerDrag({
         h: effH,
         font: layer.font ? { ...layer.font } : layer.font,
       },
+      groupMembers: isGroupDrag ? structuredClone(siblings) : undefined,
+      groupBounds: isGroupDrag ? getGroupBounds(siblings) : null,
     };
   };
 
@@ -138,12 +157,14 @@ export function usePreviewLayerDrag({
     const ref = layerDragRef.current;
     const CW = canvasW || 1080;
     const CH = canvasH;
+    const actualSplitPx =
+      typeof splitPx === 'number'
+        ? splitPx
+        : splitPxFor(activeRow.splitY ?? defaults.splitY ?? 0.5, canvasH);
 
     // 跟随分界线的图层：根据新的中心位置换算锚点偏移
     const applyAnchor = (patch: Record<string, any>, newY: number, newH: number) => {
       if (ref.isSplitAnchored) {
-        const splitRatio = activeRow.splitY ?? defaults.splitY ?? 0.5;
-        const actualSplitPx = splitPxFor(splitRatio, canvasH);
         const newOffset = Math.round(newY + newH / 2 - actualSplitPx);
         patch.anchor = 'split';
         patch.anchorBias = detectSplitAnchorBias(newOffset);
@@ -159,6 +180,30 @@ export function usePreviewLayerDrag({
       size <= total ? Math.max(0, Math.min(total - size, pos)) : Math.max(total - size, Math.min(0, pos));
 
     if (layerDragMode === 'move') {
+      if (ref.groupMembers && ref.groupBounds && onBatchUpdateLayers) {
+        let gDx = Math.round(dx);
+        let gDy = Math.round(dy);
+        if (e.shiftKey) {
+          if (Math.abs(dx) >= Math.abs(dy)) gDy = 0;
+          else gDx = 0;
+        }
+        let nextGX = ref.groupBounds.x + gDx;
+        let nextGY = ref.groupBounds.y + gDy;
+        if (layerClampToCanvas) {
+          nextGX = Math.round(clampPos(nextGX, ref.groupBounds.w, CW));
+          nextGY = Math.round(clampPos(nextGY, ref.groupBounds.h, CH));
+        }
+        onBatchUpdateLayers(
+          buildGroupTranslatePatches(
+            ref.groupMembers,
+            nextGX - ref.groupBounds.x,
+            nextGY - ref.groupBounds.y,
+            actualSplitPx
+          )
+        );
+        return;
+      }
+
       let newX = Math.round(ref.layerX + dx);
       let newY = Math.round(ref.layerY + dy);
       if (e.shiftKey) {
@@ -174,6 +219,60 @@ export function usePreviewLayerDrag({
         movePatch.h = ref.layerH;
       }
       onUpdateLayerProps(activeDraggingLayerId, applyAnchor(movePatch, newY, ref.layerH));
+      return;
+    }
+
+    if (ref.groupMembers && ref.groupBounds && onBatchUpdateLayers) {
+      const mode = layerDragMode;
+      const hasE = mode.includes('e');
+      const hasW = mode.includes('w');
+      const hasN = mode.includes('n');
+      const hasS = mode.includes('s');
+      const isCorner = mode.length === 2;
+      const proportional = !e.shiftKey;
+      const fromCenter = Boolean(e.altKey);
+      if (!layerDragHint || layerDragHint.proportional !== proportional || layerDragHint.fromCenter !== fromCenter) {
+        setLayerDragHint({ proportional, fromCenter });
+      }
+
+      const GB = ref.groupBounds;
+      const px = fromCenter ? 0.5 : hasW ? 1 : hasE ? 0 : 0.5;
+      const py = fromCenter ? 0.5 : hasN ? 1 : hasS ? 0 : 0.5;
+      const ax = GB.x + px * GB.w;
+      const ay = GB.y + py * GB.h;
+      const mult = fromCenter ? 2 : 1;
+
+      let gW = GB.w + (hasE ? dx : hasW ? -dx : 0) * mult;
+      let gH = GB.h + (hasS ? dy : hasN ? -dy : 0) * mult;
+
+      const startInside = GB.x >= -1 && GB.y >= -1 && GB.x + GB.w <= CW + 1 && GB.y + GB.h <= CH + 1;
+      const useClamp = layerClampToCanvas && startInside;
+      const maxGW = useClamp
+        ? Math.min(px > 0 ? ax / px : Infinity, px < 1 ? (CW - ax) / (1 - px) : Infinity)
+        : Infinity;
+      const maxGH = useClamp
+        ? Math.min(py > 0 ? ay / py : Infinity, py < 1 ? (CH - ay) / (1 - py) : Infinity)
+        : Infinity;
+
+      if (proportional) {
+        const fw = gW / Math.max(1, GB.w);
+        const fh = gH / Math.max(1, GB.h);
+        let f = isCorner ? (Math.abs(fw - 1) >= Math.abs(fh - 1) ? fw : fh) : hasE || hasW ? fw : fh;
+        f = Math.max(f, 30 / Math.max(1, GB.w), 20 / Math.max(1, GB.h));
+        f = Math.min(f, maxGW / Math.max(1, GB.w), maxGH / Math.max(1, GB.h));
+        gW = Math.round(GB.w * f);
+        gH = Math.round(GB.h * f);
+      } else {
+        gW = Math.round(Math.max(30, Math.min(maxGW, gW)));
+        gH = Math.round(Math.max(20, Math.min(maxGH, gH)));
+      }
+      const nextBounds: GroupBounds = {
+        x: Math.round(ax - px * gW),
+        y: Math.round(ay - py * gH),
+        w: gW,
+        h: gH,
+      };
+      onBatchUpdateLayers(buildGroupScalePatches(ref.groupMembers, GB, nextBounds, actualSplitPx));
       return;
     }
 

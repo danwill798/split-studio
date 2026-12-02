@@ -353,6 +353,8 @@ export function sanitizeAndMigrateProject(raw: any): Project {
         duetBgColor: typeof row.duetBgColor === 'string' ? row.duetBgColor : null,
         duetWindowY: typeof row.duetWindowY === 'number' ? row.duetWindowY : null,
         duetWindowH: typeof row.duetWindowH === 'number' ? row.duetWindowH : null,
+        gridWindowY: typeof row.gridWindowY === 'number' ? row.gridWindowY : null,
+        gridWindowH: typeof row.gridWindowH === 'number' ? row.gridWindowH : null,
         duetSplitX: typeof row.duetSplitX === 'number' ? row.duetSplitX : null,
         duetSwapVideos: typeof row.duetSwapVideos === 'boolean' ? row.duetSwapVideos : null,
         pipX: typeof row.pipX === 'number' ? row.pipX : null,

@@ -2,6 +2,7 @@ import React, { useEffect, useRef } from 'react';
 import { Copy, EyeOff, Trash2 } from 'lucide-react';
 import { RenderSpec, Row } from '../../../shared/types.js';
 import { computeSplitAnchorOffset, layerAnchor } from '../../../shared/layout.js';
+import { getGroupBounds } from '../../../shared/layer-groups.js';
 import { normalizeTextLayer } from '../../../shared/text-layer.js';
 import {
   computeMediaVideoTargetTime,
@@ -31,6 +32,11 @@ export interface PreviewLayerOverlaysProps {
   splitPx?: number;
   selectedLayerId: string | null;
   setSelectedLayerId: (id: string | null) => void;
+  selectedLayerIds?: string[];
+  onToggleMultiSelectLayer?: (id: string) => void;
+  onClearMultiSelect?: () => void;
+  onGroupMultiSelected?: () => void;
+  onCopyMultiSelected?: () => void;
   activeDraggingLayerId: string | null;
   layerDragMode: LayerDragMode | null;
   layerDragHint: { proportional: boolean; fromCenter: boolean } | null;
@@ -168,6 +174,11 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
   splitPx,
   selectedLayerId,
   setSelectedLayerId,
+  selectedLayerIds = [],
+  onToggleMultiSelectLayer,
+  onClearMultiSelect,
+  onGroupMultiSelected,
+  onCopyMultiSelected,
   activeDraggingLayerId,
   layerDragMode,
   layerDragHint,
@@ -199,6 +210,32 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
     selectedLayer.enabled !== false &&
     previewTime >= selectedLayer.start &&
     previewTime <= selectedLayer.end;
+
+  const visibleGroupMembers =
+    showGuides && selectedLayer && isSelectedVisible && selectedLayer.groupId
+      ? layers.filter(
+          (l) =>
+            l.groupId === selectedLayer.groupId &&
+            l.enabled !== false &&
+            previewTime >= l.start &&
+            previewTime <= l.end
+        )
+      : [];
+  const activeGroupBounds =
+    visibleGroupMembers.length >= 2 ? getGroupBounds(visibleGroupMembers) : null;
+
+  const visibleMultiLayers =
+    showGuides && selectedLayerIds.length >= 2
+      ? layers.filter(
+          (l) =>
+            selectedLayerIds.includes(l.id) &&
+            l.enabled !== false &&
+            previewTime >= l.start &&
+            previewTime <= l.end
+        )
+      : [];
+  const multiSelectBounds =
+    visibleMultiLayers.length >= 2 ? getGroupBounds(visibleMultiLayers) : null;
 
   return (
     <>
@@ -233,6 +270,12 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
             className={autoText ? 'pv-text-auto' : undefined}
             onClick={(e) => {
               e.stopPropagation();
+              if ((e.ctrlKey || e.metaKey || e.shiftKey) && onToggleMultiSelectLayer) {
+                e.preventDefault();
+                onToggleMultiSelectLayer(layer.id);
+                return;
+              }
+              onClearMultiSelect?.();
               setSelectedLayerId(layer.id);
             }}
             style={{
@@ -457,6 +500,181 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
           />
         )}
 
+      {/* 1.6 分组组合联动虚线框（仅预览，显示同组其它成员与联合包围盒） */}
+      {showGuides &&
+        selectedLayer &&
+        isSelectedVisible &&
+        activeGroupBounds && (
+          <>
+            {visibleGroupMembers
+              .filter((m) => m.id !== selectedLayer.id)
+              .map((m) => (
+                <div
+                  key={`grp-sib-${m.id}`}
+                  style={{
+                    position: 'absolute',
+                    left: m.x * previewScale,
+                    top: m.y * previewScale,
+                    width: m.w * previewScale,
+                    height: m.h * previewScale,
+                    zIndex: 47,
+                    pointerEvents: 'none',
+                    border: '1px dashed rgba(251, 191, 36, 0.6)',
+                    borderRadius: 3,
+                  }}
+                />
+              ))}
+            <div
+              style={{
+                position: 'absolute',
+                left: activeGroupBounds.x * previewScale - 3,
+                top: activeGroupBounds.y * previewScale - 3,
+                width: activeGroupBounds.w * previewScale + 6,
+                height: activeGroupBounds.h * previewScale + 6,
+                zIndex: 47,
+                pointerEvents: 'none',
+                border: '1.5px dashed rgba(251, 191, 36, 0.85)',
+                borderRadius: 4,
+              }}
+            >
+              <div
+                style={{
+                  position: 'absolute',
+                  bottom: '100%',
+                  left: 0,
+                  marginBottom: 2,
+                  background: 'rgba(245, 158, 11, 0.92)',
+                  color: '#0f172a',
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  padding: '0 5px',
+                  borderRadius: 3,
+                  whiteSpace: 'nowrap',
+                  boxShadow: '0 1px 4px rgba(0,0,0,0.45)',
+                }}
+              >
+                📦 {selectedLayer.groupName || '组合'} ({visibleGroupMembers.length}层 · Alt单调)
+              </div>
+            </div>
+          </>
+        )}
+
+      {/* 1.7 画布 Ctrl/Shift+点击多选外框与「一键合并打组」浮条 */}
+      {showGuides && visibleMultiLayers.length >= 2 && multiSelectBounds && (
+        <>
+          {visibleMultiLayers.map((m) => (
+            <div
+              key={`ms-${m.id}`}
+              style={{
+                position: 'absolute',
+                left: m.x * previewScale,
+                top: m.y * previewScale,
+                width: m.w * previewScale,
+                height: m.h * previewScale,
+                zIndex: 51,
+                pointerEvents: 'none',
+                border: '1.5px solid #f59e0b',
+                borderRadius: 3,
+              }}
+            />
+          ))}
+          <div
+            style={{
+              position: 'absolute',
+              left: multiSelectBounds.x * previewScale - 4,
+              top: multiSelectBounds.y * previewScale - 4,
+              width: multiSelectBounds.w * previewScale + 8,
+              height: multiSelectBounds.h * previewScale + 8,
+              zIndex: 52,
+              pointerEvents: 'none',
+              border: '1.5px dashed #fbbf24',
+              borderRadius: 5,
+            }}
+          >
+            <div
+              style={{
+                position: 'absolute',
+                bottom: '100%',
+                left: 0,
+                marginBottom: 4,
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                background: 'rgba(15, 23, 42, 0.94)',
+                border: '1px solid rgba(251, 191, 36, 0.65)',
+                borderRadius: 5,
+                padding: '2px 6px',
+                pointerEvents: 'auto',
+                whiteSpace: 'nowrap',
+                boxShadow: '0 4px 12px rgba(0,0,0,0.6)',
+              }}
+              onClick={(e) => e.stopPropagation()}
+            >
+              <span style={{ fontSize: 9.5, fontWeight: 700, color: '#fde68a' }}>
+                已选 {visibleMultiLayers.length} 层
+              </span>
+              {onGroupMultiSelected && (
+                <button
+                  type="button"
+                  onClick={() => onGroupMultiSelected()}
+                  style={{
+                    height: 18,
+                    padding: '0 6px',
+                    borderRadius: 3,
+                    border: 'none',
+                    background: '#f59e0b',
+                    color: '#0f172a',
+                    fontSize: 9.5,
+                    fontWeight: 800,
+                    cursor: 'pointer',
+                  }}
+                >
+                  🔗 合并打组
+                </button>
+              )}
+              {onCopyMultiSelected && (
+                <button
+                  type="button"
+                  onClick={() => onCopyMultiSelected()}
+                  style={{
+                    height: 18,
+                    padding: '0 6px',
+                    borderRadius: 3,
+                    border: '1px solid rgba(56, 189, 248, 0.5)',
+                    background: 'rgba(56, 189, 248, 0.16)',
+                    color: '#7dd3fc',
+                    fontSize: 9.5,
+                    fontWeight: 700,
+                    cursor: 'pointer',
+                  }}
+                >
+                  复制
+                </button>
+              )}
+              {onClearMultiSelect && (
+                <button
+                  type="button"
+                  onClick={() => onClearMultiSelect()}
+                  style={{
+                    height: 18,
+                    padding: '0 4px',
+                    borderRadius: 3,
+                    border: 'none',
+                    background: 'transparent',
+                    color: '#94a3b8',
+                    fontSize: 10,
+                    cursor: 'pointer',
+                  }}
+                  title="取消多选"
+                >
+                  ×
+                </button>
+              )}
+            </div>
+          </div>
+        </>
+      )}
+
       {/* 2. 独立顶层选框与缩放手柄层：即使选中的是下层被遮挡图层，线框与手柄依然清晰可拖拽，且绝不破坏真实遮挡层级 */}
       {showGuides &&
         selectedLayer &&
@@ -493,7 +711,15 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
               }}
             >
               <div
-                onPointerDown={(e) => onLayerPointerDown(selectedLayer, 'move', e)}
+                onPointerDown={(e) => {
+                  if ((e.ctrlKey || e.metaKey || e.shiftKey) && onToggleMultiSelectLayer) {
+                    e.stopPropagation();
+                    e.preventDefault();
+                    onToggleMultiSelectLayer(selectedLayer.id);
+                    return;
+                  }
+                  onLayerPointerDown(selectedLayer, 'move', e);
+                }}
                 onDoubleClick={() => {
                   onUpdateLayerProps(selectedLayer.id, {
                     x: Math.round((1080 - selectedLayer.w) / 2),
@@ -508,7 +734,11 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
                   pointerEvents: 'auto',
                   cursor: 'move',
                 }}
-                title="按住拖拽移动图层坐标，双击水平居中"
+                title={
+                  activeGroupBounds
+                    ? '按住拖拽整组移动（按住 Alt 可单独微调本层），双击水平居中'
+                    : '按住拖拽移动图层坐标，双击水平居中'
+                }
               />
 
               <div

@@ -107,6 +107,9 @@ export interface Row {
   // 单行独立排版覆盖（null/缺省 = 跟随当前标签页统一排版）
   layout?: TabLayout | null;
   gridLayout?: GridNode | null;
+  /** 多格 (grid) 视窗：多格只占画布中的一段纵向区域（如由 9:16 对播加切割线转换而来），其余区域显示背景；null = 铺满全画布 */
+  gridWindowY?: number | null;
+  gridWindowH?: number | null;
   canvasRatio?: CanvasRatio | null;
   canvasWidth?: number | null;
   canvasHeight?: number | null;
@@ -692,6 +695,14 @@ export interface Preset {
   order?: number; // 排序权重
 }
 
+/** 可复用的常用覆层组合模板（如多个贴纸/文字卡片打组保存，一键插入任意任务或批量勾选行） */
+export interface LayerGroupTemplate {
+  id: string;
+  name: string;
+  layers: Layer[];
+  updatedAt: string;
+}
+
 /* ---------- 探测结果 ---------- */
 export interface MediaInfo {
   path: string;
@@ -807,6 +818,13 @@ export interface RenderSpec {
   }>;
   gridCells?: ResolvedGridCell[];
   gridSplitLines?: ResolvedSplitLine[];
+  /** 多格视窗模式：格子只铺在 y~y+h 区域，视窗外为背景（主视频毛玻璃 或 纯色） */
+  gridWindow?: {
+    y: number;
+    h: number;
+    bgSource: 'long' | 'color';
+    bgColor: string;
+  } | null;
   duet?: {
     bgSource: 'left' | 'right' | 'color';
     bgColor?: string;

@@ -72,6 +72,9 @@ export interface AppSettings {
   indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot';
   outputDir: string;
   mediaRoots: string[];
+  assetLibraryFolders?: string[];
+  assetLibraryFiles?: string[];
+  mcpEnabled?: boolean;
 }
 
 function buildDefaultSettings(): AppSettings {
@@ -87,6 +90,7 @@ function buildDefaultSettings(): AppSettings {
     indexFormat: 'pad3',
     outputDir: defaultOutputDir,
     mediaRoots: [os.homedir()],
+    mcpEnabled: false,
   };
 }
 
