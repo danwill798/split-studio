@@ -96,6 +96,20 @@ patchTextFile('src/shared/ffmpeg-args.ts', [
   ],
 ]);
 
+patchTextFile('src/server/services/queue.ts', [
+  [
+    "encoderUsed?: 'h264_nvenc' | 'libx264';",
+    "encoderUsed?: 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';",
+  ],
+]);
+
+patchTextFile('src/ui/api/index.ts', [
+  [
+    "encoder: 'auto' | 'h264_nvenc' | 'libx264';",
+    "encoder: 'auto' | 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';",
+  ],
+]);
+
 patchTextFile('src/ui/App.tsx', [
   [
     "import { PromptModal } from './components/PromptModal.js';",
@@ -113,12 +127,12 @@ patchTextFile('src/ui/components/SettingsDialog.tsx', [
     'placeholder="例如: C:\\Users\\YourName\\Videos\\Split Studio"',
   ],
   [
-    "useState<'h264_nvenc' | 'libx264'>('h264_nvenc')",
-    "useState<'h264_nvenc' | 'h264_videotoolbox' | 'libx264'>('h264_nvenc')",
+    "useState<'auto' | 'h264_nvenc' | 'libx264'>('auto')",
+    "useState<'auto' | 'h264_nvenc' | 'h264_videotoolbox' | 'libx264'>('auto')",
   ],
   [
-    '<option value="h264_nvenc">⚡ NVIDIA NVENC 显卡硬件加速 (强烈推荐，速度快 8~10 倍)</option>',
-    '<option value="h264_nvenc">⚡ NVIDIA NVENC 显卡硬件加速 (Windows 独显推荐)</option>\r\n              <option value="h264_videotoolbox">🍎 Apple VideoToolbox 硬件加速 (macOS M 芯片推荐)</option>',
+    '<option value="h264_nvenc">⚡ 优先 NVIDIA NVENC 显卡硬件加速（无 N 卡时仍会自动安全回退 CPU）</option>',
+    '<option value="h264_nvenc">⚡ 优先 NVIDIA NVENC 显卡硬件加速（Windows 独显推荐）</option>\r\n              <option value="h264_videotoolbox">🍎 Apple VideoToolbox 硬件加速（macOS M 芯片推荐）</option>',
   ],
   [
     "              <button\r\n                type=\"button\"\r\n                onClick={handleCheck}\r\n                disabled={isChecking}",

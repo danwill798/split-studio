@@ -2,6 +2,8 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import { MediaInfo } from '../../shared/types.js';
+import { validateBinaryPath } from '../routes/settings.js';
+import { isUnsafePathInput } from '../security.js';
 import { cacheDir, getSettings } from './storage.js';
 
 const probeCachePath = path.join(cacheDir, 'probe.json');
@@ -54,6 +56,7 @@ const NON_IMAGE_CONTAINER_EXTS = new Set([
   '.avi',
   '.m4v',
   '.gif',
+  '.apng',
   '.mp3',
   '.m4a',
   '.wav',
@@ -64,7 +67,13 @@ const NON_IMAGE_CONTAINER_EXTS = new Set([
 ]);
 
 export async function probeMedia(filePath: string, deferSave = false): Promise<MediaInfo> {
+  if (isUnsafePathInput(filePath)) {
+    throw new Error('Invalid or network UNC media path');
+  }
   const resolvedPath = path.resolve(filePath);
+  if (/^(\\\\|\/\/)/.test(resolvedPath)) {
+    throw new Error('Network UNC media paths are not allowed');
+  }
   if (!fs.existsSync(resolvedPath)) {
     throw new Error(`File does not exist: ${resolvedPath}`);
   }
@@ -78,6 +87,11 @@ export async function probeMedia(filePath: string, deferSave = false): Promise<M
   }
 
   const settings = getSettings();
+  const fpCheck = validateBinaryPath(settings.ffprobePath, 'ffprobe');
+  if (!fpCheck.ok) {
+    throw new Error(fpCheck.error);
+  }
+  const safeFfprobeBin = fpCheck.resolved;
   const args = [
     '-v',
     'error',
@@ -101,7 +115,7 @@ export async function probeMedia(filePath: string, deferSave = false): Promise<M
       reject(new Error(`ffprobe timeout after 10s for ${resolvedPath}`));
     }, 10000);
 
-    proc = spawn(settings.ffprobePath, args, { windowsHide: true });
+    proc = spawn(safeFfprobeBin, args, { windowsHide: true });
     let stdout = '';
     let stderr = '';
     proc.stdout?.on('data', (d) => (stdout += d.toString()));

@@ -10,12 +10,12 @@ export function isVideoMediaPath(src?: string | null): boolean {
 }
 
 /**
- * 判断媒体路径是否为 GIF 动图
+ * 判断媒体路径是否为 GIF / APNG 动图（在 FFmpeg 中使用 -ignore_loop 0 循环播放）
  */
 export function isGifMediaPath(src?: string | null): boolean {
   if (!src) return false;
   const clean = src.split('?')[0].trim();
-  return /\.gif$/i.test(clean);
+  return /\.(gif|apng)$/i.test(clean);
 }
 
 /**

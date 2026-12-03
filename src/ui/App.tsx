@@ -12,33 +12,56 @@ import { PromptModal } from './components/PromptModal.js';
 import { FfmpegSetupModal } from './components/FfmpegSetupModal.js';
 import { ErrorBoundary } from './components/ErrorBoundary.js';
 
-// 安全懒加载封装：若因发版或热重载导致旧 chunk 404，自动拦截并刷新拉取最新代码
+const CHUNK_RELOAD_TS_KEY = 'vk_chunk_reload_ts';
+
+function isChunkLoadFailure(error: unknown): boolean {
+  const msg = (error as any)?.message || String(error || '');
+  return (
+    msg.includes('Failed to fetch dynamically imported module') ||
+    msg.includes('Importing a module script failed') ||
+    msg.includes('error loading dynamically imported module') ||
+    msg.includes('Unable to preload CSS') ||
+    msg.includes('ChunkLoadError') ||
+    msg.includes('STALE_CHUNK_MODULE')
+  );
+}
+
+function tryAutoReloadForStaleChunk(): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const now = Date.now();
+    const last = Number(sessionStorage.getItem(CHUNK_RELOAD_TS_KEY) || '0');
+    if (now - last > 8000) {
+      sessionStorage.setItem(CHUNK_RELOAD_TS_KEY, String(now));
+      window.location.reload();
+      return true;
+    }
+  } catch {
+    window.location.reload();
+    return true;
+  }
+  return false;
+}
+
+// 安全懒加载封装：
+// 1. 直接按导出名安全读取 mod?.[exportName]，彻底杜绝 Vite 预加载失败返回 undefined 导致的 TypeError
+// 2. 遇到构建更新引起的旧 chunk 404 时，带 8 秒防循环冷却自动静默刷新拉取最新版本，不弹红屏崩溃页
 function safeLazy<T extends React.ComponentType<any>>(
-  factory: () => Promise<{ default: T }>,
-  chunkName: string
+  importModule: () => Promise<Record<string, any> | undefined>,
+  exportName: string
 ) {
   return lazy(async () => {
-    const key = `vk_chunk_reload_${chunkName}`;
     try {
-      const mod = await factory();
-      if (typeof window !== 'undefined') {
-        try {
-          sessionStorage.removeItem(key);
-        } catch {}
+      const mod = await importModule();
+      const Comp = mod?.[exportName] as T | undefined;
+      if (!Comp) {
+        throw new Error(`STALE_CHUNK_MODULE: ${exportName}`);
       }
-      return mod;
+      return { default: Comp };
     } catch (error: any) {
-      const msg = error?.message || String(error || '');
-      const isChunkError =
-        msg.includes('Failed to fetch dynamically imported module') ||
-        msg.includes('Importing a module script failed') ||
-        msg.includes('error loading dynamically imported module');
-      if (isChunkError && typeof window !== 'undefined') {
-        if (!sessionStorage.getItem(key)) {
-          sessionStorage.setItem(key, '1');
-          window.location.reload();
-          return new Promise<{ default: T }>(() => {});
-        }
+      if (isChunkLoadFailure(error) && tryAutoReloadForStaleChunk()) {
+        // 保持 Suspense 挂起态等待页面刷新接管，不闪现 ErrorBoundary 红屏
+        return new Promise<{ default: T }>(() => {});
       }
       throw error;
     }
@@ -46,82 +69,25 @@ function safeLazy<T extends React.ComponentType<any>>(
 }
 
 // 按需懒加载低频大型弹窗与二级工作台，显著缩减首屏 JS 体积
-const BatchTableModal = safeLazy(
-  () => import('./components/VideoKit/BatchTableModal.js').then((m) => ({ default: m.BatchTableModal })),
-  'BatchTableModal'
-);
-const BatchDropDialog = safeLazy(
-  () => import('./components/BatchDropDialog.js').then((m) => ({ default: m.BatchDropDialog })),
-  'BatchDropDialog'
-);
-const ImportDialog = safeLazy(
-  () => import('./components/ImportDialog.js').then((m) => ({ default: m.ImportDialog })),
-  'ImportDialog'
-);
-const AssignDialog = safeLazy(
-  () => import('./components/AssignDialog.js').then((m) => ({ default: m.AssignDialog })),
-  'AssignDialog'
-);
-const PresetEditor = safeLazy(
-  () => import('./components/PresetEditor.js').then((m) => ({ default: m.PresetEditor })),
-  'PresetEditor'
-);
-const RenderPanel = safeLazy(
-  () => import('./components/RenderPanel.js').then((m) => ({ default: m.RenderPanel })),
-  'RenderPanel'
-);
-const SettingsDialog = safeLazy(
-  () => import('./components/SettingsDialog.js').then((m) => ({ default: m.SettingsDialog })),
-  'SettingsDialog'
-);
-const BulkCreateModal = safeLazy(
-  () => import('./components/VideoKit/BulkCreateModal.js').then((m) => ({ default: m.BulkCreateModal })),
-  'BulkCreateModal'
-);
-const AutoMatchGroupModal = safeLazy(
-  () => import('./components/VideoKit/AutoMatchGroupModal.js').then((m) => ({ default: m.AutoMatchGroupModal })),
-  'AutoMatchGroupModal'
-);
-const PresetGalleryModal = safeLazy(
-  () => import('./components/VideoKit/PresetGalleryModal.js').then((m) => ({ default: m.PresetGalleryModal })),
-  'PresetGalleryModal'
-);
-const MountChoiceModal = safeLazy(
-  () => import('./components/VideoKit/MountChoiceModal.js').then((m) => ({ default: m.MountChoiceModal })),
-  'MountChoiceModal'
-);
-const MultiPresetAssignModal = safeLazy(
-  () => import('./components/VideoKit/MultiPresetAssignModal.js').then((m) => ({ default: m.MultiPresetAssignModal })),
-  'MultiPresetAssignModal'
-);
-const TextExpandModal = safeLazy(
-  () => import('./components/VideoKit/TextExpandModal.js').then((m) => ({ default: m.TextExpandModal })),
-  'TextExpandModal'
-);
-const ColumnSettingsModal = safeLazy(
-  () => import('./components/VideoKit/ColumnSettingsModal.js').then((m) => ({ default: m.ColumnSettingsModal })),
-  'ColumnSettingsModal'
-);
-const CycleAssignModal = safeLazy(
-  () => import('./components/VideoKit/CycleAssignModal.js').then((m) => ({ default: m.CycleAssignModal })),
-  'CycleAssignModal'
-);
-const MultiColumnPasteModal = safeLazy(
-  () => import('./components/VideoKit/MultiColumnPasteModal.js').then((m) => ({ default: m.MultiColumnPasteModal })),
-  'MultiColumnPasteModal'
-);
-const ProjectManagerModal = safeLazy(
-  () => import('./components/VideoKit/ProjectManagerModal.js').then((m) => ({ default: m.ProjectManagerModal })),
-  'ProjectManagerModal'
-);
-const FindReplaceModal = safeLazy(
-  () => import('./components/VideoKit/FindReplaceModal.js').then((m) => ({ default: m.FindReplaceModal })),
-  'FindReplaceModal'
-);
-const RelinkMediaModal = safeLazy(
-  () => import('./components/RelinkMediaModal.js').then((m) => ({ default: m.RelinkMediaModal })),
-  'RelinkMediaModal'
-);
+const BatchTableModal = safeLazy(() => import('./components/VideoKit/BatchTableModal.js'), 'BatchTableModal');
+const BatchDropDialog = safeLazy(() => import('./components/BatchDropDialog.js'), 'BatchDropDialog');
+const ImportDialog = safeLazy(() => import('./components/ImportDialog.js'), 'ImportDialog');
+const AssignDialog = safeLazy(() => import('./components/AssignDialog.js'), 'AssignDialog');
+const PresetEditor = safeLazy(() => import('./components/PresetEditor.js'), 'PresetEditor');
+const RenderPanel = safeLazy(() => import('./components/RenderPanel.js'), 'RenderPanel');
+const SettingsDialog = safeLazy(() => import('./components/SettingsDialog.js'), 'SettingsDialog');
+const BulkCreateModal = safeLazy(() => import('./components/VideoKit/BulkCreateModal.js'), 'BulkCreateModal');
+const AutoMatchGroupModal = safeLazy(() => import('./components/VideoKit/AutoMatchGroupModal.js'), 'AutoMatchGroupModal');
+const PresetGalleryModal = safeLazy(() => import('./components/VideoKit/PresetGalleryModal.js'), 'PresetGalleryModal');
+const MountChoiceModal = safeLazy(() => import('./components/VideoKit/MountChoiceModal.js'), 'MountChoiceModal');
+const MultiPresetAssignModal = safeLazy(() => import('./components/VideoKit/MultiPresetAssignModal.js'), 'MultiPresetAssignModal');
+const TextExpandModal = safeLazy(() => import('./components/VideoKit/TextExpandModal.js'), 'TextExpandModal');
+const ColumnSettingsModal = safeLazy(() => import('./components/VideoKit/ColumnSettingsModal.js'), 'ColumnSettingsModal');
+const CycleAssignModal = safeLazy(() => import('./components/VideoKit/CycleAssignModal.js'), 'CycleAssignModal');
+const MultiColumnPasteModal = safeLazy(() => import('./components/VideoKit/MultiColumnPasteModal.js'), 'MultiColumnPasteModal');
+const ProjectManagerModal = safeLazy(() => import('./components/VideoKit/ProjectManagerModal.js'), 'ProjectManagerModal');
+const FindReplaceModal = safeLazy(() => import('./components/VideoKit/FindReplaceModal.js'), 'FindReplaceModal');
+const RelinkMediaModal = safeLazy(() => import('./components/RelinkMediaModal.js'), 'RelinkMediaModal');
 
 export default function App() {
   const {

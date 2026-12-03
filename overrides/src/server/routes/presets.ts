@@ -15,6 +15,17 @@ const presetsDir = path.join(dataDir, 'presets');
 const stylesDir = path.join(dataDir, 'text-styles');
 const groupsDir = path.join(dataDir, 'layer-groups');
 const MIGRATION_MARK = path.join(presetsDir, '.builtin-from-code-v2');
+const MAX_BATCH_PRESET_IMPORT = 200;
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+function stripDangerousObjectKeys<T extends Record<string, any>>(obj: T): T {
+  const out: Record<string, any> = {};
+  for (const key of Object.keys(obj)) {
+    if (DANGEROUS_KEYS.has(key)) continue;
+    out[key] = obj[key];
+  }
+  return out as T;
+}
 
 function canonicalLayer(l: Preset['layers'][number]): unknown {
   if (l.type !== 'textCard') return l;
@@ -116,11 +127,17 @@ export const presetRoutes: FastifyPluginAsync = async (fastify) => {
     }
     const pPath = safeJsonPath(presetsDir, req.params.id);
     if (!pPath) return reply.status(400).send({ error: 'Invalid preset id' });
+    if (!req.body || typeof req.body !== 'object' || Array.isArray(req.body) || !Array.isArray(req.body.layers)) {
+      return reply.status(400).send({ error: 'Invalid preset body' });
+    }
+    const cleanBody = stripDangerousObjectKeys(req.body as unknown as Record<string, any>) as Preset;
     const preset: Preset = {
-      ...req.body,
+      ...cleanBody,
       id: req.params.id,
+      name: String(cleanBody.name || '未命名模板').slice(0, 80),
+      layers: cleanBody.layers,
       isBuiltin: false,
-      category: req.body.category || '未分类',
+      category: String(cleanBody.category || '未分类').slice(0, 40),
       updatedAt: new Date().toISOString(),
     };
     fs.writeFileSync(pPath, JSON.stringify(preset, null, 2), 'utf8');
@@ -139,19 +156,24 @@ export const presetRoutes: FastifyPluginAsync = async (fastify) => {
       if (!rawList || rawList.length === 0) {
         return reply.status(400).send({ error: '没有提供有效的模板列表' });
       }
+      if (rawList.length > MAX_BATCH_PRESET_IMPORT) {
+        return reply.status(400).send({ error: `单次批量导入最多支持 ${MAX_BATCH_PRESET_IMPORT} 个模板` });
+      }
       let imported = 0;
       for (const p of rawList) {
-        if (!p || !p.layers || !Array.isArray(p.layers)) continue;
-        const id = p.id && !isBuiltinPreset(p.id) ? p.id : `preset-${nanoid(8)}`;
+        if (!p || typeof p !== 'object' || Array.isArray(p) || !Array.isArray(p.layers)) continue;
+        const cleanP = stripDangerousObjectKeys(p as unknown as Record<string, any>) as Preset;
+        const id = cleanP.id && !isBuiltinPreset(cleanP.id) ? String(cleanP.id) : `preset-${nanoid(8)}`;
         const pPath = safeJsonPath(presetsDir, id);
         if (!pPath) continue;
         const toSave: Preset = {
-          ...p,
+          ...cleanP,
           id,
-          name: p.name || '导入的模板',
+          name: String(cleanP.name || '导入的模板').slice(0, 80),
+          layers: cleanP.layers,
           isBuiltin: false,
-          category: p.category || '未分类',
-          updatedAt: p.updatedAt || new Date().toISOString(),
+          category: String(cleanP.category || '未分类').slice(0, 40),
+          updatedAt: cleanP.updatedAt || new Date().toISOString(),
         };
         fs.writeFileSync(pPath, JSON.stringify(toSave, null, 2), 'utf8');
         imported++;

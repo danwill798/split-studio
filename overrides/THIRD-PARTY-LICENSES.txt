@@ -1,26 +1,82 @@
 Split Studio — Third-Party Licenses & Notices (Lightweight Desktop Release)
 
-This lightweight desktop distribution of Split Studio does NOT bundle FFmpeg/FFprobe binaries or Remotion runtime packages.
+This lightweight desktop distribution of Split Studio does NOT bundle FFmpeg/FFprobe binaries, proprietary operating system fonts, or Remotion runtime packages.
 
 1. Split Studio
+   Copyright (c) 2026 Split Studio Contributors
    License: MIT License (see LICENSE)
 
-2. Electron
+2. Desktop Runtime — Electron
+   Copyright (c) Electron contributors
    License: MIT License (https://github.com/electron/electron/blob/main/LICENSE)
 
-3. Fastify, @fastify/cors, @fastify/static, nanoid
-   License: MIT License
+3. Frontend UI & State Libraries (Bundled in app/dist)
+   - React & React DOM (react, react-dom)
+     Copyright (c) Meta Platforms, Inc. and affiliates.
+     License: MIT License (https://github.com/facebook/react/blob/main/LICENSE)
+   - Lucide Icons (lucide-react)
+     Copyright (c) Lucide Icons and Contributors
+     License: ISC License (https://github.com/lucide-icons/lucide/blob/main/LICENSE)
+   - TanStack Virtual (@tanstack/react-virtual)
+     Copyright (c) 2021-present Tanner Linsley
+     License: MIT License (https://github.com/TanStack/virtual/blob/main/LICENSE)
+   - Zustand (zustand)
+     Copyright (c) 2019 Paul Henschel
+     License: MIT License (https://github.com/pmndrs/zustand/blob/main/LICENSE)
+   - Immer (immer)
+     Copyright (c) 2017 Michel Weststrate
+     License: MIT License (https://github.com/immerjs/immer/blob/main/LICENSE)
+   - Zod (zod)
+     Copyright (c) 2025 Colin McDonnell
+     License: MIT License (https://github.com/colinhacks/zod/blob/main/LICENSE)
 
-4. Fluent Emoji (@iconify-json/fluent-emoji)
-   License: MIT License (Microsoft Fluent Emoji)
+4. Spreadsheet Import/Export — SheetJS Community Edition (xlsx 0.20.3)
+   Copyright (C) 2012-present SheetJS LLC
+   License: Apache License 2.0 (http://www.apache.org/licenses/LICENSE-2.0)
 
-5. MediaPipe Tasks Vision & BlazeFace Short-Range Model (@mediapipe/tasks-vision)
-   License: Apache License 2.0
+5. Local Backend Server & Runtime Dependencies (app/dist-server & app/node_modules)
+   - Fastify, @fastify/cors, @fastify/static & Fastify ecosystem packages
+     Copyright (c) 2016-present The Fastify team and contributors
+     License: MIT License (https://github.com/fastify/fastify/blob/main/LICENSE)
+   - Nano ID (nanoid)
+     Copyright 2017 Andrey Sitnik
+     License: MIT License (https://github.com/ai/nanoid/blob/main/LICENSE)
+   - fast-uri, light-my-request, secure-json-parse
+     Copyright Gary Court, Walmart, Sideway Inc., The Fastify team, and contributors
+     License: BSD-3-Clause License (https://opensource.org/licenses/BSD-3-Clause)
+   - fastq, inherits, semver, setprototypeof, split2
+     Copyright Matteo Collina, Isaac Z. Schlueter, and respective contributors
+     License: ISC License (https://opensource.org/licenses/ISC)
+   - glob, lru-cache, minimatch, minipass, path-scurry, @isaacs/nonrecursive-glob-match
+     Copyright Isaac Z. Schlueter
+     License: Blue Oak Model License 1.0.0 (https://blueoakcouncil.org/license/1.0.0)
 
-6. Bundled Fonts (resources/public/fonts/)
-   Each font family carries its own open-source license (SIL OFL 1.1 / Apache 2.0 / MIT).
-   See resources/public/fonts/LICENSES for individual font license texts.
+6. Stickers, Emojis & Curated Open-Source Icon Sets (Zero-Attribution Commercial Safe)
+   - Microsoft Fluent Emoji (@iconify-json/fluent-emoji, fluent-emoji-flat)
+     Copyright (c) Microsoft Corporation
+     License: MIT License (https://github.com/microsoft/fluentui-emoji/blob/main/LICENSE)
+   - Microsoft Fluent UI Emoji Animated (microsoft/fluentui-emoji-animated)
+     Copyright (c) Microsoft Corporation
+     License: MIT License (https://github.com/microsoft/fluentui-emoji-animated/blob/main/LICENSE)
+   - Iconify Curated Prefix Allowlist:
+     * Lucide Icons (lucide): ISC License
+     * Phosphor Icons (ph): MIT License
+     * Tabler Icons (tabler): MIT License
+     * Google Noto Static Emoji (noto): Apache License 2.0
 
-7. Optional External Tools (FFmpeg / FFprobe)
-   Users provide their own FFmpeg / FFprobe binaries (placed in ./bin, userData/bin, or system PATH).
-   Please comply with the license terms (LGPL/GPL) of the FFmpeg build you choose to use.
+7. Face Detection Runtime & Model — MediaPipe Tasks Vision (@mediapipe/tasks-vision)
+   Copyright The MediaPipe Authors / Google LLC
+   License: Apache License 2.0 (https://www.apache.org/licenses/LICENSE-2.0)
+
+8. Fonts (Bundled Open-Source Fonts vs. User System Fonts)
+   - Bundled Fonts (resources/public/fonts/):
+     Exclusively open-source fonts licensed under SIL Open Font License 1.1 (OFL.txt) or Apache License 2.0 (LICENSE.txt).
+     Individual license files are preserved inside each font subdirectory under resources/public/fonts/.
+   - Local Operating System Fonts:
+     System font family names listed in the UI (such as Windows or macOS preinstalled fonts) are NOT bundled or distributed with Split Studio.
+     They are read locally from the end user's operating system if installed, subject to the end user's own OS/font license terms.
+
+9. Optional External Tools (FFmpeg / FFprobe)
+   Split Studio does NOT bundle FFmpeg or FFprobe binaries in its installer.
+   Users provide or download their own FFmpeg / FFprobe binaries (placed in ./bin, userData/bin, or system PATH) and invoke them as separate external processes.
+   Please comply with the license terms (LGPL/GPL) of the FFmpeg build you choose to install.

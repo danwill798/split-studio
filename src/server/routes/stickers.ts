@@ -7,8 +7,9 @@ import {
   buildStandaloneSvg,
   expandStickerQuery,
   FEATURED_FLUENT_EMOJI_NAMES,
+  FLUENT_ANIMATED_EMOJIS,
+  FluentAnimatedEmojiItem,
   isSafeIconifyPrefix,
-  NOTO_ANIMATED_EMOJIS,
   pickUpstreamIconifyQuery,
   SAFE_ICONIFY_PREFIXES,
 } from '../../shared/emoji-catalog.js';
@@ -93,55 +94,88 @@ export function searchFluentNames(q: string, limit: number): { total: number; na
   };
 }
 
-function isGifBuffer(buf: Buffer): boolean {
-  return (
-    buf.length >= 6 &&
-    buf[0] === 0x47 &&
-    buf[1] === 0x49 &&
-    buf[2] === 0x46 &&
-    buf[3] === 0x38
-  );
+const FLUENT_ANIM_BY_ID = new Map<string, FluentAnimatedEmojiItem>(
+  FLUENT_ANIMATED_EMOJIS.map((item) => [item.id, item])
+);
+
+const FLUENT_ANIM_UPSTREAM_BASES = [
+  'https://media.githubusercontent.com/media/microsoft/fluentui-emoji-animated/main',
+  'https://github.com/microsoft/fluentui-emoji-animated/raw/main',
+] as const;
+
+const MAX_APNG_BYTES = 12 * 1024 * 1024;
+const PNG_MAGIC = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]);
+const APNG_ACTL_TAG = Buffer.from('acTL', 'ascii');
+const inflightFluentAnim = new Map<string, Promise<string>>();
+
+export function isApngBuffer(buf: Buffer): boolean {
+  if (buf.length < 64 || buf.length > MAX_APNG_BYTES) return false;
+  if (!buf.subarray(0, 8).equals(PNG_MAGIC)) return false;
+  return buf.includes(APNG_ACTL_TAG, 8);
 }
 
-async function ensureNotoGifCached(codepoint: string): Promise<string> {
-  const cleanCp = codepoint.trim().toLowerCase();
-  if (!/^[0-9a-f_]+$/.test(cleanCp)) {
-    throw new Error('无效的 Noto 表情码点');
+function encodeRepoAssetPath(assetPath: string): string {
+  return assetPath
+    .split('/')
+    .map((seg) => encodeURIComponent(seg))
+    .join('/');
+}
+
+async function ensureFluentAnimCached(rawId: string): Promise<string> {
+  const cleanId = (rawId || '').trim().toLowerCase();
+  if (!/^[a-z0-9-]+$/.test(cleanId)) {
+    throw new Error('无效的 Fluent 动态表情 ID');
   }
-  const cachePath = path.join(stickerCacheDir, `noto-anim-${cleanCp}.gif`);
-  if (fs.existsSync(cachePath) && fs.statSync(cachePath).size > 0) {
+  const item = FLUENT_ANIM_BY_ID.get(cleanId);
+  if (!item) {
+    throw new Error(`未收录的 Fluent 动态表情: ${cleanId}`);
+  }
+
+  const cachePath = path.join(stickerCacheDir, `fluent-anim-${item.id}.apng`);
+  if (fs.existsSync(cachePath) && fs.statSync(cachePath).size > 64) {
     return cachePath;
   }
 
-  const candidates = [cleanCp];
-  const stripped = cleanCp.replace(/_fe0f/g, '');
-  if (stripped && stripped !== cleanCp) {
-    candidates.push(stripped);
-  }
+  const existingTask = inflightFluentAnim.get(item.id);
+  if (existingTask) return existingTask;
 
-  let lastErr = '';
-  for (const cp of candidates) {
-    const url = `https://fonts.gstatic.com/s/e/notoemoji/latest/${cp}/512.gif`;
-    try {
-      const res = await fetch(url, { signal: AbortSignal.timeout(12000) });
-      if (!res.ok) {
-        lastErr = `HTTP ${res.status}`;
-        continue;
+  const task = (async () => {
+    const encodedRel = encodeRepoAssetPath(item.msAssetPath);
+    let lastErr = '';
+    for (const base of FLUENT_ANIM_UPSTREAM_BASES) {
+      const url = `${base}/${encodedRel}`;
+      try {
+        const res = await fetch(url, { signal: AbortSignal.timeout(15000) });
+        if (!res.ok) {
+          lastErr = `HTTP ${res.status}`;
+          continue;
+        }
+        const contentLen = Number(res.headers.get('content-length') || 0);
+        if (contentLen > MAX_APNG_BYTES) {
+          lastErr = '上游文件体积超出安全上限';
+          continue;
+        }
+        const arrBuf = await res.arrayBuffer();
+        const buf = Buffer.from(arrBuf);
+        if (!isApngBuffer(buf)) {
+          lastErr = '响应内容不是有效的透明 APNG 动图';
+          continue;
+        }
+        writeFileAtomic(cachePath, buf);
+        return cachePath;
+      } catch (err) {
+        lastErr = (err as Error).message || '网络请求失败';
       }
-      const arrBuf = await res.arrayBuffer();
-      const buf = Buffer.from(arrBuf);
-      if (!isGifBuffer(buf)) {
-        lastErr = '响应内容不是有效 GIF';
-        continue;
-      }
-      writeFileAtomic(cachePath, buf);
-      return cachePath;
-    } catch (err) {
-      lastErr = (err as Error).message || '网络请求失败';
     }
-  }
+    throw new Error(lastErr || '无法连接微软 Fluent 动图源，请检查网络');
+  })();
 
-  throw new Error(lastErr || '无法连接 Noto 动图源，请检查网络');
+  inflightFluentAnim.set(item.id, task);
+  try {
+    return await task;
+  } finally {
+    inflightFluentAnim.delete(item.id);
+  }
 }
 
 function parseIconifyId(id: string): { prefix: string; name: string } | null {
@@ -160,8 +194,27 @@ export function sanitizeSvgMarkup(rawSvg: string): string {
     .replace(/<script\b[\s\S]*?<\/script>/gi, '')
     .replace(/<script\b[^>]*\/?>/gi, '')
     .replace(/<foreignObject\b[\s\S]*?<\/foreignObject>/gi, '')
-    .replace(/\son[a-z]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
-    .replace(/(?:href|xlink:href)\s*=\s*(?:"\s*javascript:[^"]*"|'\s*javascript:[^']*')/gi, '');
+    .replace(/<(?:iframe|object|embed|applet|meta|base|link)\b[\s\S]*?<\/(?:iframe|object|embed|applet|meta|base|link)>/gi, '')
+    .replace(/<(?:iframe|object|embed|applet|meta|base|link|set|animate|animateTransform|animateMotion)\b[^>]*\/?>/gi, '')
+    .replace(/[\s/]+on[a-z0-9_-]+\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi, '')
+    .replace(
+      /(?:href|xlink:href)\s*=\s*(?:"[^"]*"|'[^']*'|[^\s>]+)/gi,
+      (attr) => {
+        const decoded = attr
+          .replace(/&#x([0-9a-f]+);?/gi, (_m, hex) => String.fromCodePoint(parseInt(hex, 16) || 0))
+          .replace(/&#(\d+);?/g, (_m, dec) => String.fromCodePoint(parseInt(dec, 10) || 0))
+          .replace(/[\x00-\x20]+/g, '')
+          .toLowerCase();
+        if (
+          decoded.includes('javascript:') ||
+          decoded.includes('vbscript:') ||
+          decoded.includes('data:text/html')
+        ) {
+          return '';
+        }
+        return attr;
+      }
+    );
 }
 
 const ICONIFY_API_HOSTS = [
@@ -396,20 +449,20 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
   );
 
   fastify.get<{ Querystring: { q?: string; category?: string } }>(
-    '/api/stickers/noto-anim/list',
+    '/api/stickers/fluent-anim/list',
     async (req) => {
       const cat = (req.query.category || 'all').trim();
       const q = (req.query.q || '').trim();
       const expanded = expandStickerQuery(q);
 
-      const filtered = NOTO_ANIMATED_EMOJIS.filter((item) => {
+      const filtered = FLUENT_ANIMATED_EMOJIS.filter((item) => {
         if (cat !== 'all' && item.category !== cat) return false;
         if (expanded.length === 0) return true;
         const haystack = [
           item.zhName,
           item.name,
           item.emoji,
-          item.codepoint,
+          item.id,
           ...item.keywords,
         ]
           .join(' ')
@@ -418,48 +471,67 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
       });
 
       return {
-        items: filtered.map((item) => ({
-          ...item,
-          previewUrl: `/api/stickers/noto-anim/gif/${item.codepoint}`,
-          cached: fs.existsSync(path.join(stickerCacheDir, `noto-anim-${item.codepoint}.gif`)),
-        })),
+        items: filtered.map((item) => {
+          const apngFile = path.join(stickerCacheDir, `fluent-anim-${item.id}.apng`);
+          const cached = fs.existsSync(apngFile) && fs.statSync(apngFile).size > 64;
+          return {
+            id: item.id,
+            fluentIcon: item.fluentIcon,
+            emoji: item.emoji,
+            name: item.name,
+            zhName: item.zhName,
+            keywords: item.keywords,
+            category: item.category,
+            staticPreviewUrl: `/api/stickers/fluent/svg/${encodeURIComponent(item.fluentIcon)}`,
+            animPreviewUrl: `/api/stickers/fluent-anim/apng/${encodeURIComponent(item.id)}`,
+            cached,
+          };
+        }),
       };
     }
   );
 
-  fastify.get<{ Params: { codepoint: string } }>(
-    '/api/stickers/noto-anim/gif/:codepoint',
+  fastify.get<{ Params: { id: string } }>(
+    '/api/stickers/fluent-anim/apng/:id',
     async (req, reply) => {
+      const cleanId = (req.params.id || '').trim().toLowerCase();
+      if (!FLUENT_ANIM_BY_ID.has(cleanId)) {
+        return reply.status(404).send({ error: 'Unknown Fluent animated emoji id' });
+      }
       try {
-        const cachePath = await ensureNotoGifCached(req.params.codepoint);
+        const cachePath = await ensureFluentAnimCached(cleanId);
         const buf = fs.readFileSync(cachePath);
-        reply.header('Content-Type', 'image/gif');
+        reply.header('Content-Type', 'image/apng');
+        reply.header('X-Content-Type-Options', 'nosniff');
         reply.header('Cache-Control', 'public, max-age=86400');
         return reply.send(buf);
       } catch (err) {
         return reply.status(502).send({
-          error: '无法连接 Noto 动图源，请检查网络',
+          error: '无法连接微软 Fluent 动图源，请检查网络',
           detail: (err as Error).message,
         });
       }
     }
   );
 
-  fastify.post<{ Body: { codepoint: string } }>(
-    '/api/stickers/noto-anim/materialize',
+  fastify.post<{ Body: { id: string } }>(
+    '/api/stickers/fluent-anim/materialize',
     async (req, reply) => {
+      const cleanId = (req.body?.id || '').trim().toLowerCase();
+      if (!FLUENT_ANIM_BY_ID.has(cleanId)) {
+        return reply.status(400).send({ error: 'Invalid or unknown Fluent animated emoji id' });
+      }
       try {
-        const cleanCp = (req.body?.codepoint || '').trim().toLowerCase();
-        await ensureNotoGifCached(cleanCp);
+        await ensureFluentAnimCached(cleanId);
         return {
-          src: `data/sticker-cache/noto-anim-${cleanCp}.gif`,
-          width: 512,
-          height: 512,
+          src: `data/sticker-cache/fluent-anim-${cleanId}.apng`,
+          width: 1024,
+          height: 1024,
           isAnimated: true,
         };
       } catch (err) {
         return reply.status(502).send({
-          error: '无法获取 Noto 动图并缓存到本地，请检查网络',
+          error: '无法获取微软 Fluent 动图并缓存到本地，请检查网络',
           detail: (err as Error).message,
         });
       }

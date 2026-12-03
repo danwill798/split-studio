@@ -691,7 +691,7 @@ export const MaskBoxInspector: React.FC<MaskBoxInspectorProps> = ({
                       angle: 135,
                       colors: ['#00F2FE', '#EC4899'],
                     },
-                    borderGlow: true,
+                    borderGlow: false,
                   });
                 } else {
                   onUpdate({ borderGradient: null, borderGlow: false, borderAnim: 'none' });
@@ -772,7 +772,7 @@ export const MaskBoxInspector: React.FC<MaskBoxInspectorProps> = ({
               />
               <IxRow label="双色发光">
                 <IxSwitch
-                  checked={textLayer.borderGlow !== false}
+                  checked={textLayer.borderGlow === true}
                   onChange={(borderGlow) => onUpdate({ borderGlow })}
                 />
               </IxRow>
@@ -850,7 +850,6 @@ export const MaskBoxInspector: React.FC<MaskBoxInspectorProps> = ({
                     angle: 135,
                     colors: [stroke.color || '#00F2FE', '#EC4899'],
                   };
-                  patch.borderGlow = true;
                   if (!(stroke.width > 0)) {
                     patch.stroke = { color: stroke.color || '#00F2FE', width: 5 };
                   }
@@ -893,6 +892,7 @@ export const MaskBoxInspector: React.FC<MaskBoxInspectorProps> = ({
                 { label: '顶部透明', value: 'top' },
                 { label: '左侧透明', value: 'left' },
                 { label: '右侧透明', value: 'right' },
+                { label: '左右双向', value: 'left-right' },
                 { label: '上下双向', value: 'top-bottom' },
                 { label: '四周边缘', value: 'radial' },
               ]}

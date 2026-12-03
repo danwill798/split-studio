@@ -310,6 +310,39 @@ export function sanitizeAndMigrateProject(raw: any): Project {
         shortLoopMode: row.shortLoopMode === 'pingpong' ? 'pingpong' : row.shortLoopMode === 'forward' ? 'forward' : null,
         shortLoopStart,
         shortLoopEnd,
+        longPlayDuration:
+          typeof row.longPlayDuration === 'number' && row.longPlayDuration > 0
+            ? row.longPlayDuration
+            : null,
+        longExtraClips: Array.isArray(row.longExtraClips)
+          ? row.longExtraClips
+              .filter((c: any) => c && typeof c.path === 'string' && c.path.trim())
+              .map((c: any, idx: number) => {
+                const [ecStart, ecEnd] = normalizeTrimPair(c.trimStart, c.trimEnd);
+                return {
+                  id: typeof c.id === 'string' && c.id ? c.id : `lc-${idx}-${nanoid(4)}`,
+                  path: String(c.path).trim(),
+                  trimStart: ecStart,
+                  trimEnd: ecEnd,
+                  playDuration:
+                    typeof c.playDuration === 'number' && c.playDuration > 0 ? c.playDuration : null,
+                };
+              })
+          : null,
+        longMultiMode:
+          row.longMultiMode === 'all-loop'
+            ? 'all-loop'
+            : row.longMultiMode === 'last-loop'
+            ? 'last-loop'
+            : null,
+        longTransitionType:
+          row.longTransitionType === 'fade' || row.longTransitionType === 'none'
+            ? row.longTransitionType
+            : null,
+        longTransitionDuration:
+          typeof row.longTransitionDuration === 'number' && row.longTransitionDuration > 0
+            ? row.longTransitionDuration
+            : null,
         shortExtraClips: Array.isArray(row.shortExtraClips)
           ? row.shortExtraClips
               .filter((c: any) => c && typeof c.path === 'string' && c.path.trim())

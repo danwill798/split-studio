@@ -2,6 +2,8 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import type { ExportNameSource } from '../../shared/naming.js';
+import { isUnsafePathInput } from '../security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -63,18 +65,47 @@ export function detectBinaryPath(baseName: 'ffmpeg' | 'ffprobe'): string {
 export interface AppSettings {
   ffmpegPath: string;
   ffprobePath: string;
-  encoder: 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';
+  encoder: 'auto' | 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';
   videoQuality?: 'ultra' | 'high' | 'fast';
   concurrency: number;
   performanceMode?: 'silent' | 'full';
   autoDateFolder?: boolean;
   includeIndex?: boolean;
   indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot';
+  exportNameSource?: ExportNameSource;
+  exportNamePrefix?: string;
+  exportIncludeLayoutTag?: boolean;
   outputDir: string;
   mediaRoots: string[];
   assetLibraryFolders?: string[];
   assetLibraryFiles?: string[];
   mcpEnabled?: boolean;
+}
+
+export function isTargetDriveAvailable(targetDir: string): boolean {
+  if (isUnsafePathInput(targetDir)) return false;
+  const trimmed = targetDir.trim();
+  if (!trimmed) return false;
+  const winDrive = /^([A-Za-z]:)[\\/]/.exec(trimmed);
+  if (winDrive) {
+    try {
+      return fs.existsSync(`${winDrive[1]}\\`);
+    } catch {
+      return false;
+    }
+  }
+  return true;
+}
+
+export function resolveSafeOutputBaseDir(rawDir?: string | null): string {
+  if (!rawDir || isUnsafePathInput(rawDir) || isDevHardcodedPath(rawDir)) {
+    return defaultOutputDir;
+  }
+  const resolved = path.resolve(rawDir.trim());
+  if (isUnsafePathInput(resolved) || !isTargetDriveAvailable(resolved)) {
+    return defaultOutputDir;
+  }
+  return resolved;
 }
 
 function buildDefaultSettings(): AppSettings {
@@ -94,10 +125,16 @@ function buildDefaultSettings(): AppSettings {
   };
 }
 
-function isExistingFile(p?: string): boolean {
-  if (!p) return false;
+function isExistingSafeBinary(p?: string, expectedBase?: 'ffmpeg' | 'ffprobe'): boolean {
+  if (!p || isUnsafePathInput(p)) return false;
   try {
-    return fs.existsSync(p) && fs.statSync(p).isFile();
+    const resolved = path.resolve(p);
+    if (isUnsafePathInput(resolved)) return false;
+    if (expectedBase) {
+      const base = path.basename(resolved).toLowerCase();
+      if (base !== expectedBase && base !== `${expectedBase}.exe`) return false;
+    }
+    return fs.existsSync(resolved) && fs.statSync(resolved).isFile();
   } catch {
     return false;
   }
@@ -112,13 +149,13 @@ export function getSettings(): AppSettings {
   try {
     const raw = fs.readFileSync(settingsPath, 'utf8');
     const merged: AppSettings = { ...defaults, ...JSON.parse(raw) };
-    if (!isExistingFile(merged.ffmpegPath)) {
+    if (!isExistingSafeBinary(merged.ffmpegPath, 'ffmpeg')) {
       merged.ffmpegPath = detectBinaryPath('ffmpeg');
     }
-    if (!isExistingFile(merged.ffprobePath)) {
+    if (!isExistingSafeBinary(merged.ffprobePath, 'ffprobe')) {
       merged.ffprobePath = detectBinaryPath('ffprobe');
     }
-    if (!merged.outputDir || isDevHardcodedPath(merged.outputDir)) {
+    if (!merged.outputDir || isUnsafePathInput(merged.outputDir) || isDevHardcodedPath(merged.outputDir)) {
       merged.outputDir = defaultOutputDir;
     }
     return merged;
@@ -141,7 +178,9 @@ export function allocateDateOutputDir(
   create = true
 ): { dirPath: string; folderName: string } {
   const effectiveBase =
-    baseDir && !isDevHardcodedPath(baseDir) ? baseDir : defaultOutputDir;
+    baseDir && !isUnsafePathInput(baseDir) && !isDevHardcodedPath(baseDir)
+      ? path.resolve(baseDir)
+      : defaultOutputDir;
 
   const now = new Date();
   const y = now.getFullYear();

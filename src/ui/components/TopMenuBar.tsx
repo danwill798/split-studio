@@ -1,13 +1,11 @@
-import React, { useState } from 'react';
+import React from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
-import * as api from '../api/index.js';
 import { parseTSV } from '../../shared/tsv.js';
-import { downloadJsonFile } from '../utils/download.js';
 import { MediaHealthButton } from './MediaHealthButton.js';
+import { Dropdown, MenuDivider, MenuItem, MenuLabel, TOPBAR_CSS, useElementWidth } from './topbar/TopBarMenu.js';
 import {
   Film,
-  Save,
   Settings,
   Plus,
   ClipboardPaste,
@@ -15,16 +13,30 @@ import {
   Palette,
   Eye,
   EyeOff,
-  Folder,
   Play,
   Sparkles,
   ListOrdered,
-  FileDown,
   Undo2,
   Redo2,
   LayoutGrid,
   MonitorPlay,
+  Package,
+  Ellipsis,
+  Dices,
 } from 'lucide-react';
+
+/**
+ * 顶栏 · 三段式清晰层级：
+ * 左：工程直达与撤销（Logo / 点击工程名直达工程管理 / 撤销重做）
+ * 中：核心工作台（[精修 | 多卡审核] + 高亮「批量表格」+ 高亮「批量混排中心」），绝不缩成角落小图标
+ * 右：失效提示 / 预设 / ⋯ 更多 / 批量导出主按钮 / 设置（导出路径、并发线程、静默/全速均收进设置与导出面板）
+ */
+
+type SecondaryKey = 'presets' | 'panels';
+
+const HEADER_PAD_X = 14;
+const COL_GAP = 14;
+const ITEM_GAP = 6;
 
 export const TopMenuBar: React.FC = () => {
   const {
@@ -32,12 +44,10 @@ export const TopMenuBar: React.FC = () => {
     activeTabId,
     selectedRowIds,
     isSaving,
-    saveProjectNow,
     openDialog,
     openMultiPaste,
     applyColumnValues,
     addRow,
-    setOutputDir,
     isLeftSidebarCollapsed,
     toggleLeftSidebar,
     isPreviewCollapsed,
@@ -54,12 +64,10 @@ export const TopMenuBar: React.FC = () => {
       activeTabId: s.activeTabId,
       selectedRowIds: s.selectedRowIds,
       isSaving: s.isSaving,
-      saveProjectNow: s.saveProjectNow,
       openDialog: s.openDialog,
       openMultiPaste: s.openMultiPaste,
       applyColumnValues: s.applyColumnValues,
       addRow: s.addRow,
-      setOutputDir: s.setOutputDir,
       isLeftSidebarCollapsed: s.isLeftSidebarCollapsed,
       toggleLeftSidebar: s.toggleLeftSidebar,
       isPreviewCollapsed: s.isPreviewCollapsed,
@@ -73,11 +81,10 @@ export const TopMenuBar: React.FC = () => {
     }))
   );
 
-  const currentTab = project?.tabs?.find((t) => t.id === activeTabId) || project?.tabs?.[0];
-  const totalTasks = currentTab?.rows?.length || 0;
+  const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
+  const totalTasks = currentTab?.rows.length || 0;
   const selectedCount = selectedRowIds.length;
 
-  // 当前表格已记忆的随机素材池统计（确保顶部栏🎲按钮随时呈现当前表格的挂载状态，不丢失）
   const { randomMaterialCount, randomFolderSummary } = React.useMemo(() => {
     if (!currentTab) return { randomMaterialCount: 0, randomFolderSummary: '' };
     const poolFiles = new Set<string>();
@@ -110,57 +117,12 @@ export const TopMenuBar: React.FC = () => {
     };
   }, [currentTab?.randomAssignConfig, currentTab?.mediaPools]);
 
-  const [concurrency, setConcurrency] = useState<number>(() => {
-    const saved = localStorage.getItem('split_studio_concurrency');
-    return saved ? Math.max(1, Math.min(4, Number(saved))) : 2;
-  });
-
-  const [perfMode, setPerfMode] = useState<'silent' | 'full'>(() => {
-    const saved = localStorage.getItem('split_studio_perf_mode') as 'silent' | 'full' | null;
-    return saved || 'silent';
-  });
-
-  React.useEffect(() => {
-    const syncFromStorage = () => {
-      const savedConc = localStorage.getItem('split_studio_concurrency');
-      if (savedConc) setConcurrency(Math.max(1, Math.min(4, Number(savedConc))));
-      const savedPerf = localStorage.getItem('split_studio_perf_mode') as 'silent' | 'full' | null;
-      if (savedPerf) setPerfMode(savedPerf);
-    };
-    window.addEventListener('split-studio-settings-changed', syncFromStorage);
-    return () => window.removeEventListener('split-studio-settings-changed', syncFromStorage);
-  }, []);
-
-  const handleSetConcurrency = (threads: number) => {
-    setConcurrency(threads);
-    localStorage.setItem('split_studio_concurrency', String(threads));
-    window.dispatchEvent(new Event('split-studio-settings-changed'));
-  };
-
-  const handleTogglePerfMode = () => {
-    const next = perfMode === 'silent' ? 'full' : 'silent';
-    setPerfMode(next);
-    localStorage.setItem('split_studio_perf_mode', next);
-    window.dispatchEvent(new Event('split-studio-settings-changed'));
-  };
-
-  const [saveTip, setSaveTip] = useState(false);
-  const handleSave = async () => {
-    await saveProjectNow();
-    setSaveTip(true);
-    setTimeout(() => setSaveTip(false), 2000);
-  };
-
-  const handlePickOutputDir = async () => {
-    try {
-      const chosen = await api.pickFolder();
-      if (chosen) {
-        setOutputDir(chosen);
-      }
-    } catch (err) {
-      console.error('Pick output dir failed:', err);
-    }
-  };
+  const randomTitle =
+    randomMaterialCount > 0
+      ? `🎲 批量混排配片中心 · [${currentTab?.name || '当前表格'} 已记忆 ${randomMaterialCount} 个随机素材]${
+          randomFolderSummary ? `\n已挂载文件夹: ${randomFolderSummary}` : ''
+        }\n💡 点击打开配片中心 / 微调素材池与轮配设置`
+      : '批量混排配片中心：画面布局混排 / 副视频防重随机填充 / 图层预设轮配';
 
   const handleClipboardPaste = async () => {
     try {
@@ -189,97 +151,129 @@ export const TopMenuBar: React.FC = () => {
     }
   };
 
+  // ---------- 响应式：仅右侧次级入口收纳进「⋯」，中间核心工作台始终高亮展示 ----------
+  const [headerRef, headerW] = useElementWidth<HTMLElement>(typeof window !== 'undefined' ? window.innerWidth : 1600);
+  const [centerRef, centerW] = useElementWidth<HTMLDivElement>(430);
+  const [tailRef, tailW] = useElementWidth<HTMLDivElement>(210);
+
+  const compactLeft = headerW < 1260;
+  const tight = headerW < 1020;
+
+  const secondaryOrder: { key: SecondaryKey; width: number }[] = [
+    { key: 'presets', width: 66 },
+    { key: 'panels', width: 28 * 2 + ITEM_GAP },
+  ];
+  const halfWidth = (headerW - HEADER_PAD_X * 2 - centerW - COL_GAP * 2) / 2;
+  const secondaryBudget = halfWidth - tailW - ITEM_GAP * 2;
+  const inlineSet = new Set<SecondaryKey>();
+  {
+    let used = 0;
+    for (const item of secondaryOrder) {
+      const need = item.width + ITEM_GAP;
+      if (used + need > secondaryBudget) break;
+      used += need;
+      inlineSet.add(item.key);
+    }
+  }
+  const collapsed = secondaryOrder.map((i) => i.key).filter((k) => !inlineSet.has(k));
+  const collapsedLabel: Record<SecondaryKey, string> = {
+    presets: '预设画廊',
+    panels: '面板显示',
+  };
+  const moreTitle = `更多操作：${[...collapsed.map((k) => collapsedLabel[k]), '大量制作', '添加任务行', '粘贴文案'].join(' / ')}`;
+
+  const saveStatusTitle = isSaving ? '正在自动保存...' : '已自动同步保存';
+
   return (
     <header
+      ref={headerRef}
       style={{
         height: 46,
         width: '100%',
         background: '#0d0e22',
         borderBottom: '1px solid #1e2246',
-        display: 'flex',
+        display: 'grid',
+        gridTemplateColumns: 'minmax(max-content, 1fr) auto minmax(max-content, 1fr)',
         alignItems: 'center',
-        padding: '0 14px',
+        columnGap: COL_GAP,
+        padding: `0 ${HEADER_PAD_X}px`,
         flexShrink: 0,
         userSelect: 'none',
         boxSizing: 'border-box',
         zIndex: 50,
-        gap: 10,
+        whiteSpace: 'nowrap',
       }}
     >
-      {/* 分区 1: 左侧 - 品牌与工程管理 */}
-      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+      <style>{TOPBAR_CSS}</style>
+
+      {/* ===== 左：工程管理 + 素材管理 + 撤销重做 ===== */}
+      <div style={{ display: 'flex', alignItems: 'center', gap: ITEM_GAP, justifySelf: 'start', minWidth: 0 }}>
         <div
           style={{
             display: 'flex',
             alignItems: 'center',
             gap: 6,
-            paddingRight: 10,
+            paddingRight: compactLeft ? 6 : 10,
+            marginRight: 2,
             borderRight: '1px solid #232850',
             cursor: 'default',
+            flexShrink: 0,
           }}
+          title="Split Studio PRO"
         >
           <Film size={17} color="#38bdf8" />
-          <span style={{ fontWeight: 800, fontSize: 13.5, color: '#f8fafc', letterSpacing: -0.3 }}>
-            Split Studio
-          </span>
-          <span
-            style={{
-              fontSize: 9,
-              background: 'rgba(56, 189, 248, 0.16)',
-              color: '#38bdf8',
-              padding: '1px 4px',
-              borderRadius: 3,
-              fontWeight: 800,
-            }}
-          >
-            PRO
-          </span>
+          {!compactLeft && (
+            <>
+              <span style={{ fontWeight: 800, fontSize: 13.5, color: '#f8fafc', letterSpacing: -0.3 }}>Split Studio</span>
+              <span
+                style={{
+                  fontSize: 9,
+                  background: 'rgba(56, 189, 248, 0.16)',
+                  color: '#38bdf8',
+                  padding: '1px 4px',
+                  borderRadius: 3,
+                  fontWeight: 800,
+                }}
+              >
+                PRO
+              </span>
+            </>
+          )}
         </div>
 
         <button
+          type="button"
+          className="tb-btn"
           onClick={() => openDialog('projectManager')}
-          className="ghost"
-          style={{
-            height: 28,
-            padding: '0 9px',
-            fontSize: 11,
-            color: '#e2e8f0',
-            background: 'rgba(59, 130, 246, 0.1)',
-            border: '1px solid rgba(59, 130, 246, 0.28)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            borderRadius: 5,
-            cursor: 'pointer',
-          }}
-          title="点击管理/新建/切换工程"
+          title={`工程：${project.name || 'UntitledProject'}\n点击打开工程管理（切换 / 新建 / 导入导出）\n● ${saveStatusTitle}`}
+          style={{ gap: 6, paddingRight: 10 }}
         >
-          <span style={{ fontSize: 11.5 }}>📦</span>
-          <span style={{ color: '#60a5fa', fontWeight: 600, maxWidth: 115, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+          <Package size={13} color="#94a3b8" />
+          <span
+            style={{
+              color: '#e2e8f0',
+              maxWidth: tight ? 96 : 148,
+              overflow: 'hidden',
+              textOverflow: 'ellipsis',
+              whiteSpace: 'nowrap',
+            }}
+          >
             {project.name || 'UntitledProject'}
           </span>
+          <span
+            aria-label={saveStatusTitle}
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              flexShrink: 0,
+              background: isSaving ? '#f59e0b' : 'rgba(16, 185, 129, 0.75)',
+            }}
+          />
         </button>
 
-        <button
-          onClick={handleSave}
-          className="ghost"
-          style={{
-            width: 28,
-            height: 28,
-            padding: 0,
-            color: '#10b981',
-            background: saveTip ? 'rgba(16, 185, 129, 0.22)' : 'rgba(16, 185, 129, 0.08)',
-            border: saveTip ? '1px solid #10b981' : '1px solid rgba(16, 185, 129, 0.28)',
-            borderRadius: 5,
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-          title={saveTip ? '工程已保存 ✔' : '保存工程 (快捷键 Ctrl+S)'}
-        >
-          <Save size={14} />
-        </button>
+        {/* 素材管理与缺失状态（正常绿点 / 失效红标，一眼可见） */}
+        <MediaHealthButton />
 
         {[
           { key: 'undo', icon: <Undo2 size={14} />, enabled: canUndo, onClick: undo, tip: '撤销 (Ctrl+Z)' },
@@ -287,530 +281,251 @@ export const TopMenuBar: React.FC = () => {
         ].map((b) => (
           <button
             key={b.key}
+            type="button"
             onClick={b.onClick}
             disabled={!b.enabled}
-            className="ghost"
-            style={{
-              width: 28,
-              height: 28,
-              padding: 0,
-              color: b.enabled ? '#e2e8f0' : '#475569',
-              background: 'rgba(255, 255, 255, 0.05)',
-              border: '1px solid rgba(255, 255, 255, 0.1)',
-              borderRadius: 5,
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              cursor: b.enabled ? 'pointer' : 'default',
-              opacity: b.enabled ? 1 : 0.45,
-            }}
+            className="tb-btn tb-icon"
+            aria-label={b.key === 'undo' ? '撤销' : '重做'}
             title={b.enabled ? b.tip : `${b.tip}（暂无可${b.key === 'undo' ? '撤销' : '重做'}的操作）`}
           >
             {b.icon}
           </button>
         ))}
-
-        <button
-          onClick={() => {
-            const safeName = (project.name || 'SplitStudio工程').replace(/[\\/:*?"<>|]/g, '_');
-            const dateStr = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-            downloadJsonFile(`${safeName}_${dateStr}.json`, project);
-          }}
-          className="ghost"
-          style={{
-            width: 28,
-            height: 28,
-            padding: 0,
-            color: '#94a3b8',
-            background: 'rgba(255, 255, 255, 0.04)',
-            border: '1px solid rgba(255, 255, 255, 0.09)',
-            borderRadius: 5,
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-          title="导出工程配置为本地 .json 文件"
-        >
-          <FileDown size={14} />
-        </button>
-
-        <MediaHealthButton />
-
-        <span
-          style={{
-            fontSize: 10,
-            color: isSaving ? '#f59e0b' : '#10b981',
-            marginLeft: 1,
-          }}
-          title={isSaving ? '正在自动保存...' : '已自动同步保存'}
-        >
-          {isSaving ? '⏳' : '●'}
-        </span>
       </div>
 
-      <div style={{ width: 1, height: 20, background: '#232850', flexShrink: 0 }} />
-
-      {/* 分区 2: 中间 - 核心工作台入口（主次分明：琥珀金主入口 + 柔和语义暗底次级入口） */}
+      {/* ===== 中：核心工作台（按生产流程从左到右：批量表格 → 批量混排中心 | 精修 → 多卡审核） ===== */}
       <div
+        ref={centerRef}
         style={{
           display: 'flex',
           alignItems: 'center',
-          gap: 6,
-          flexShrink: 1,
-          minWidth: 0,
-          overflowX: 'auto',
-          scrollbarWidth: 'none',
+          gap: 8,
+          justifySelf: 'center',
         }}
       >
-        {/* 核心视觉焦点 1：批量表格（温暖醒目琥珀金） */}
         <button
+          type="button"
+          className="tb-btn tb-core-table"
           onClick={() => openDialog('batchTable')}
-          style={{
-            height: 29,
-            padding: '0 11px',
-            borderRadius: 5,
-            background: 'linear-gradient(135deg, #fbbf24 0%, #f59e0b 100%)',
-            border: 'none',
-            color: '#1a1003',
-            fontSize: 11.5,
-            fontWeight: 800,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            cursor: 'pointer',
-            boxShadow: '0 2px 10px rgba(245, 158, 11, 0.28)',
-          }}
-          title="展开全功能批量生产表格 (支持素材池、循环拼接、自由分屏排版与列设置)"
+          title="展开全功能批量生产表格（支持素材池、循环拼接、自由分屏排版与列设置）"
         >
-          <SlidersHorizontal size={13} color="#1a1003" />
+          <SlidersHorizontal size={13} />
           <span>批量表格</span>
           <span
             style={{
-              background: 'rgba(0, 0, 0, 0.18)',
-              padding: '1px 5px',
+              background: 'rgba(250, 204, 21, 0.2)',
+              color: '#fef08a',
+              padding: '1px 6px',
               borderRadius: 8,
-              fontSize: 10,
+              fontSize: 10.5,
               fontWeight: 800,
+              lineHeight: '14px',
             }}
           >
             {totalTasks}
           </span>
         </button>
 
-        {/* 次级入口：预设画廊（克制的紫晶暗底边框，有辨识度且不刺眼） */}
         <button
-          onClick={() => openDialog('presetGallery')}
-          className="ghost"
-          style={{
-            height: 28,
-            padding: '0 10px',
-            borderRadius: 5,
-            background: 'rgba(139, 92, 246, 0.15)',
-            border: '1px solid rgba(139, 92, 246, 0.42)',
-            color: '#ede9fe',
-            fontSize: 11.5,
-            fontWeight: 600,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            cursor: 'pointer',
-          }}
-          title="打开覆层预设模板画廊"
-        >
-          <Palette size={13} color="#c084fc" />
-          <span>预设画廊</span>
-        </button>
-
-        {/* 次级入口：大量制作（克制的天青蓝暗底边框） */}
-        <button
-          onClick={() => openDialog('bulkCreate')}
-          className="ghost"
-          style={{
-            height: 28,
-            padding: '0 10px',
-            borderRadius: 5,
-            background: 'rgba(14, 165, 233, 0.14)',
-            border: '1px solid rgba(56, 189, 248, 0.38)',
-            color: '#e0f2fe',
-            fontSize: 11.5,
-            fontWeight: 600,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            cursor: 'pointer',
-          }}
-          title="大量制作：文案数据 × 视频模板 = 批量生成"
-        >
-          <Sparkles size={13} color="#38bdf8" />
-          <span>大量制作</span>
-        </button>
-
-        <div style={{ width: 1, height: 18, background: '#232850', margin: '0 2px' }} />
-
-        {/* 快捷添加行（翠绿提示色） */}
-        <button
-          onClick={() => addRow(true)}
-          className="ghost"
-          style={{
-            width: 28,
-            height: 28,
-            padding: 0,
-            borderRadius: 5,
-            background: 'rgba(16, 185, 129, 0.14)',
-            border: '1px solid rgba(16, 185, 129, 0.36)',
-            color: '#34d399',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-          title="添加任务行 (继承当前行模板和取景)"
-        >
-          <Plus size={14} />
-        </button>
-
-        <button
-          onClick={handleClipboardPaste}
-          className="ghost"
-          style={{
-            width: 28,
-            height: 28,
-            padding: 0,
-            borderRadius: 5,
-            background: 'rgba(99, 102, 241, 0.12)',
-            border: '1px solid rgba(99, 102, 241, 0.3)',
-            color: '#a5b4fc',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-          title="粘贴文案：从剪贴板读取表格数据批量填入选中行"
-        >
-          <ClipboardPaste size={13} />
-        </button>
-
-        <button
+          type="button"
+          className="tb-btn tb-core-remix"
           onClick={() => openDialog('multiPresetAssign')}
-          className="ghost"
-          style={{
-            position: 'relative',
-            height: 28,
-            padding: randomMaterialCount > 0 ? '0 7px 0 6px' : 0,
-            width: randomMaterialCount > 0 ? 'auto' : 28,
-            minWidth: 28,
-            borderRadius: 5,
-            fontSize: 12.5,
-            background: randomMaterialCount > 0
-              ? 'linear-gradient(135deg, rgba(245, 158, 11, 0.22), rgba(217, 119, 6, 0.28))'
-              : 'rgba(245, 158, 11, 0.1)',
-            border: randomMaterialCount > 0
-              ? '1px solid rgba(245, 158, 11, 0.58)'
-              : '1px solid rgba(245, 158, 11, 0.28)',
-            boxShadow: randomMaterialCount > 0 ? '0 0 10px rgba(245, 158, 11, 0.22)' : 'none',
-            color: '#fbbf24',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 4,
-            cursor: 'pointer',
-            transition: 'all 0.15s ease',
-          }}
-          title={
-            randomMaterialCount > 0
-              ? `🎲 批量混排配片中心 · [${currentTab?.name || '当前表格'} 已记忆 ${randomMaterialCount} 个随机素材]${
-                  randomFolderSummary ? `\n已挂载文件夹: ${randomFolderSummary}` : ''
-                }\n💡 点击打开配片中心 / 微调素材池与轮配设置`
-              : '批量混排配片中心：画面布局混排 / 副视频防重随机填充 / 覆层预设轮配'
-          }
+          title={randomTitle}
         >
-          <span>🎲</span>
+          <Dices size={13} />
+          <span>{tight ? '批量混排' : '批量混排中心'}</span>
           {randomMaterialCount > 0 && (
             <span
               style={{
-                fontSize: 10,
-                fontWeight: 700,
-                color: '#fef3c7',
-                background: 'rgba(245, 158, 11, 0.3)',
-                padding: '0 4px',
-                borderRadius: 4,
-                border: '1px solid rgba(245, 158, 11, 0.45)',
-                lineHeight: '16px',
-                height: 16,
-                display: 'inline-flex',
-                alignItems: 'center',
+                background: 'rgba(168, 85, 247, 0.28)',
+                color: '#f5f3ff',
+                padding: '1px 6px',
+                borderRadius: 8,
+                fontSize: 10.5,
+                fontWeight: 800,
+                lineHeight: '14px',
               }}
             >
               {randomMaterialCount > 99 ? '99+' : randomMaterialCount}
             </span>
           )}
         </button>
-      </div>
 
-      {/* 分区 3: 右侧 - 导出控制中心 */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 7,
-          flexShrink: 0,
-          marginLeft: 'auto',
-        }}
-      >
-        <button
-          onClick={handlePickOutputDir}
-          className="ghost"
-          style={{
-            height: 28,
-            padding: '0 8px',
-            fontSize: 11,
-            color: '#cbd5e1',
-            background: 'rgba(255, 255, 255, 0.05)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            borderRadius: 5,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 5,
-            maxWidth: 115,
-            cursor: 'pointer',
-          }}
-          title={`当前导出目录: ${project.outputDir || '默认 (桌面/Split_Export)'} (点击更改)`}
-        >
-          <Folder size={13} color="#f59e0b" />
-          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-            {project.outputDir ? project.outputDir.split(/[\\/]/).pop() || '导出目录' : '导出目录'}
-          </span>
-        </button>
+        <span style={{ width: 1, height: 18, background: '#262b52', flexShrink: 0 }} aria-hidden="true" />
 
-        <div
-          style={{
-            display: 'flex',
-            alignItems: 'center',
-            gap: 2,
-            background: 'rgba(0, 0, 0, 0.35)',
-            padding: '2px 4px',
-            borderRadius: 5,
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            fontSize: 10.5,
-          }}
-        >
-          <button
-            onClick={handleTogglePerfMode}
-            className="ghost"
-            style={{
-              height: 20,
-              padding: '0 5px',
-              fontSize: 10,
-              fontWeight: 700,
-              color: perfMode === 'silent' ? '#34d399' : '#fbbf24',
-              background: perfMode === 'silent' ? 'rgba(16, 185, 129, 0.15)' : 'rgba(245, 158, 11, 0.18)',
-              border: perfMode === 'silent' ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(245, 158, 11, 0.4)',
-              borderRadius: 3,
-              cursor: 'pointer',
-              marginRight: 2,
-            }}
-            title={
-              perfMode === 'silent'
-                ? '当前：🍃 后台静默模式 (不卡电脑) — 点击切换为 🚀 全速模式'
-                : '当前：🚀 全速极速模式 (性能拉满) — 点击切换为 🍃 静默模式'
-            }
-          >
-            {perfMode === 'silent' ? '🍃静默' : '🚀全速'}
-          </button>
-          {[1, 2, 3, 4].map((t) => (
-            <button
-              key={t}
-              onClick={() => handleSetConcurrency(t)}
-              className="ghost"
-              style={{
-                height: 20,
-                padding: '0 5px',
-                fontSize: 10,
-                fontWeight: concurrency === t ? 800 : 500,
-                color: concurrency === t ? '#38bdf8' : '#7c85a6',
-                background: concurrency === t ? 'rgba(56, 189, 248, 0.18)' : 'transparent',
-                borderRadius: 3,
-                border: concurrency === t ? '1px solid rgba(56, 189, 248, 0.38)' : '1px solid transparent',
-                cursor: 'pointer',
-              }}
-              title={`设置并发渲染线程数为 ${t} 线程`}
-            >
-              {t}
-            </button>
-          ))}
-        </div>
-
-        {/* 核心视觉焦点 2：批量导出（高对比度电光宝蓝主行动按钮） */}
-        <button
-          onClick={() => openDialog('render')}
-          style={{
-            height: 31,
-            padding: '0 15px',
-            borderRadius: 6,
-            background: 'linear-gradient(135deg, #2563eb 0%, #4f46e5 100%)',
-            border: '1px solid rgba(96, 165, 250, 0.45)',
-            color: '#ffffff',
-            fontSize: 12,
-            fontWeight: 800,
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 6,
-            cursor: 'pointer',
-            boxShadow: '0 2px 14px rgba(59, 130, 246, 0.42)',
-            letterSpacing: 0.2,
-            transition: 'all 0.15s ease',
-          }}
-          title="打开批量渲染与导出队列管理工作台"
-        >
-          <Play size={12} fill="#ffffff" />
-          <span>批量导出</span>
-          <span
-            style={{
-              background: 'rgba(255, 255, 255, 0.24)',
-              padding: '1px 7px',
-              borderRadius: 10,
-              fontSize: 10.5,
-              fontWeight: 900,
-            }}
-          >
-            {selectedCount > 0 ? `${selectedCount}/${totalTasks}` : totalTasks}
-          </span>
-        </button>
-
-        <div style={{ width: 1, height: 18, background: '#232850', margin: '0 2px' }} />
-
-        {/* 视图模式切换：单屏精修 ↔ 多卡视觉审核 */}
-        <div
-          style={{
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 2,
-            background: 'rgba(0, 0, 0, 0.35)',
-            border: '1px solid rgba(255, 255, 255, 0.12)',
-            borderRadius: 6,
-            padding: 2,
-          }}
-        >
+        <div className="tb-seg" role="group" aria-label="工作区视图模式">
           <button
             type="button"
+            aria-pressed={workspaceViewMode === 'single'}
             onClick={() => setWorkspaceViewMode('single')}
-            className="ghost"
-            style={{
-              height: 22,
-              padding: '0 7px',
-              borderRadius: 4,
-              fontSize: 10.5,
-              fontWeight: workspaceViewMode === 'single' ? 700 : 500,
-              color: workspaceViewMode === 'single' ? '#e0f2fe' : '#94a3b8',
-              background: workspaceViewMode === 'single' ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
-              border:
-                workspaceViewMode === 'single'
-                  ? '1px solid rgba(56, 189, 248, 0.45)'
-                  : '1px solid transparent',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3,
-              cursor: 'pointer',
-            }}
             title="单视频精修预览视图"
           >
-            <MonitorPlay size={11} />
+            {!tight && <MonitorPlay size={12} />}
             <span>精修</span>
           </button>
           <button
             type="button"
+            aria-pressed={workspaceViewMode === 'grid'}
             onClick={() => setWorkspaceViewMode('grid')}
-            className="ghost"
-            style={{
-              height: 22,
-              padding: '0 7px',
-              borderRadius: 4,
-              fontSize: 10.5,
-              fontWeight: workspaceViewMode === 'grid' ? 700 : 500,
-              color: workspaceViewMode === 'grid' ? '#fef3c7' : '#94a3b8',
-              background: workspaceViewMode === 'grid' ? 'rgba(245, 158, 11, 0.22)' : 'transparent',
-              border:
-                workspaceViewMode === 'grid'
-                  ? '1px solid rgba(245, 158, 11, 0.48)'
-                  : '1px solid transparent',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 3,
-              cursor: 'pointer',
-            }}
             title="多任务卡片视觉审核视图（支持统一时间线拖拽抽检全部任务）"
           >
-            <LayoutGrid size={11} />
+            {!tight && <LayoutGrid size={12} />}
             <span>多卡审核</span>
           </button>
         </div>
+      </div>
 
-        <button
-          onClick={toggleLeftSidebar}
-          className="ghost"
-          style={{
-            height: 28,
-            width: 28,
-            padding: 0,
-            borderRadius: 5,
-            color: isLeftSidebarCollapsed ? '#64748b' : '#38bdf8',
-            background: isLeftSidebarCollapsed ? 'transparent' : 'rgba(56, 189, 248, 0.12)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-          title={isLeftSidebarCollapsed ? '展开左侧任务列表' : '收起左侧任务列表'}
-        >
-          <ListOrdered size={14} />
-        </button>
+      {/* ===== 右：预设、更多与导出 ===== */}
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'flex-end',
+          gap: ITEM_GAP,
+          justifySelf: 'end',
+          position: 'relative',
+        }}
+      >
+        {inlineSet.has('presets') && (
+          <button type="button" className="tb-btn" onClick={() => openDialog('presetGallery')} title="打开图层预设模板画廊">
+            <Palette size={13} />
+            <span>预设</span>
+          </button>
+        )}
 
-        <button
-          onClick={togglePreview}
-          className="ghost"
-          style={{
-            height: 28,
-            width: 28,
-            padding: 0,
-            borderRadius: 5,
-            color: isPreviewCollapsed ? '#64748b' : '#38bdf8',
-            background: isPreviewCollapsed ? 'transparent' : 'rgba(56, 189, 248, 0.12)',
-            border: '1px solid rgba(255, 255, 255, 0.1)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            cursor: 'pointer',
-          }}
-          title={isPreviewCollapsed ? '展开右侧属性检查器' : '收起右侧属性检查器'}
-        >
-          {isPreviewCollapsed ? <EyeOff size={14} /> : <Eye size={14} />}
-        </button>
+        {inlineSet.has('panels') && (
+          <>
+            <button
+              type="button"
+              className={`tb-btn tb-icon${isLeftSidebarCollapsed ? '' : ' tb-toggled'}`}
+              onClick={toggleLeftSidebar}
+              aria-pressed={!isLeftSidebarCollapsed}
+              aria-label="左侧任务列表"
+              title={isLeftSidebarCollapsed ? '展开左侧任务列表' : '收起左侧任务列表'}
+            >
+              <ListOrdered size={14} />
+            </button>
+            <button
+              type="button"
+              className={`tb-btn tb-icon${isPreviewCollapsed ? '' : ' tb-toggled'}`}
+              onClick={togglePreview}
+              aria-pressed={!isPreviewCollapsed}
+              aria-label="右侧属性检查器"
+              title={isPreviewCollapsed ? '展开右侧属性检查器' : '收起右侧属性检查器'}
+            >
+              {isPreviewCollapsed ? <EyeOff size={14} /> : <Eye size={14} />}
+            </button>
+          </>
+        )}
 
-        <button
-          onClick={() => openDialog('settings')}
-          className="ghost"
-          style={{
-            height: 28,
-            padding: '0 8px',
-            borderRadius: 5,
-            color: '#38bdf8',
-            background: 'rgba(56, 189, 248, 0.1)',
-            border: '1px solid rgba(56, 189, 248, 0.3)',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-            gap: 4,
-            fontSize: 11,
-            fontWeight: 600,
-            cursor: 'pointer',
-          }}
-          title="全局设置中心"
-        >
-          <Settings size={13} />
-          <span>设置</span>
-        </button>
+        <div ref={tailRef} style={{ display: 'flex', alignItems: 'center', gap: ITEM_GAP, flexShrink: 0 }}>
+          <Dropdown
+            align="right"
+            minWidth={220}
+            ariaLabel="更多操作"
+            trigger={({ open, toggle }) => (
+              <button
+                type="button"
+                className="tb-btn tb-icon"
+                data-open={open}
+                aria-haspopup="menu"
+                aria-expanded={open}
+                aria-label="更多操作"
+                onClick={toggle}
+                title={moreTitle}
+              >
+                <Ellipsis size={15} />
+              </button>
+            )}
+          >
+            {collapsed.length > 0 && (
+              <>
+                {collapsed.includes('presets') && (
+                  <MenuItem
+                    icon={<Palette size={14} />}
+                    label="预设画廊"
+                    title="打开图层预设模板画廊"
+                    onSelect={() => openDialog('presetGallery')}
+                  />
+                )}
+                {collapsed.includes('panels') && (
+                  <>
+                    <MenuLabel>面板显示</MenuLabel>
+                    <MenuItem
+                      icon={<ListOrdered size={14} />}
+                      label="左侧任务列表"
+                      checked={!isLeftSidebarCollapsed}
+                      keepOpen
+                      title={isLeftSidebarCollapsed ? '展开左侧任务列表' : '收起左侧任务列表'}
+                      onSelect={toggleLeftSidebar}
+                    />
+                    <MenuItem
+                      icon={isPreviewCollapsed ? <EyeOff size={14} /> : <Eye size={14} />}
+                      label="右侧属性检查器"
+                      checked={!isPreviewCollapsed}
+                      keepOpen
+                      title={isPreviewCollapsed ? '展开右侧属性检查器' : '收起右侧属性检查器'}
+                      onSelect={togglePreview}
+                    />
+                  </>
+                )}
+                <MenuDivider />
+              </>
+            )}
+            <MenuLabel>任务</MenuLabel>
+            <MenuItem
+              icon={<Sparkles size={14} />}
+              label="大量制作"
+              title="大量制作：文案数据 × 视频模板 = 批量生成"
+              onSelect={() => openDialog('bulkCreate')}
+            />
+            <MenuItem
+              icon={<Plus size={14} />}
+              label="添加任务行"
+              title="添加任务行 (继承当前行模板和取景)"
+              onSelect={() => addRow(true)}
+            />
+            <MenuItem
+              icon={<ClipboardPaste size={14} />}
+              label="粘贴文案"
+              title="粘贴文案：从剪贴板读取表格数据批量填入选中行"
+              onSelect={handleClipboardPaste}
+            />
+          </Dropdown>
+
+          {/* 唯一实心蓝主操作：批量导出 */}
+          <button
+            type="button"
+            className="tb-btn tb-primary"
+            onClick={() => openDialog('render')}
+            title="打开批量渲染与导出队列管理工作台"
+          >
+            <Play size={12} fill="#ffffff" />
+            <span>批量导出</span>
+            <span
+              style={{
+                background: 'rgba(255, 255, 255, 0.22)',
+                padding: '1px 7px',
+                borderRadius: 10,
+                fontSize: 10.5,
+                fontWeight: 800,
+                lineHeight: '14px',
+              }}
+            >
+              {selectedCount > 0 ? `${selectedCount}/${totalTasks}` : totalTasks}
+            </span>
+          </button>
+
+          <button
+            type="button"
+            className="tb-btn tb-icon"
+            onClick={() => openDialog('settings')}
+            aria-label="设置"
+            title="全局设置中心（导出路径 · 静默/全速 · 并发线程 · 编码画质 · MCP 开关）"
+          >
+            <Settings size={15} />
+          </button>
+        </div>
       </div>
     </header>
   );

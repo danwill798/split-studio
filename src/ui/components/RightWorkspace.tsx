@@ -46,9 +46,9 @@ function readInitialWidth(): number {
 }
 
 const TABS: Array<{ id: RightTab; label: string }> = [
-  { id: 'layout', label: '排版' },
-  { id: 'media', label: '素材' },
-  { id: 'layers', label: '覆层' },
+  { id: 'layout', label: '布局' },
+  { id: 'media', label: '视频' },
+  { id: 'layers', label: '图层' },
   { id: 'watermark', label: '水印' },
 ];
 

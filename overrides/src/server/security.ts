@@ -1,4 +1,5 @@
 import { FastifyInstance } from 'fastify';
+import fs from 'fs';
 import path from 'path';
 
 const PORTS = [
@@ -67,6 +68,57 @@ export function sanitizePrimaryFontFamily(familyStr?: string): string | null {
     return null;
   }
   return primary;
+}
+
+export function isUnsafePathInput(rawPath: unknown): boolean {
+  if (typeof rawPath !== 'string') return true;
+  const trimmed = rawPath.trim().replace(/^"+|"+$/g, '').trim();
+  if (!trimmed || /[\x00-\x1F]/.test(trimmed)) return true;
+  if (/^(\\\\|\/\/)/.test(trimmed)) return true;
+  return false;
+}
+
+export function validateBinaryPath(
+  rawPath: unknown,
+  expectedBase: 'ffmpeg' | 'ffprobe',
+  baseDir = process.cwd()
+): { ok: true; resolved: string } | { ok: false; error: string } {
+  const label = expectedBase === 'ffmpeg' ? 'FFmpeg' : 'FFprobe';
+  if (typeof rawPath !== 'string') {
+    return { ok: false, error: `${label} 路径格式无效` };
+  }
+  const trimmed = rawPath.trim().replace(/^"+|"+$/g, '').trim();
+  if (!trimmed || /[\x00-\x1F]/.test(trimmed)) {
+    return { ok: false, error: `${label} 路径不能为空或包含控制字符` };
+  }
+  if (/^(\\\\|\/\/)/.test(trimmed)) {
+    return { ok: false, error: `${label} 路径不允许使用网络共享路径 (UNC)` };
+  }
+
+  const resolved = path.resolve(baseDir, trimmed);
+  if (/^(\\\\|\/\/)/.test(resolved)) {
+    return { ok: false, error: `${label} 路径不允许使用网络共享路径 (UNC)` };
+  }
+
+  const base = path.basename(resolved).toLowerCase();
+  if (base !== expectedBase && base !== `${expectedBase}.exe`) {
+    return {
+      ok: false,
+      error: `${label} 可执行文件名必须为 ${expectedBase} 或 ${expectedBase}.exe`,
+    };
+  }
+
+  let stat: fs.Stats;
+  try {
+    stat = fs.statSync(resolved);
+  } catch {
+    return { ok: false, error: `${label} 可执行文件不存在: ${resolved}` };
+  }
+  if (!stat.isFile()) {
+    return { ok: false, error: `${label} 路径必须指向实际文件，不能是文件夹: ${resolved}` };
+  }
+
+  return { ok: true, resolved };
 }
 
 export function isAllowedHost(host: string | undefined): boolean {

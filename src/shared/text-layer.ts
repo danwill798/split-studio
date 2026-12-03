@@ -225,7 +225,7 @@ export function normalizeTextLayer(layer: TextCardLayer): NormalizedTextLayer {
         style: layer.borderStyle || 'solid',
         sides: layer.borderSides || 'all',
         gradient: layer.borderGradient || null,
-        borderGlow: layer.borderGlow ?? Boolean(layer.borderGradient),
+        borderGlow: layer.borderGlow === true,
         anim: layer.borderAnim || 'none',
         animSpeed: Math.max(0.5, Math.min(20, num(layer.borderAnimSpeed, 3.5))),
       },

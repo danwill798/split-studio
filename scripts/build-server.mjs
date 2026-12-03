@@ -60,12 +60,23 @@ fs.writeFileSync(appPkgPath, nextPkgStr, 'utf8');
 const appNodeModules = path.join(appDir, 'node_modules');
 if (!fs.existsSync(appNodeModules) || prevPkgStr !== nextPkgStr) {
   console.log('[build-server] Installing minimal runtime dependencies in app/...');
-  const npmCmd = process.platform === 'win32' ? 'npm.cmd' : 'npm';
-  execFileSync(npmCmd, ['install', '--omit=dev', '--prefer-offline'], {
-    cwd: appDir,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  });
+  const npmExecPath = process.env.npm_execpath;
+  if (npmExecPath && fs.existsSync(npmExecPath)) {
+    execFileSync(process.execPath, [npmExecPath, 'install', '--omit=dev', '--prefer-offline'], {
+      cwd: appDir,
+      stdio: 'inherit',
+    });
+  } else if (process.platform === 'win32') {
+    execFileSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', 'npm.cmd install --omit=dev --prefer-offline'], {
+      cwd: appDir,
+      stdio: 'inherit',
+    });
+  } else {
+    execFileSync('npm', ['install', '--omit=dev', '--prefer-offline'], {
+      cwd: appDir,
+      stdio: 'inherit',
+    });
+  }
 } else {
   console.log('[build-server] app/node_modules up-to-date.');
 }

@@ -16,16 +16,6 @@ function runNode(scriptRelPath) {
   });
 }
 
-function runBin(binName, args) {
-  const ext = process.platform === 'win32' ? '.cmd' : '';
-  const binPath = path.join(packagerRoot, 'node_modules', '.bin', `${binName}${ext}`);
-  execFileSync(binPath, args, {
-    cwd: packagerRoot,
-    stdio: 'inherit',
-    shell: process.platform === 'win32',
-  });
-}
-
 if (!noSync && fs.existsSync(sourceRoot)) {
   console.log('=== Syncing source from D:\\Remotion\\split-studio ===');
   runNode('scripts/sync-source.mjs');
@@ -35,7 +25,11 @@ runNode('scripts/build-app.mjs');
 
 console.log('=== Packaging Windows release with electron-builder ===');
 fs.rmSync(path.join(packagerRoot, 'release'), { recursive: true, force: true });
-runBin('electron-builder', ['--win', '--config', path.join(packagerRoot, 'electron-builder.yml')]);
+const ebCli = path.join(packagerRoot, 'node_modules', 'electron-builder', 'cli.js');
+execFileSync(process.execPath, [ebCli, '--win', '--config', path.join(packagerRoot, 'electron-builder.yml')], {
+  cwd: packagerRoot,
+  stdio: 'inherit',
+});
 
 const releaseDir = path.join(packagerRoot, 'release');
 if (fs.existsSync(releaseDir)) {

@@ -4,6 +4,7 @@ import os from 'os';
 import path from 'path';
 import { RenderSpec, VideoQualityPreset } from '../../shared/types.js';
 import { buildFfmpegArgs } from '../../shared/ffmpeg-args.js';
+import { validateBinaryPath } from '../routes/settings.js';
 import { cacheDir, getSettings, logsDir } from './storage.js';
 
 const activeFfmpegProcesses = new Map<string, Set<ChildProcess>>();
@@ -163,6 +164,11 @@ export async function renderRowWithFfmpeg(
   options: RenderRowOptions = {}
 ): Promise<RenderRowResult> {
   const settings = getSettings();
+  const ffCheck = validateBinaryPath(settings.ffmpegPath, 'ffmpeg');
+  if (!ffCheck.ok) {
+    throw new Error(ffCheck.error);
+  }
+  const safeFfmpegBin = ffCheck.resolved;
   const startTime = Date.now();
 
   const outDir = path.dirname(spec.outputPath);
@@ -192,7 +198,10 @@ export async function renderRowWithFfmpeg(
     }
   }
 
-  const preferredEncoder: EncoderType = settings.encoder || (process.platform === 'darwin' ? 'h264_videotoolbox' : 'h264_nvenc');
+  const defaultHwEncoder: EncoderType =
+    process.platform === 'darwin' ? 'h264_videotoolbox' : 'h264_nvenc';
+  const preferredEncoder: EncoderType =
+    !settings.encoder || settings.encoder === 'auto' ? defaultHwEncoder : settings.encoder;
   let activeEncoder: EncoderType = preferredEncoder;
   const isSilent = options.performanceMode === 'silent';
   const totalCpus = os.cpus()?.length || 4;
@@ -246,7 +255,7 @@ export async function renderRowWithFfmpeg(
 
   try {
     let result = await runFfmpegProcess(
-      settings.ffmpegPath,
+      safeFfmpegBin,
       args,
       logPath,
       spec.duration,
@@ -282,7 +291,7 @@ export async function renderRowWithFfmpeg(
         }
       );
       result = await runFfmpegProcess(
-        settings.ffmpegPath,
+        safeFfmpegBin,
         safeRetryArgs,
         logPath,
         spec.duration,
@@ -314,7 +323,7 @@ export async function renderRowWithFfmpeg(
       );
 
       result = await runFfmpegProcess(
-        settings.ffmpegPath,
+        safeFfmpegBin,
         fallbackArgs,
         logPath,
         spec.duration,
@@ -341,7 +350,7 @@ export async function renderRowWithFfmpeg(
             }
           );
           result = await runFfmpegProcess(
-            settings.ffmpegPath,
+            safeFfmpegBin,
             ultraSafeX264Args,
             logPath,
             spec.duration,

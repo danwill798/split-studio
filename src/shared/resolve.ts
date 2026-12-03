@@ -30,7 +30,12 @@ import {
   slotsFor,
   splitPxFor,
 } from './layout.js';
-import { resolveBaseName, IndexFormat, cleanTitleFromFilename, hasRawFilenameArtifacts } from './naming.js';
+import {
+  resolveBaseName,
+  ExportNamingOptions,
+  cleanTitleFromFilename,
+  hasRawFilenameArtifacts,
+} from './naming.js';
 import { BUILTIN_PRESETS, DEFAULT_PROJECT_DEFAULTS } from './defaults.js';
 
 export function isImagePath(filePath?: string | null): boolean {
@@ -86,10 +91,7 @@ export function resolveRow(
   project: Project,
   presets: Preset[] = BUILTIN_PRESETS,
   probeMap: Record<string, MediaInfo> = {},
-  options?: {
-    includeIndex?: boolean;
-    indexFormat?: IndexFormat;
-  },
+  options?: ExportNamingOptions,
   tabLayout?: TabLayout,
   tabGridLayout?: GridNode | null
 ): RenderSpec {
@@ -255,6 +257,75 @@ export function resolveRow(
   let baseLongDur = hasLongTrim
     ? Math.max(0.1, Number((longTrimEnd - longTrimStart).toFixed(3)))
     : fullLongDur;
+  const longSnippetDur = Math.max(0.1, Number(baseLongDur.toFixed(3)));
+  const longFirstPlayDuration =
+    row.longPlayDuration && row.longPlayDuration > 0
+      ? Number(row.longPlayDuration)
+      : longSnippetDur;
+
+  // 主视频多片段延续元数据预解析（决定「跟随视频」模式下的自然拼接总时长）
+  const rawLongExtras: Array<{
+    id: string;
+    path: string;
+    info: MediaInfo;
+    snippetDur: number;
+    playDuration: number;
+    trimStart: number | null;
+    trimEnd: number | null;
+  }> = [];
+  if (Array.isArray(row.longExtraClips) && row.longExtraClips.length > 0) {
+    for (const ec of row.longExtraClips) {
+      const ecPath = ec?.path?.trim() || '';
+      if (!ecPath) continue;
+      let ecInfo =
+        probeMap[ecPath] ||
+        probeMap[ecPath.replace(/\\/g, '/')] ||
+        probeMap[ecPath.replace(/\//g, '\\')];
+      if (!ecInfo) {
+        const ecIsImg = isMediaImage(ecPath, undefined);
+        warnings.push(`主视频延续片段尚未探测完成: ${ecPath}`);
+        ecInfo = {
+          path: ecPath,
+          mtimeMs: 0,
+          size: 0,
+          width: longInfo.width || 1080,
+          height: longInfo.height || 1920,
+          durationSec: 5,
+          fps: 30,
+          hasAudio: false,
+          isImage: ecIsImg,
+        };
+      }
+      const ecStart = ecInfo.isImage ? 0 : Math.max(0, Number(ec.trimStart || 0));
+      const ecNatDur = ecInfo.isImage ? 5 : Math.max(0.2, ecInfo.durationSec || 5);
+      const validEcTrimEnd =
+        !ecInfo.isImage && typeof ec.trimEnd === 'number' && ec.trimEnd > ecStart
+          ? ec.trimEnd
+          : null;
+      const ecEnd =
+        validEcTrimEnd !== null ? Math.min(ecNatDur, Number(validEcTrimEnd)) : ecNatDur;
+      const ecSnippetDur = Math.max(0.2, Number((ecEnd - ecStart).toFixed(3)));
+      const ecPlayDuration =
+        ec.playDuration && ec.playDuration > 0 ? Number(ec.playDuration) : ecSnippetDur;
+      rawLongExtras.push({
+        id: ec.id || `lec-${rawLongExtras.length}`,
+        path: ecPath,
+        info: ecInfo,
+        snippetDur: ecSnippetDur,
+        playDuration: ecPlayDuration,
+        trimStart: ecInfo.isImage ? null : ecStart > 0 || validEcTrimEnd !== null ? ecStart : null,
+        trimEnd: ecInfo.isImage ? null : validEcTrimEnd,
+      });
+    }
+  }
+  if (rawLongExtras.length > 0) {
+    baseLongDur = Number(
+      (
+        longFirstPlayDuration +
+        rawLongExtras.reduce((acc, item) => acc + item.playDuration, 0)
+      ).toFixed(3)
+    );
+  }
 
   if (!hasLongTrim && !introEnabled && !outroEnabled && (layout === 'duet' || layout === 'pip')) {
     const loopProbe = probeMap[row.shortLoop];
@@ -310,14 +381,34 @@ export function resolveRow(
     longFraming
   );
 
+  const resolvedLongVol =
+    row.longVolume !== null && row.longVolume !== undefined && row.longVolume >= 0
+      ? row.longVolume
+      : defaults.longVolume;
+
+  const resolvedLongExtraClips: NonNullable<RenderSpec['long']['extraClips']> = rawLongExtras.map(
+    (ec) => ({
+      id: ec.id,
+      path: ec.path,
+      info: ec.info,
+      transform: computeCover(
+        { w: ec.info.width, h: ec.info.height },
+        { w: slots.long.w || totalW, h: slots.long.h },
+        longFraming
+      ),
+      volume: ec.info.isImage ? 0 : resolvedLongVol,
+      snippetDur: ec.snippetDur,
+      playDuration: ec.playDuration,
+      trimStart: ec.trimStart,
+      trimEnd: ec.trimEnd,
+    })
+  );
+
   const longClip: RenderSpec['long'] = {
     path: row.longVideo,
     info: longInfo,
     transform: longTransform,
-    volume:
-      row.longVolume !== null && row.longVolume !== undefined && row.longVolume >= 0
-        ? row.longVolume
-        : defaults.longVolume,
+    volume: resolvedLongVol,
     enhance: row.longEnhance || defaults.longEnhance || null,
     slot: slots.long,
     delaySec: introPlaySec,
@@ -325,6 +416,15 @@ export function resolveRow(
     padEndSec: outroPlaySec,
     trimStart: longTrimStart > 0 || rawLongEnd !== null ? longTrimStart : null,
     trimEnd: rawLongEnd !== null ? longTrimEnd : null,
+    snippetDur: longSnippetDur,
+    playDuration: longFirstPlayDuration,
+    extraClips: resolvedLongExtraClips.length > 0 ? resolvedLongExtraClips : undefined,
+    multiMode: row.longMultiMode === 'last-loop' ? 'last-loop' : 'all-loop',
+    transitionType: row.longTransitionType === 'fade' ? 'fade' : 'none',
+    transitionDuration:
+      typeof row.longTransitionDuration === 'number' && row.longTransitionDuration > 0
+        ? row.longTransitionDuration
+        : 0.3,
   };
 
   // 6. 短视频安排 (前置开场段 + 正文循环段 + 后置收尾段，共享同一画布区域与取景)
@@ -717,6 +817,7 @@ export function resolveRow(
       title: row.texts.title || '',
       longVideoPath: row.longVideo,
       presetName: preset.name,
+      layout,
     },
     options
   );

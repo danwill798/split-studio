@@ -5,11 +5,16 @@ import {
   Eye,
   EyeOff,
   Film,
+  Lock,
   Pause,
   Play,
+  Plus,
   RotateCcw,
+  Unlock,
+  X,
 } from 'lucide-react';
 import { Layer, MediaInfo, RenderSpec, Row } from '../../../shared/types.js';
+import * as api from '../../api/index.js';
 import {
   clampLayerMove,
   clampLayerTrimEnd,
@@ -38,6 +43,7 @@ export interface LayerTimelineProps {
   onTogglePlay: () => void;
   onUpdateLayerProps: (layerId: string, patch: Partial<Layer>) => void;
   onUpdateRow: (rowId: string, patch: Partial<Row>) => void;
+  onProbePaths?: (paths: string[]) => void;
 }
 
 type DragState =
@@ -60,6 +66,17 @@ type DragState =
       baseTimelineDur: number;
       draftStart: number;
       draftEnd: number;
+    }
+  | {
+      kind: 'clip-dur';
+      target: 'long' | 'short';
+      segIdx: number;
+      isLastSeg: boolean;
+      startClientX: number;
+      segStartOnTimeline: number;
+      origDur: number;
+      draftDur: number;
+      snappedTo: number | null;
     };
 
 const LEFT_COL_WIDTH = 164;
@@ -158,6 +175,7 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
   onTogglePlay,
   onUpdateLayerProps,
   onUpdateRow,
+  onProbePaths,
 }) => {
   const [collapsed, setCollapsed] = useState<boolean>(() => {
     try {
@@ -197,7 +215,154 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
   const [isScrubbingRuler, setIsScrubbingRuler] = useState(false);
   const [dragState, setDragState] = useState<DragState | null>(null);
 
+  const isCustomDuration = typeof activeRow.duration === 'number' && activeRow.duration > 0;
+  const [durationDraft, setDurationDraft] = useState<string>(() =>
+    isCustomDuration ? String(activeRow.duration) : ''
+  );
+  const [durationFocused, setDurationFocused] = useState(false);
+  const durationInputRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    if (!durationFocused) {
+      setDurationDraft(isCustomDuration ? String(activeRow.duration) : '');
+    }
+  }, [activeRow.id, activeRow.duration, isCustomDuration, durationFocused]);
+
   const safeDuration = Math.max(0.5, duration || 10);
+
+  const commitCustomDuration = (raw: string) => {
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      onUpdateRow(activeRow.id, { duration: null });
+      return;
+    }
+    const parsed = parseFloat(trimmed);
+    if (!Number.isFinite(parsed) || parsed <= 0) {
+      setDurationDraft(isCustomDuration ? String(activeRow.duration) : '');
+      return;
+    }
+    const clamped = Math.min(600, Math.max(1, Number(parsed.toFixed(1))));
+    setDurationDraft(String(clamped));
+    onUpdateRow(activeRow.id, { duration: clamped });
+  };
+
+  const handleUnlockDuration = () => {
+    const initial = Math.min(600, Math.max(1, Number(safeDuration.toFixed(1))));
+    setDurationDraft(String(initial));
+    onUpdateRow(activeRow.id, { duration: initial });
+    window.requestAnimationFrame(() => {
+      durationInputRef.current?.focus();
+      durationInputRef.current?.select();
+    });
+  };
+
+  const handleLockDuration = () => {
+    setDurationFocused(false);
+    setDurationDraft('');
+    onUpdateRow(activeRow.id, { duration: null });
+  };
+
+  const [isMainTrackDragOver, setIsMainTrackDragOver] = useState(false);
+  const [isShortTrackDragOver, setIsShortTrackDragOver] = useState(false);
+  const longExtraClips = Array.isArray(activeRow.longExtraClips) ? activeRow.longExtraClips : [];
+  const shortExtraClips = Array.isArray(activeRow.shortExtraClips) ? activeRow.shortExtraClips : [];
+  const showShortTrack = spec.layout !== 'single';
+
+  const appendMainExtraPaths = (paths: string[]) => {
+    const valid = paths.map((p) => p.trim()).filter(Boolean);
+    if (valid.length === 0) return;
+    if (!activeRow.longVideo) {
+      const [first, ...rest] = valid;
+      const extras = rest.map((p, idx) => ({
+        id: `lc-${Date.now()}-${idx}`,
+        path: p,
+        trimStart: null,
+        trimEnd: null,
+      }));
+      onUpdateRow(activeRow.id, {
+        longVideo: first,
+        ...(extras.length > 0 ? { longExtraClips: extras } : {}),
+      });
+    } else {
+      const added = valid.map((p, idx) => ({
+        id: `lc-${Date.now()}-${idx}`,
+        path: p,
+        trimStart: null,
+        trimEnd: null,
+      }));
+      onUpdateRow(activeRow.id, {
+        longExtraClips: [...longExtraClips, ...added],
+      });
+    }
+    onProbePaths?.(valid);
+  };
+
+  const handleAddMainExtraClips = async () => {
+    const picked = await api.pickFiles({ kind: 'video', multiple: true });
+    if (picked && picked.length > 0) {
+      appendMainExtraPaths(picked);
+    }
+  };
+
+  const appendShortExtraPaths = (paths: string[]) => {
+    const valid = paths.map((p) => p.trim()).filter(Boolean);
+    if (valid.length === 0) return;
+    if (!activeRow.shortLoop) {
+      const [first, ...rest] = valid;
+      const extras = rest.map((p, idx) => ({
+        id: `sc-${Date.now()}-${idx}`,
+        path: p,
+        trimStart: null,
+        trimEnd: null,
+      }));
+      onUpdateRow(activeRow.id, {
+        shortLoop: first,
+        ...(extras.length > 0 ? { shortExtraClips: extras } : {}),
+      });
+    } else {
+      const added = valid.map((p, idx) => ({
+        id: `sc-${Date.now()}-${idx}`,
+        path: p,
+        trimStart: null,
+        trimEnd: null,
+      }));
+      onUpdateRow(activeRow.id, {
+        shortExtraClips: [...shortExtraClips, ...added],
+      });
+    }
+    onProbePaths?.(valid);
+  };
+
+  const handleAddShortExtraClips = async () => {
+    const picked = await api.pickFiles({ kind: 'video', multiple: true });
+    if (picked && picked.length > 0) {
+      appendShortExtraPaths(picked);
+    }
+  };
+
+  const startClipDurDrag = (
+    e: React.PointerEvent<HTMLDivElement>,
+    target: 'long' | 'short',
+    segIdx: number,
+    isLastSeg: boolean,
+    segStartOnTimeline: number,
+    origDur: number
+  ) => {
+    e.preventDefault();
+    e.stopPropagation();
+    (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
+    setDragState({
+      kind: 'clip-dur',
+      target,
+      segIdx,
+      isLastSeg,
+      startClientX: e.clientX,
+      segStartOnTimeline,
+      origDur: Math.max(0.2, origDur),
+      draftDur: Math.max(0.2, origDur),
+      snappedTo: null,
+    });
+  };
   const ticks = useMemo(() => computeRulerTicks(safeDuration, laneWidth), [safeDuration, laneWidth]);
 
   // 主视频源时长与当前裁切入出点
@@ -374,6 +539,21 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
     if (!curDrag) return;
     const dx = e.clientX - curDrag.startClientX;
 
+    if (curDrag.kind === 'clip-dur') {
+      const deltaSec = (dx / Math.max(120, laneWidth)) * safeDuration;
+      const snapThresholdSec = Math.max(0.08, (6 / Math.max(120, laneWidth)) * safeDuration);
+      const targets = e.shiftKey ? [] : buildSnapTargets();
+      const rawEnd = Math.max(curDrag.segStartOnTimeline + 0.5, curDrag.segStartOnTimeline + curDrag.origDur + deltaSec);
+      const snapped = snapTimelineTime(rawEnd, targets, snapThresholdSec);
+      const nextDur = Math.max(0.5, roundTimelineSec(snapped.time - curDrag.segStartOnTimeline));
+      setDragState({
+        ...curDrag,
+        draftDur: nextDur,
+        snappedTo: Math.abs(curDrag.segStartOnTimeline + nextDur - (snapped.snappedTo ?? -999)) < 0.05 ? snapped.snappedTo : null,
+      });
+      return;
+    }
+
     if (!('layerId' in curDrag)) {
       const deltaSec = (dx / Math.max(120, laneWidth)) * curDrag.sourceDur;
       if (curDrag.kind === 'main-start') {
@@ -484,6 +664,51 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
       (e.target as HTMLElement).releasePointerCapture(e.pointerId);
     } catch {}
 
+    if (curDrag.kind === 'clip-dur') {
+      const nextDur = Math.max(0.5, roundTimelineSec(curDrag.draftDur));
+      if (curDrag.target === 'short') {
+        const shouldAutoAllLoop =
+          curDrag.isLastSeg &&
+          (activeRow.shortMultiMode || 'last-loop') === 'last-loop' &&
+          curDrag.segStartOnTimeline + nextDur < mainTrackEndOnTimeline - 0.15;
+        if (curDrag.segIdx === 0) {
+          onUpdateRow(activeRow.id, {
+            shortLoopPlayDuration: nextDur,
+            ...(shouldAutoAllLoop ? { shortMultiMode: 'all-loop' } : {}),
+          });
+        } else {
+          const nextExtras = shortExtraClips.map((c, idx) =>
+            idx === curDrag.segIdx - 1 ? { ...c, playDuration: nextDur } : c
+          );
+          onUpdateRow(activeRow.id, {
+            shortExtraClips: nextExtras,
+            ...(shouldAutoAllLoop ? { shortMultiMode: 'all-loop' } : {}),
+          });
+        }
+      } else {
+        const shouldAutoAllLoop =
+          curDrag.isLastSeg &&
+          (activeRow.longMultiMode || 'all-loop') === 'last-loop' &&
+          curDrag.segStartOnTimeline + nextDur < mainTrackEndOnTimeline - 0.15;
+        if (curDrag.segIdx === 0) {
+          onUpdateRow(activeRow.id, {
+            longPlayDuration: nextDur,
+            ...(shouldAutoAllLoop ? { longMultiMode: 'all-loop' } : {}),
+          });
+        } else {
+          const nextExtras = longExtraClips.map((c, idx) =>
+            idx === curDrag.segIdx - 1 ? { ...c, playDuration: nextDur } : c
+          );
+          onUpdateRow(activeRow.id, {
+            longExtraClips: nextExtras,
+            ...(shouldAutoAllLoop ? { longMultiMode: 'all-loop' } : {}),
+          });
+        }
+      }
+      setDragState(null);
+      return;
+    }
+
     if (!('layerId' in curDrag)) {
       const nextStart = curDrag.draftStart <= 0.05 ? null : curDrag.draftStart;
       const nextEnd =
@@ -591,11 +816,155 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
             }}
           >
             {formatTimelineClock(previewTime)}
-            <span style={{ color: '#64748b', fontWeight: 400 }}>
-              {' '}
-              / {formatTimelineClock(safeDuration)}
-            </span>
+            {!isCustomDuration && (
+              <span style={{ color: '#64748b', fontWeight: 400 }}>
+                {' '}
+                / {formatTimelineClock(safeDuration)}
+              </span>
+            )}
           </span>
+
+          {/* 输出总时长锁：默认锁定跟随视频，点击解锁自定义输出秒数 */}
+          {!isCustomDuration ? (
+            <button
+              type="button"
+              onClick={handleUnlockDuration}
+              style={{
+                height: 21,
+                padding: '0 6px',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 4,
+                fontSize: 10,
+                fontWeight: 500,
+                color: '#94a3b8',
+                background: 'rgba(148, 163, 184, 0.08)',
+                border: '1px solid rgba(148, 163, 184, 0.2)',
+                borderRadius: 4,
+                cursor: 'pointer',
+                transform: 'none',
+              }}
+              title="输出总时长默认跟随视频；点击解锁自定义输出时长（如 30s）"
+            >
+              <Lock size={10} />
+              <span>跟随视频</span>
+            </button>
+          ) : (
+            <div
+              style={{
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                height: 22,
+                padding: '0 4px 0 2px',
+                borderRadius: 4,
+                background: 'rgba(245, 158, 11, 0.14)',
+                border: '1px solid rgba(251, 191, 36, 0.45)',
+              }}
+            >
+              <button
+                type="button"
+                onClick={handleLockDuration}
+                style={{
+                  width: 18,
+                  height: 18,
+                  padding: 0,
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                  background: 'transparent',
+                  border: 'none',
+                  borderRadius: 3,
+                  color: '#fbbf24',
+                  cursor: 'pointer',
+                  transform: 'none',
+                }}
+                title="已解锁自定义输出时长；点击重新锁定，恢复跟随视频原时长"
+              >
+                <Unlock size={10} />
+              </button>
+              <input
+                ref={durationInputRef}
+                type="number"
+                min={1}
+                max={600}
+                step={1}
+                value={durationDraft}
+                onFocus={() => setDurationFocused(true)}
+                onBlur={() => {
+                  setDurationFocused(false);
+                  commitCustomDuration(durationDraft);
+                }}
+                onChange={(e) => setDurationDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') {
+                    e.preventDefault();
+                    commitCustomDuration(durationDraft);
+                    durationInputRef.current?.blur();
+                  } else if (e.key === 'Escape') {
+                    e.preventDefault();
+                    setDurationDraft(String(activeRow.duration));
+                    durationInputRef.current?.blur();
+                  }
+                }}
+                style={{
+                  width: 42,
+                  height: 17,
+                  padding: '0 3px',
+                  border: 'none',
+                  borderRadius: 3,
+                  background: 'rgba(15, 23, 42, 0.72)',
+                  color: '#fde68a',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  textAlign: 'right',
+                  outline: 'none',
+                }}
+                title="自定义输出总时长（1~600 秒），回车确认"
+              />
+              <span
+                style={{
+                  fontSize: 10,
+                  color: '#fbbf24',
+                  fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                  paddingRight: 2,
+                }}
+              >
+                s
+              </span>
+              {durationFocused &&
+                [15, 30, 60].map((sec) => (
+                  <button
+                    key={sec}
+                    type="button"
+                    onMouseDown={(e) => {
+                      e.preventDefault();
+                      setDurationDraft(String(sec));
+                      onUpdateRow(activeRow.id, { duration: sec });
+                      setDurationFocused(false);
+                      durationInputRef.current?.blur();
+                    }}
+                    style={{
+                      height: 16,
+                      padding: '0 4px',
+                      fontSize: 9.5,
+                      fontWeight: 600,
+                      color: activeRow.duration === sec ? '#0f172a' : '#fde68a',
+                      background:
+                        activeRow.duration === sec ? '#fbbf24' : 'rgba(15, 23, 42, 0.55)',
+                      border: '1px solid rgba(251, 191, 36, 0.35)',
+                      borderRadius: 3,
+                      cursor: 'pointer',
+                      transform: 'none',
+                    }}
+                    title={`一键设为 ${sec} 秒`}
+                  >
+                    {sec}s
+                  </button>
+                ))}
+            </div>
+          )}
         </div>
 
         <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexShrink: 0 }}>
@@ -708,7 +1077,7 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
           style={{
             display: 'flex',
             flexDirection: 'column',
-            maxHeight: 184,
+            maxHeight: 214,
             overflowY: 'auto',
             overflowX: 'hidden',
             position: 'relative',
@@ -741,7 +1110,7 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                 boxSizing: 'border-box',
               }}
             >
-              <span>轨道 ({layers.length + 1})</span>
+              <span>轨道 ({layers.length + (showShortTrack ? 2 : 1)})</span>
               <span>秒</span>
             </div>
 
@@ -956,34 +1325,134 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                       whiteSpace: 'nowrap',
                     }}
                   >
-                    主视频
+                    {longExtraClips.length > 0 ? `主视频 (${longExtraClips.length + 1}段)` : '主视频'}
                   </span>
                 </div>
-                {isLongTrimmed && (
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
                   <button
                     type="button"
-                    onClick={() =>
-                      onUpdateRow(activeRow.id, { longVideoStart: null, longVideoEnd: null })
-                    }
+                    onClick={() => void handleAddMainExtraClips()}
                     className="ghost"
                     style={{
+                      width: 18,
                       height: 18,
-                      padding: '0 4px',
-                      fontSize: 9.5,
-                      color: '#94a3b8',
-                      border: '1px solid rgba(148, 163, 184, 0.25)',
+                      padding: 0,
+                      color: '#38bdf8',
+                      border: '1px solid rgba(56, 189, 248, 0.35)',
+                      background: 'rgba(56, 189, 248, 0.1)',
                       borderRadius: 3,
                       cursor: 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 2,
+                      justifyContent: 'center',
+                      transform: 'none',
                     }}
-                    title="重置主视频入出点裁切，恢复完整原片时长"
+                    title="添加主视频拼接片段（也可直接把视频拖进主视频轨）"
                   >
-                    <RotateCcw size={9.5} />
+                    <Plus size={11} />
                   </button>
-                )}
+                  {isLongTrimmed && longExtraClips.length === 0 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        onUpdateRow(activeRow.id, { longVideoStart: null, longVideoEnd: null })
+                      }
+                      className="ghost"
+                      style={{
+                        height: 18,
+                        padding: '0 4px',
+                        fontSize: 9.5,
+                        color: '#94a3b8',
+                        border: '1px solid rgba(148, 163, 184, 0.25)',
+                        borderRadius: 3,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 2,
+                        transform: 'none',
+                      }}
+                      title="重置主视频入出点裁切，恢复完整原片时长"
+                    >
+                      <RotateCcw size={9.5} />
+                    </button>
+                  )}
+                </div>
               </div>
+
+              {/* 底层：副视频（非单屏排版自动显示，支持 + 追加多片段与拖放） */}
+              {showShortTrack && (
+                <div
+                  style={{
+                    height: 28,
+                    padding: '0 8px',
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    gap: 4,
+                    borderBottom: '1px solid rgba(148, 163, 184, 0.08)',
+                    background: 'rgba(20, 184, 166, 0.07)',
+                    fontSize: 11,
+                    color: '#cbd5e1',
+                  }}
+                  title="底层副视频轨（支持多片段拼接、拖动边缘拉长循环时长）"
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                    <Film size={12} style={{ color: '#2dd4bf', flexShrink: 0 }} />
+                    <span
+                      style={{
+                        fontSize: 9,
+                        padding: '0 3px',
+                        height: 14,
+                        lineHeight: '14px',
+                        borderRadius: 3,
+                        background: 'rgba(20, 184, 166, 0.16)',
+                        color: '#5eead4',
+                        border: '1px solid rgba(45, 212, 191, 0.3)',
+                        fontWeight: 700,
+                        flexShrink: 0,
+                      }}
+                    >
+                      底层
+                    </span>
+                    <span
+                      style={{
+                        fontWeight: 600,
+                        overflow: 'hidden',
+                        textOverflow: 'ellipsis',
+                        whiteSpace: 'nowrap',
+                      }}
+                    >
+                      {shortExtraClips.length > 0
+                        ? `副视频 (${shortExtraClips.length + 1}段)`
+                        : '副视频'}
+                    </span>
+                  </div>
+                  <div style={{ display: 'inline-flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
+                    <button
+                      type="button"
+                      onClick={() => void handleAddShortExtraClips()}
+                      className="ghost"
+                      style={{
+                        width: 18,
+                        height: 18,
+                        padding: 0,
+                        color: '#2dd4bf',
+                        border: '1px solid rgba(45, 212, 191, 0.35)',
+                        background: 'rgba(20, 184, 166, 0.12)',
+                        borderRadius: 3,
+                        cursor: 'pointer',
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        justifyContent: 'center',
+                        transform: 'none',
+                      }}
+                      title="添加副视频拼接片段（也可直接把视频拖进副视频轨）"
+                    >
+                      <Plus size={11} />
+                    </button>
+                  </div>
+                </div>
+              )}
             </div>
 
             {/* 右列：时间轨道条区域 */}
@@ -1125,8 +1594,274 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                   : timeToPx(mainTrackEndOnTimeline, safeDuration, laneWidth);
                 const barWidth = Math.max(14, barRight - barLeft);
 
+                const clipSpan = Math.max(0.1, dispEnd - dispStart);
+                const mainTimelinePlaySec = Math.max(
+                  0.1,
+                  mainTrackEndOnTimeline - mainTrackStartOnTimeline
+                );
+                const isMainLooping =
+                  Boolean(activeRow.longVideo) &&
+                  !spec.long.info?.isImage &&
+                  !isDraggingMain &&
+                  mainTimelinePlaySec > clipSpan + 0.05;
+                const loopCycleMarkers: number[] = [];
+                if (isMainLooping && clipSpan >= 0.5) {
+                  for (let tMark = clipSpan; tMark < mainTimelinePlaySec - 0.1; tMark += clipSpan) {
+                    loopCycleMarkers.push((tMark / mainTimelinePlaySec) * 100);
+                    if (loopCycleMarkers.length >= 24) break;
+                  }
+                }
+
+                const hasLongMulti =
+                  Boolean(spec.long.extraClips && spec.long.extraClips.length > 0) && !isDraggingMain;
+
+                const mainDropProps = {
+                  onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    if (!isMainTrackDragOver) setIsMainTrackDragOver(true);
+                  },
+                  onDragLeave: (e: React.DragEvent<HTMLDivElement>) => {
+                    e.stopPropagation();
+                    setIsMainTrackDragOver(false);
+                  },
+                  onDrop: (e: React.DragEvent<HTMLDivElement>) => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    setIsMainTrackDragOver(false);
+                    const dropped = api.pathsFromDroppedFiles(e.dataTransfer.files);
+                    if (dropped.length > 0) {
+                      appendMainExtraPaths(dropped);
+                    }
+                  },
+                };
+
+                if (hasLongMulti && spec.long.extraClips) {
+                  const multiMode = spec.long.multiMode || 'all-loop';
+                  const dragLongSeg =
+                    dragState?.kind === 'clip-dur' && dragState.target === 'long'
+                      ? dragState
+                      : null;
+                  const segs = [
+                    {
+                      id: '__primary__',
+                      extraIdx: -1,
+                      label: `段1`,
+                      name: activeRow.longVideo.split(/[\\/]/).pop() || '段1',
+                      dur:
+                        dragLongSeg?.segIdx === 0
+                          ? dragLongSeg.draftDur
+                          : Math.max(0.2, spec.long.playDuration ?? spec.long.snippetDur ?? clipSpan),
+                    },
+                    ...spec.long.extraClips.map((ec, idx) => ({
+                      id: ec.id,
+                      extraIdx: idx,
+                      label: `段${idx + 2}`,
+                      name: ec.path.split(/[\\/]/).pop() || `段${idx + 2}`,
+                      dur:
+                        dragLongSeg?.segIdx === idx + 1
+                          ? dragLongSeg.draftDur
+                          : Math.max(0.2, ec.playDuration ?? ec.snippetDur),
+                    })),
+                  ];
+
+                  // 展开成时间线上的可见分段块（主周期实色 + 超长自动循环半透明虚影块）
+                  const blocks: Array<{
+                    key: string;
+                    start: number;
+                    end: number;
+                    segIdx: number;
+                    extraIdx: number;
+                    isLastSeg: boolean;
+                    label: string;
+                    name: string;
+                    isGhost: boolean;
+                  }> = [];
+                  let cursor = mainTrackStartOnTimeline;
+                  const maxEnd = mainTrackEndOnTimeline;
+                  let round = 0;
+                  while (cursor < maxEnd - 0.02 && blocks.length < 40) {
+                    if (multiMode === 'last-loop' && round > 0) {
+                      const lastSeg = segs[segs.length - 1];
+                      blocks.push({
+                        key: `ghost-last-${round}`,
+                        start: cursor,
+                        end: maxEnd,
+                        segIdx: segs.length - 1,
+                        extraIdx: -1,
+                        isLastSeg: true,
+                        label: `↻ ${lastSeg.label}循环`,
+                        name: `${lastSeg.name} (循环补满)`,
+                        isGhost: true,
+                      });
+                      break;
+                    }
+                    for (let i = 0; i < segs.length && cursor < maxEnd - 0.02; i++) {
+                      const seg = segs[i];
+                      const isLastInSeq = i === segs.length - 1;
+                      const forceFillLast =
+                        multiMode === 'last-loop' &&
+                        isLastInSeq &&
+                        !(dragLongSeg?.segIdx === i);
+                      const segEnd = forceFillLast ? maxEnd : Math.min(maxEnd, cursor + seg.dur);
+                      blocks.push({
+                        key: `${seg.id}-r${round}`,
+                        start: cursor,
+                        end: segEnd,
+                        segIdx: i,
+                        extraIdx: round === 0 ? seg.extraIdx : -1,
+                        isLastSeg: isLastInSeq,
+                        label: round === 0 ? seg.label : `↻ ${seg.label}`,
+                        name: seg.name,
+                        isGhost: round > 0,
+                      });
+                      cursor = segEnd;
+                    }
+                    round++;
+                  }
+
+                  const palette = [
+                    { bg: 'rgba(14, 165, 233, 0.28)', border: 'rgba(56, 189, 248, 0.6)', tx: '#e0f2fe' },
+                    { bg: 'rgba(99, 102, 241, 0.28)', border: 'rgba(129, 140, 248, 0.6)', tx: '#e0e7ff' },
+                    { bg: 'rgba(20, 184, 166, 0.28)', border: 'rgba(45, 212, 191, 0.6)', tx: '#ccfbf1' },
+                    { bg: 'rgba(245, 158, 11, 0.26)', border: 'rgba(251, 191, 36, 0.6)', tx: '#fef3c7' },
+                  ];
+
+                  return (
+                    <div
+                      {...mainDropProps}
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        onSeek(
+                          roundTimelineSec(pxToTime(e.clientX - rect.left, safeDuration, rect.width))
+                        );
+                      }}
+                      style={{
+                        height: 28,
+                        position: 'relative',
+                        borderBottom: '1px solid rgba(148, 163, 184, 0.08)',
+                        background: isMainTrackDragOver
+                          ? 'rgba(56, 189, 248, 0.22)'
+                          : 'rgba(15, 23, 42, 0.45)',
+                        outline: isMainTrackDragOver ? '1px dashed #38bdf8' : 'none',
+                      }}
+                    >
+                      {blocks.map((blk) => {
+                        const leftPx = timeToPx(blk.start, safeDuration, laneWidth);
+                        const rightPx = timeToPx(blk.end, safeDuration, laneWidth);
+                        const wPx = Math.max(10, rightPx - leftPx - 1);
+                        const pal = palette[blk.segIdx % palette.length];
+                        const durText = (blk.end - blk.start).toFixed(1);
+                        return (
+                          <div
+                            key={blk.key}
+                            style={{
+                              position: 'absolute',
+                              left: leftPx,
+                              width: wPx,
+                              top: 4,
+                              height: 20,
+                              borderRadius: 4,
+                              background: blk.isGhost ? 'rgba(245, 158, 11, 0.12)' : pal.bg,
+                              border: blk.isGhost
+                                ? '1px dashed rgba(251, 191, 36, 0.45)'
+                                : `1px solid ${pal.border}`,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'space-between',
+                              padding: blk.isGhost ? '0 4px' : '0 0 0 4px',
+                              overflow: 'hidden',
+                              boxSizing: 'border-box',
+                            }}
+                            title={`${blk.label}: ${blk.name} (${blk.start.toFixed(1)}s – ${blk.end.toFixed(1)}s, 共 ${durText}s)${blk.isGhost ? '' : '；拖动右边缘调整循环停留秒数，双击重置'}`}
+                          >
+                            <span
+                              style={{
+                                fontSize: 9.5,
+                                color: blk.isGhost ? '#fde68a' : pal.tx,
+                                fontWeight: blk.isGhost ? 400 : 600,
+                                overflow: 'hidden',
+                                textOverflow: 'ellipsis',
+                                whiteSpace: 'nowrap',
+                                pointerEvents: 'none',
+                                flex: 1,
+                              }}
+                            >
+                              {wPx > 52 ? `${blk.label} · ${durText}s` : blk.label}
+                            </span>
+                            {blk.extraIdx >= 0 && wPx > 36 && (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  const next = longExtraClips.filter((_, i) => i !== blk.extraIdx);
+                                  onUpdateRow(activeRow.id, { longExtraClips: next });
+                                }}
+                                style={{
+                                  width: 14,
+                                  height: 14,
+                                  padding: 0,
+                                  border: 'none',
+                                  borderRadius: 3,
+                                  background: 'rgba(15, 23, 42, 0.45)',
+                                  color: '#cbd5e1',
+                                  cursor: 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'center',
+                                  flexShrink: 0,
+                                  marginRight: 2,
+                                  transform: 'none',
+                                }}
+                                title={`移除 ${blk.label} (${blk.name})`}
+                              >
+                                <X size={9} />
+                              </button>
+                            )}
+                            {!blk.isGhost && (
+                              <div
+                                onPointerDown={(e) =>
+                                  startClipDurDrag(
+                                    e,
+                                    'long',
+                                    blk.segIdx,
+                                    blk.isLastSeg,
+                                    blk.start,
+                                    blk.end - blk.start
+                                  )
+                                }
+                                onClick={(e) => e.stopPropagation()}
+                                onDoubleClick={(e) => {
+                                  e.stopPropagation();
+                                  if (blk.segIdx === 0) {
+                                    onUpdateRow(activeRow.id, { longPlayDuration: null });
+                                  } else {
+                                    const next = longExtraClips.map((c, i) =>
+                                      i === blk.segIdx - 1 ? { ...c, playDuration: null } : c
+                                    );
+                                    onUpdateRow(activeRow.id, { longExtraClips: next });
+                                  }
+                                }}
+                                style={{
+                                  width: 6,
+                                  height: '100%',
+                                  cursor: 'ew-resize',
+                                  background: pal.border,
+                                  flexShrink: 0,
+                                }}
+                                title="拖动右边缘调整本段循环停留秒数；双击恢复自然时长"
+                              />
+                            )}
+                          </div>
+                        );
+                      })}
+                    </div>
+                  );
+                }
+
                 return (
                   <div
+                    {...mainDropProps}
                     onClick={(e) => {
                       const rect = e.currentTarget.getBoundingClientRect();
                       onSeek(roundTimelineSec(pxToTime(e.clientX - rect.left, safeDuration, rect.width)));
@@ -1135,7 +1870,10 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                       height: 28,
                       position: 'relative',
                       borderBottom: '1px solid rgba(148, 163, 184, 0.08)',
-                      background: 'rgba(15, 23, 42, 0.45)',
+                      background: isMainTrackDragOver
+                        ? 'rgba(56, 189, 248, 0.22)'
+                        : 'rgba(15, 23, 42, 0.45)',
+                      outline: isMainTrackDragOver ? '1px dashed #38bdf8' : 'none',
                     }}
                   >
                     <div
@@ -1146,8 +1884,12 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                         top: 4,
                         height: 20,
                         borderRadius: 4,
-                        background: 'rgba(14, 165, 233, 0.2)',
-                        border: '1px solid rgba(56, 189, 248, 0.42)',
+                        background: isMainLooping
+                          ? 'rgba(245, 158, 11, 0.18)'
+                          : 'rgba(14, 165, 233, 0.2)',
+                        border: `1px solid ${
+                          isMainLooping ? 'rgba(251, 191, 36, 0.45)' : 'rgba(56, 189, 248, 0.42)'
+                        }`,
                         display: 'flex',
                         alignItems: 'center',
                         justifyContent: 'space-between',
@@ -1156,10 +1898,25 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                       }}
                       title={
                         activeRow.longVideo
-                          ? `主视频区间: ${dispStart.toFixed(1)}s ~ ${dispEnd.toFixed(1)}s (原片 ${sourceLongDur.toFixed(1)}s)，拖动两侧边缘可裁切主视频入出点`
+                          ? isMainLooping
+                            ? `主视频原片 ${clipSpan.toFixed(1)}s，将自动循环至 ${mainTimelinePlaySec.toFixed(1)}s（拖动两侧边缘仍可裁切入出点）`
+                            : `主视频区间: ${dispStart.toFixed(1)}s ~ ${dispEnd.toFixed(1)}s (原片 ${sourceLongDur.toFixed(1)}s)，拖动两侧边缘可裁切主视频入出点`
                           : '尚未设置主视频'
                       }
                     >
+                      {loopCycleMarkers.map((pct, idx) => (
+                        <div
+                          key={idx}
+                          style={{
+                            position: 'absolute',
+                            left: `${pct}%`,
+                            top: 2,
+                            bottom: 2,
+                            borderLeft: '1px dashed rgba(251, 191, 36, 0.5)',
+                            pointerEvents: 'none',
+                          }}
+                        />
+                      ))}
                       {/* 左裁切手柄 */}
                       <div
                         onPointerDown={(e) => startMainTrimDrag(e, 'main-start')}
@@ -1168,26 +1925,34 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                           width: 7,
                           height: '100%',
                           cursor: activeRow.longVideo ? 'ew-resize' : 'default',
-                          background: 'rgba(56, 189, 248, 0.45)',
+                          background: isMainLooping
+                            ? 'rgba(251, 191, 36, 0.48)'
+                            : 'rgba(56, 189, 248, 0.45)',
                           flexShrink: 0,
+                          position: 'relative',
+                          zIndex: 1,
                         }}
                         title="拖动调整主视频入点 (longVideoStart)"
                       />
                       <span
                         style={{
                           fontSize: 10,
-                          color: '#bae6fd',
+                          color: isMainLooping ? '#fde68a' : '#bae6fd',
                           padding: '0 6px',
                           overflow: 'hidden',
                           textOverflow: 'ellipsis',
                           whiteSpace: 'nowrap',
                           pointerEvents: 'none',
+                          position: 'relative',
+                          zIndex: 1,
                         }}
                       >
                         {activeRow.longVideo
-                          ? isLongTrimmed || isDraggingMain
+                          ? isMainLooping
+                            ? `主视频 ${clipSpan.toFixed(1)}s ↻ 自动循环至 ${mainTimelinePlaySec.toFixed(1)}s`
+                            : isLongTrimmed || isDraggingMain
                             ? `源片裁切 ${dispStart.toFixed(1)}s – ${dispEnd.toFixed(1)}s / ${sourceLongDur.toFixed(1)}s`
-                            : `完整主视频 (${(dispEnd - dispStart).toFixed(1)}s)`
+                            : `完整主视频 (${clipSpan.toFixed(1)}s)`
                           : '待选主视频'}
                       </span>
                       {/* 右裁切手柄 */}
@@ -1198,8 +1963,12 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                           width: 7,
                           height: '100%',
                           cursor: activeRow.longVideo ? 'ew-resize' : 'default',
-                          background: 'rgba(56, 189, 248, 0.45)',
+                          background: isMainLooping
+                            ? 'rgba(251, 191, 36, 0.48)'
+                            : 'rgba(56, 189, 248, 0.45)',
                           flexShrink: 0,
+                          position: 'relative',
+                          zIndex: 1,
                         }}
                         title="拖动调整主视频出点 (longVideoEnd)"
                       />
@@ -1207,6 +1976,427 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                   </div>
                 );
               })()}
+
+              {/* 底层：副视频轨道条（非单屏排版自动显示：开场 + 正文循环/多片段拖拽拉长 + 收尾） */}
+              {showShortTrack &&
+                (() => {
+                  const loopSpec = spec.short.loop;
+                  const shortExtras = spec.short.extraClips || [];
+                  const hasShortMulti = shortExtras.length > 0;
+                  const loopStartSec = introSec;
+                  const loopEndSec = Math.max(loopStartSec, safeDuration - outroSec);
+                  const loopTotalSec = Math.max(0.1, loopEndSec - loopStartSec);
+                  const shortSnipDur = Math.max(
+                    0.2,
+                    loopSpec.snippetDur ?? (loopSpec.info?.durationSec || 5)
+                  );
+                  const shortDropProps = {
+                    onDragOver: (e: React.DragEvent<HTMLDivElement>) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      if (!isShortTrackDragOver) setIsShortTrackDragOver(true);
+                    },
+                    onDragLeave: (e: React.DragEvent<HTMLDivElement>) => {
+                      e.stopPropagation();
+                      setIsShortTrackDragOver(false);
+                    },
+                    onDrop: (e: React.DragEvent<HTMLDivElement>) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      setIsShortTrackDragOver(false);
+                      const dropped = api.pathsFromDroppedFiles(e.dataTransfer.files);
+                      if (dropped.length > 0) {
+                        appendShortExtraPaths(dropped);
+                      }
+                    },
+                  };
+
+                  const shortPalette = [
+                    { bg: 'rgba(20, 184, 166, 0.28)', border: 'rgba(45, 212, 191, 0.6)', tx: '#ccfbf1' },
+                    { bg: 'rgba(16, 185, 129, 0.28)', border: 'rgba(52, 211, 153, 0.6)', tx: '#d1fae5' },
+                    { bg: 'rgba(6, 182, 212, 0.28)', border: 'rgba(34, 211, 238, 0.6)', tx: '#cffafe' },
+                    { bg: 'rgba(139, 92, 246, 0.28)', border: 'rgba(167, 139, 250, 0.6)', tx: '#ede9fe' },
+                  ];
+
+                  const dragShortSeg =
+                    dragState?.kind === 'clip-dur' && dragState.target === 'short'
+                      ? dragState
+                      : null;
+
+                  // 构造多片段块（如有）
+                  const multiBlocks: Array<{
+                    key: string;
+                    start: number;
+                    end: number;
+                    segIdx: number;
+                    extraIdx: number;
+                    isLastSeg: boolean;
+                    label: string;
+                    name: string;
+                    isGhost: boolean;
+                  }> = [];
+
+                  if (hasShortMulti) {
+                    const multiMode = spec.short.multiMode || 'last-loop';
+                    const segs = [
+                      {
+                        id: '__short_primary__',
+                        extraIdx: -1,
+                        label: '段1',
+                        name: activeRow.shortLoop.split(/[\\/]/).pop() || '段1',
+                        dur:
+                          dragShortSeg?.segIdx === 0
+                            ? dragShortSeg.draftDur
+                            : Math.max(0.2, loopSpec.playDuration ?? shortSnipDur),
+                      },
+                      ...shortExtras.map((ec, idx) => ({
+                        id: ec.id,
+                        extraIdx: idx,
+                        label: `段${idx + 2}`,
+                        name: ec.path.split(/[\\/]/).pop() || `段${idx + 2}`,
+                        dur:
+                          dragShortSeg?.segIdx === idx + 1
+                            ? dragShortSeg.draftDur
+                            : Math.max(0.2, ec.playDuration ?? ec.snippetDur),
+                      })),
+                    ];
+                    let cursor = loopStartSec;
+                    let round = 0;
+                    while (cursor < loopEndSec - 0.02 && multiBlocks.length < 40) {
+                      if (multiMode === 'last-loop' && round > 0) {
+                        const lastSeg = segs[segs.length - 1];
+                        multiBlocks.push({
+                          key: `short-ghost-last-${round}`,
+                          start: cursor,
+                          end: loopEndSec,
+                          segIdx: segs.length - 1,
+                          extraIdx: -1,
+                          isLastSeg: true,
+                          label: `↻ ${lastSeg.label}循环`,
+                          name: `${lastSeg.name} (循环补满)`,
+                          isGhost: true,
+                        });
+                        break;
+                      }
+                      for (let i = 0; i < segs.length && cursor < loopEndSec - 0.02; i++) {
+                        const seg = segs[i];
+                        const isLastInSeq = i === segs.length - 1;
+                        const forceFillLast =
+                          multiMode === 'last-loop' &&
+                          isLastInSeq &&
+                          !(dragShortSeg?.segIdx === i);
+                        const segEnd = forceFillLast
+                          ? loopEndSec
+                          : Math.min(loopEndSec, cursor + seg.dur);
+                        multiBlocks.push({
+                          key: `s-${seg.id}-r${round}`,
+                          start: cursor,
+                          end: segEnd,
+                          segIdx: i,
+                          extraIdx: round === 0 ? seg.extraIdx : -1,
+                          isLastSeg: isLastInSeq,
+                          label: round === 0 ? seg.label : `↻ ${seg.label}`,
+                          name: seg.name,
+                          isGhost: round > 0,
+                        });
+                        cursor = segEnd;
+                      }
+                      round++;
+                    }
+                  }
+
+                  // 单片段循环虚线刻度
+                  const singleCycleMarkers: number[] = [];
+                  if (
+                    !hasShortMulti &&
+                    activeRow.shortLoop &&
+                    !loopSpec.info?.isImage &&
+                    shortSnipDur >= 0.5 &&
+                    loopTotalSec > shortSnipDur + 0.05
+                  ) {
+                    for (let tMark = shortSnipDur; tMark < loopTotalSec - 0.1; tMark += shortSnipDur) {
+                      singleCycleMarkers.push((tMark / loopTotalSec) * 100);
+                      if (singleCycleMarkers.length >= 24) break;
+                    }
+                  }
+
+                  const loopLeftPx = timeToPx(loopStartSec, safeDuration, laneWidth);
+                  const loopRightPx = timeToPx(loopEndSec, safeDuration, laneWidth);
+                  const loopWidthPx = Math.max(12, loopRightPx - loopLeftPx);
+                  const shortModeTag = loopSpec.loopMode === 'pingpong' ? '往返乒乓' : '自动循环';
+
+                  return (
+                    <div
+                      {...shortDropProps}
+                      onClick={(e) => {
+                        const rect = e.currentTarget.getBoundingClientRect();
+                        onSeek(
+                          roundTimelineSec(pxToTime(e.clientX - rect.left, safeDuration, rect.width))
+                        );
+                      }}
+                      style={{
+                        height: 28,
+                        position: 'relative',
+                        borderBottom: '1px solid rgba(148, 163, 184, 0.08)',
+                        background: isShortTrackDragOver
+                          ? 'rgba(45, 212, 191, 0.22)'
+                          : 'rgba(15, 23, 42, 0.42)',
+                        outline: isShortTrackDragOver ? '1px dashed #2dd4bf' : 'none',
+                      }}
+                    >
+                      {/* 前置开场段 */}
+                      {introSec > 0.05 && (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            left: 0,
+                            width: Math.max(10, timeToPx(introSec, safeDuration, laneWidth) - 1),
+                            top: 4,
+                            height: 20,
+                            borderRadius: 4,
+                            background: 'rgba(168, 85, 247, 0.26)',
+                            border: '1px solid rgba(192, 132, 252, 0.55)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            padding: '0 5px',
+                            overflow: 'hidden',
+                            boxSizing: 'border-box',
+                          }}
+                          title={`前置开场 (${introSec.toFixed(1)}s)`}
+                        >
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              color: '#e9d5ff',
+                              fontWeight: 600,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              pointerEvents: 'none',
+                            }}
+                          >
+                            开场 {introSec.toFixed(1)}s
+                          </span>
+                        </div>
+                      )}
+
+                      {/* 正文：多片段色块或单片段循环条 */}
+                      {hasShortMulti ? (
+                        multiBlocks.map((blk) => {
+                          const leftPx = timeToPx(blk.start, safeDuration, laneWidth);
+                          const rightPx = timeToPx(blk.end, safeDuration, laneWidth);
+                          const wPx = Math.max(10, rightPx - leftPx - 1);
+                          const pal = shortPalette[blk.segIdx % shortPalette.length];
+                          const durText = (blk.end - blk.start).toFixed(1);
+                          return (
+                            <div
+                              key={blk.key}
+                              style={{
+                                position: 'absolute',
+                                left: leftPx,
+                                width: wPx,
+                                top: 4,
+                                height: 20,
+                                borderRadius: 4,
+                                background: blk.isGhost ? 'rgba(245, 158, 11, 0.12)' : pal.bg,
+                                border: blk.isGhost
+                                  ? '1px dashed rgba(251, 191, 36, 0.45)'
+                                  : `1px solid ${pal.border}`,
+                                display: 'flex',
+                                alignItems: 'center',
+                                justifyContent: 'space-between',
+                                padding: blk.isGhost ? '0 4px' : '0 0 0 4px',
+                                overflow: 'hidden',
+                                boxSizing: 'border-box',
+                              }}
+                              title={`${blk.label}: ${blk.name} (${blk.start.toFixed(1)}s – ${blk.end.toFixed(1)}s, 共 ${durText}s)${blk.isGhost ? '' : '；拖动右边缘拉长/缩短循环停留秒数，双击重置'}`}
+                            >
+                              <span
+                                style={{
+                                  fontSize: 9.5,
+                                  color: blk.isGhost ? '#fde68a' : pal.tx,
+                                  fontWeight: blk.isGhost ? 400 : 600,
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                  pointerEvents: 'none',
+                                  flex: 1,
+                                }}
+                              >
+                                {wPx > 52 ? `${blk.label} · ${durText}s` : blk.label}
+                              </span>
+                              {blk.extraIdx >= 0 && wPx > 36 && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    const next = shortExtraClips.filter(
+                                      (_, i) => i !== blk.extraIdx
+                                    );
+                                    onUpdateRow(activeRow.id, { shortExtraClips: next });
+                                  }}
+                                  style={{
+                                    width: 14,
+                                    height: 14,
+                                    padding: 0,
+                                    border: 'none',
+                                    borderRadius: 3,
+                                    background: 'rgba(15, 23, 42, 0.45)',
+                                    color: '#cbd5e1',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    justifyContent: 'center',
+                                    flexShrink: 0,
+                                    marginRight: 2,
+                                    transform: 'none',
+                                  }}
+                                  title={`移除 ${blk.label} (${blk.name})`}
+                                >
+                                  <X size={9} />
+                                </button>
+                              )}
+                              {!blk.isGhost && (
+                                <div
+                                  onPointerDown={(e) =>
+                                    startClipDurDrag(
+                                      e,
+                                      'short',
+                                      blk.segIdx,
+                                      blk.isLastSeg,
+                                      blk.start,
+                                      blk.end - blk.start
+                                    )
+                                  }
+                                  onClick={(e) => e.stopPropagation()}
+                                  onDoubleClick={(e) => {
+                                    e.stopPropagation();
+                                    if (blk.segIdx === 0) {
+                                      onUpdateRow(activeRow.id, { shortLoopPlayDuration: null });
+                                    } else {
+                                      const next = shortExtraClips.map((c, i) =>
+                                        i === blk.segIdx - 1 ? { ...c, playDuration: null } : c
+                                      );
+                                      onUpdateRow(activeRow.id, { shortExtraClips: next });
+                                    }
+                                  }}
+                                  style={{
+                                    width: 6,
+                                    height: '100%',
+                                    cursor: 'ew-resize',
+                                    background: pal.border,
+                                    flexShrink: 0,
+                                  }}
+                                  title="拖动右边缘拉长/缩短本段循环秒数；双击恢复素材原长"
+                                />
+                              )}
+                            </div>
+                          );
+                        })
+                      ) : (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            left: loopLeftPx,
+                            width: loopWidthPx,
+                            top: 4,
+                            height: 20,
+                            borderRadius: 4,
+                            background: activeRow.shortLoop
+                              ? 'rgba(20, 184, 166, 0.2)'
+                              : 'rgba(148, 163, 184, 0.08)',
+                            border: activeRow.shortLoop
+                              ? '1px solid rgba(45, 212, 191, 0.45)'
+                              : '1px dashed rgba(148, 163, 184, 0.25)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            padding: '0 6px',
+                            overflow: 'hidden',
+                            boxSizing: 'border-box',
+                          }}
+                          title={
+                            activeRow.shortLoop
+                              ? `副视频 ${shortSnipDur.toFixed(1)}s（${shortModeTag}至 ${loopTotalSec.toFixed(1)}s）；点左侧 + 或拖入视频可追加多片段`
+                              : '待选副视频（点左侧 + 或直接拖入视频）'
+                          }
+                        >
+                          {singleCycleMarkers.map((pct, idx) => (
+                            <div
+                              key={idx}
+                              style={{
+                                position: 'absolute',
+                                left: `${pct}%`,
+                                top: 2,
+                                bottom: 2,
+                                borderLeft: '1px dashed rgba(45, 212, 191, 0.45)',
+                                pointerEvents: 'none',
+                              }}
+                            />
+                          ))}
+                          <span
+                            style={{
+                              fontSize: 10,
+                              color: activeRow.shortLoop ? '#99f6e4' : '#64748b',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              pointerEvents: 'none',
+                              position: 'relative',
+                              zIndex: 1,
+                            }}
+                          >
+                            {activeRow.shortLoop
+                              ? loopSpec.info?.isImage
+                                ? `副图片 (${loopTotalSec.toFixed(1)}s)`
+                                : loopTotalSec > shortSnipDur + 0.05
+                                ? `副视频 ${shortSnipDur.toFixed(1)}s ↻ ${shortModeTag}至 ${loopTotalSec.toFixed(1)}s`
+                                : `副视频 (${shortSnipDur.toFixed(1)}s)`
+                              : '待选副视频（点左侧 + 或拖入视频）'}
+                          </span>
+                        </div>
+                      )}
+
+                      {/* 后置收尾段 */}
+                      {outroSec > 0.05 && (
+                        <div
+                          style={{
+                            position: 'absolute',
+                            left: timeToPx(loopEndSec, safeDuration, laneWidth) + 1,
+                            width: Math.max(
+                              10,
+                              laneWidth - timeToPx(loopEndSec, safeDuration, laneWidth) - 1
+                            ),
+                            top: 4,
+                            height: 20,
+                            borderRadius: 4,
+                            background: 'rgba(244, 63, 94, 0.24)',
+                            border: '1px solid rgba(251, 113, 133, 0.55)',
+                            display: 'flex',
+                            alignItems: 'center',
+                            padding: '0 5px',
+                            overflow: 'hidden',
+                            boxSizing: 'border-box',
+                          }}
+                          title={`后置收尾 (${outroSec.toFixed(1)}s)`}
+                        >
+                          <span
+                            style={{
+                              fontSize: 9.5,
+                              color: '#fecdd3',
+                              fontWeight: 600,
+                              whiteSpace: 'nowrap',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              pointerEvents: 'none',
+                            }}
+                          >
+                            收尾 {outroSec.toFixed(1)}s
+                          </span>
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
 
               {layers.length === 0 && (
                 <div
@@ -1219,7 +2409,7 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                     color: '#475569',
                   }}
                 >
-                  暂无覆层，可在右侧「覆层」面板点击 + 添加文字卡、邀约卡或媒体素材
+                  暂无图层，可在右侧「图层」页点击 + 添加文字卡、邀约卡或图片
                 </div>
               )}
 

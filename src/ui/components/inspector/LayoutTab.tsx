@@ -1,5 +1,5 @@
 import React from 'react';
-import { Shuffle } from 'lucide-react';
+import { Pencil, RefreshCw, Save, Shuffle, Trash2 } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
 import * as api from '../../api/index.js';
@@ -157,6 +157,7 @@ const ModeWireframe: React.FC<{ mode: TabLayout }> = ({ mode }) => {
 export const LayoutTab: React.FC = () => {
   const {
     project,
+    customGridPresets,
     activeTabId,
     activeRowId,
     selectedRowIds,
@@ -176,6 +177,7 @@ export const LayoutTab: React.FC = () => {
   } = useStore(
     useShallow((s) => ({
       project: s.project,
+      customGridPresets: s.customGridPresets,
       activeTabId: s.activeTabId,
       activeRowId: s.activeRowId,
       selectedRowIds: s.selectedRowIds,
@@ -196,9 +198,52 @@ export const LayoutTab: React.FC = () => {
   );
 
   const [flashNote, flash] = useFlashNote(2500);
+  const [lastCustomPresetId, setLastCustomPresetId] = React.useState<string | null>(null);
+  const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
 
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const activeRow = currentTab?.rows.find((r) => r.id === activeRowId) || currentTab?.rows[0];
+
+  // 多格预设匹配（合并全局跨工程自定义布局与当前工程内残留的自定义布局）
+  const customPresets = React.useMemo(() => {
+    const map = new Map<string, (typeof customGridPresets)[number]>();
+    for (const gp of customGridPresets || []) {
+      if (gp?.id) map.set(gp.id, gp);
+    }
+    for (const gp of project.customGridPresets || []) {
+      if (gp?.id && !map.has(gp.id)) map.set(gp.id, gp);
+    }
+    return Array.from(map.values());
+  }, [customGridPresets, project.customGridPresets]);
+
+  const effectiveGridTree: GridNode =
+    activeRow?.gridLayout || currentTab?.gridLayout || DEFAULT_GRID_LAYOUT;
+  const allGridPresets = React.useMemo(
+    () => [...BUILTIN_GRID_PRESETS, ...customPresets],
+    [customPresets]
+  );
+  const activeTreeJson = JSON.stringify(effectiveGridTree);
+  const matchedGridPreset = allGridPresets.find(
+    (p) => JSON.stringify(p.tree) === activeTreeJson
+  );
+  const isMatchedCustom = Boolean(
+    matchedGridPreset &&
+      !matchedGridPreset.isBuiltin &&
+      customPresets.some((p) => p.id === matchedGridPreset.id)
+  );
+  const matchedCustomId = isMatchedCustom && matchedGridPreset ? matchedGridPreset.id : null;
+
+  React.useEffect(() => {
+    if (matchedCustomId) {
+      setLastCustomPresetId(matchedCustomId);
+    }
+  }, [matchedCustomId]);
+
+  React.useEffect(() => {
+    if (!confirmDeleteId) return;
+    const timer = window.setTimeout(() => setConfirmDeleteId(null), 3000);
+    return () => window.clearTimeout(timer);
+  }, [confirmDeleteId]);
 
   if (!activeRow || !currentTab) {
     return <IxEmpty>请在左侧选择一行任务</IxEmpty>;
@@ -208,8 +253,6 @@ export const LayoutTab: React.FC = () => {
   const effectiveLayout: TabLayout = activeRow.layout || currentTab.layout || 'split2';
   const effectiveCanvasRatio: CanvasRatio =
     activeRow.canvasRatio || currentTab.canvasRatio || defaults.canvasRatio || '9:16';
-  const effectiveGridTree: GridNode =
-    activeRow.gridLayout || currentTab.gridLayout || DEFAULT_GRID_LAYOUT;
 
   const isRowCustomLayout = Boolean(activeRow.layout || activeRow.gridLayout);
   const isRowCustomRatio = activeRow.canvasRatio != null;
@@ -364,14 +407,24 @@ export const LayoutTab: React.FC = () => {
     pipSwapVideos: activeRow.pipSwapVideos ?? null,
   });
 
-  // 多格预设匹配
-  const customPresets = project.customGridPresets || [];
-  const allGridPresets = [...BUILTIN_GRID_PRESETS, ...customPresets];
-  const activeTreeJson = JSON.stringify(effectiveGridTree);
-  const matchedGridPreset = allGridPresets.find(
-    (p) => JSON.stringify(p.tree) === activeTreeJson
-  );
   const { cells: gridCells } = resolveGridTree(effectiveGridTree, canvasW, canvasH);
+  const lastCustomPreset = lastCustomPresetId
+    ? customPresets.find((p) => p.id === lastCustomPresetId) || null
+    : null;
+
+  const handleSaveNewGridPreset = async () => {
+    const name = await showPrompt({
+      title: '存为多格排版预设',
+      message: '将当前画布上的切割线比例与多格子排布保存为预设模板：',
+      defaultValue: '自定义多格排版',
+      placeholder: '请输入预设模板名称...',
+      confirmText: '保存预设',
+    });
+    if (name && name.trim()) {
+      saveCustomGridPreset(name.trim(), effectiveGridTree);
+      flash(`已保存预设「${name.trim()}」`);
+    }
+  };
 
   const renameGridPreset = async (cp: { id: string; name: string }) => {
     const name = await showPrompt({
@@ -386,66 +439,6 @@ export const LayoutTab: React.FC = () => {
       flash(`已重命名为「${name.trim()}」`);
     }
   };
-
-  const isMatchedCustom = Boolean(matchedGridPreset && !matchedGridPreset.isBuiltin && customPresets.some((p) => p.id === matchedGridPreset.id));
-
-  const gridPresetMenuItems: IxMenuItem[] = [
-    {
-      key: 'save-grid-preset',
-      label: '保存为新预设',
-      onClick: async () => {
-        const name = await showPrompt({
-          title: '存为多格排版预设',
-          message: '将当前画布上的切割线比例与多格子排布保存为预设模板：',
-          defaultValue: '自定义多格排版',
-          placeholder: '请输入预设模板名称...',
-          confirmText: '保存预设',
-        });
-        if (name && name.trim()) {
-          saveCustomGridPreset(name.trim(), effectiveGridTree);
-          flash(`已保存预设「${name.trim()}」`);
-        }
-      },
-    },
-    ...(isMatchedCustom && matchedGridPreset
-      ? [
-          {
-            key: 'rename-current-grid',
-            label: `重命名当前预设「${matchedGridPreset.name}」`,
-            onClick: () => renameGridPreset(matchedGridPreset),
-          },
-        ]
-      : []),
-    ...customPresets.flatMap((cp, idx) => [
-      {
-        key: `rename-grid-${cp.id}`,
-        label: `重命名: ${cp.name}`,
-        separatorBefore: idx === 0,
-        onClick: () => renameGridPreset(cp),
-      },
-      ...(matchedGridPreset
-        ? []
-        : [
-            {
-              key: `overwrite-grid-${cp.id}`,
-              label: `用当前排版覆盖: ${cp.name}`,
-              onClick: () => {
-                overwriteCustomGridPreset(cp.id, effectiveGridTree);
-                flash(`已用当前排版覆盖预设「${cp.name}」`);
-              },
-            },
-          ]),
-      {
-        key: `del-grid-${cp.id}`,
-        label: `删除: ${cp.name}`,
-        danger: true,
-        onClick: () => {
-          deleteCustomGridPreset(cp.id);
-          flash(`已删除预设「${cp.name}」`);
-        },
-      },
-    ]),
-  ];
 
   const footerMenuItems: IxMenuItem[] = [
     {
@@ -942,10 +935,72 @@ export const LayoutTab: React.FC = () => {
               ]}
               onChange={(id) => {
                 const found = allGridPresets.find((p) => p.id === id);
-                if (found) applyGridTree(found.tree);
+                if (found) {
+                  applyGridTree(found.tree);
+                  setLastCustomPresetId(found.isBuiltin ? null : found.id);
+                  setConfirmDeleteId(null);
+                }
               }}
             />
-            <IxMenu items={gridPresetMenuItems} title="预设操作" />
+            {isMatchedCustom && matchedGridPreset ? (
+              <>
+                <IxButton
+                  variant="icon"
+                  title={`重命名「${matchedGridPreset.name}」`}
+                  onClick={() => renameGridPreset(matchedGridPreset)}
+                >
+                  <Pencil size={13} />
+                </IxButton>
+                {confirmDeleteId === matchedGridPreset.id ? (
+                  <IxButton
+                    variant="danger"
+                    title="再次点击确认删除"
+                    onClick={() => {
+                      deleteCustomGridPreset(matchedGridPreset.id);
+                      if (lastCustomPresetId === matchedGridPreset.id) {
+                        setLastCustomPresetId(null);
+                      }
+                      setConfirmDeleteId(null);
+                      flash(`已删除预设「${matchedGridPreset.name}」`);
+                    }}
+                  >
+                    确认删
+                  </IxButton>
+                ) : (
+                  <IxButton
+                    variant="icon"
+                    className="is-danger"
+                    title={`删除「${matchedGridPreset.name}」`}
+                    onClick={() => setConfirmDeleteId(matchedGridPreset.id)}
+                  >
+                    <Trash2 size={13} />
+                  </IxButton>
+                )}
+              </>
+            ) : (
+              <>
+                <IxButton
+                  variant="icon"
+                  className={!matchedGridPreset ? 'is-active' : undefined}
+                  title={!matchedGridPreset ? '保存当前排版为新预设' : '另存为自定义预设'}
+                  onClick={handleSaveNewGridPreset}
+                >
+                  <Save size={13} />
+                </IxButton>
+                {!matchedGridPreset && lastCustomPreset && (
+                  <IxButton
+                    variant="icon"
+                    title={`覆盖更新「${lastCustomPreset.name}」`}
+                    onClick={() => {
+                      overwriteCustomGridPreset(lastCustomPreset.id, effectiveGridTree);
+                      flash(`已覆盖更新预设「${lastCustomPreset.name}」`);
+                    }}
+                  >
+                    <RefreshCw size={12} />
+                  </IxButton>
+                )}
+              </>
+            )}
           </IxRow>
 
           <IxRow label="翻转">

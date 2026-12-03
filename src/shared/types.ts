@@ -51,6 +51,11 @@ export interface Row {
   longVideo: string; // 绝对路径
   longVideoStart?: number | null; // 主视频截取起始秒 (默认 0/null)
   longVideoEnd?: number | null; // 主视频截取结束秒 (null = 播放到结尾)
+  longPlayDuration?: number | null; // 主视频第 1 段持续播放/循环秒数（多片段拼接模式下留空 = 播完整段）
+  longExtraClips?: ShortExtraClip[] | null; // 主视频多片段拼接延续列表（排在第 1 段 longVideo 之后接力播放）
+  longMultiMode?: ShortMultiMode | null; // 主视频多片段循环模式：'all-loop' (默认整组大循环) | 'last-loop' (末段循环到底)
+  longTransitionType?: ShortTransitionType | null; // 主视频多段交界过渡：'none' (默认直接硬切) | 'fade' (柔和叠化)
+  longTransitionDuration?: number | null; // 主视频多段交界过渡时长 (秒，默认 0.3s)
   longPosition: 'top' | 'bottom' | null;
   longFraming: Framing;
   longVolume: number | null; // 0–2, 1 = 100%, null = 默认
@@ -535,7 +540,7 @@ export interface TextCardLayer extends LayerBase {
   borderAnimSpeed?: number;
   feather?: {
     enabled: boolean;
-    dir: 'bottom' | 'top' | 'left' | 'right' | 'radial' | 'top-bottom';
+    dir: 'bottom' | 'top' | 'left' | 'right' | 'radial' | 'top-bottom' | 'left-right';
     start: number; // 0..100 实体边界百分比
     end: number;   // 0..100 全透明边界百分比
   };
@@ -684,6 +689,23 @@ export type Layer = TextCardLayer | WaCardLayer | MediaLayer;
 /** 需要预渲染为整帧透明 PNG 的图层（文字卡 / 邀约卡） */
 export type StillLayer = TextCardLayer | WaCardLayer;
 
+export type PresetStyleGroupId =
+  | 'solid-border'
+  | 'gradient'
+  | 'viral-nobox'
+  | 'editorial-luxury'
+  | 'glass-clean'
+  | 'inline-strip';
+
+export interface PresetStyleGroupMeta {
+  id: PresetStyleGroupId;
+  label: string;
+  shortLabel: string;
+  icon: string;
+  accent: string;
+  description: string;
+}
+
 export interface Preset {
   id: string;
   name: string;
@@ -691,6 +713,8 @@ export interface Preset {
   updatedAt: string;
   isBuiltin?: boolean; // true = 官方系统预设, false/undefined = 个人自定义预设
   category?: string; // 模板分类/分组：如 "李阳", "文文", "小夏", "齐心", "郝娜", "官方精选" 或自定义名称
+  styleGroup?: PresetStyleGroupId; // 风格系列二级分类（经典纯色边框 / 流光渐变 / 无框羽化 / 杂志衬线高奢 / 毛玻璃清透 / Ins连体条）
+  tags?: string[]; // 语义风格标签（用于搜索与快速筛选，如 纯色 / 渐变 / 边框 / 无框 / 衬线 / 毛玻璃 / 连体）
   layoutTag?: string; // 适用布局标签：'grid' (五格/六格), 'split2' (上下双分屏), 'split3' (T型三分屏), 'duet' (左右对播), 'pip' (画中画), 'all' (通用)
   order?: number; // 排序权重
 }
@@ -754,6 +778,20 @@ export interface RenderSpec {
     padEndSec?: number; // 后置收尾期间，主视频在结尾定格等待时长
     trimStart?: number | null; // 主视频截取起始秒
     trimEnd?: number | null; // 主视频截取结束秒
+    snippetDur?: number; // 第 1 段截取后的自然时长
+    playDuration?: number | null; // 第 1 段在多片段中的播放/循环时长
+    extraClips?: Array<
+      ClipSpec & {
+        id: string;
+        snippetDur: number;
+        playDuration?: number | null;
+        trimStart?: number | null;
+        trimEnd?: number | null;
+      }
+    >;
+    multiMode?: ShortMultiMode;
+    transitionType?: ShortTransitionType;
+    transitionDuration?: number;
   };
   short: {
     slot: SlotSpec;

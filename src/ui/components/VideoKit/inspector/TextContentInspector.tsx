@@ -1,11 +1,10 @@
-import React, { useMemo, useState } from 'react';
+import React, { useState } from 'react';
 import { Plus, Search, Trash2 } from 'lucide-react';
-import { useShallow } from 'zustand/react/shallow';
-import { useStore } from '../../../store/index.js';
 import { TextCardLayer, TextShadowSpec } from '../../../../shared/types.js';
 import { ALL_FONTS } from '../../../../shared/fonts.js';
 import { FontPickerModal } from '../FontPickerModal.js';
 import { RichTextEditor } from '../RichTextEditor.js';
+import { shortColorLabel } from '../../layer-editor/editScope.js';
 import {
   IxButton,
   IxColor,
@@ -84,12 +83,6 @@ export const TextContentInspector: React.FC<TextContentInspectorProps> = ({
   updateRow,
 }) => {
   const [showFontModal, setShowFontModal] = useState(false);
-  const { project, activeTabId } = useStore(
-    useShallow((s) => ({
-      project: s.project,
-      activeTabId: s.activeTabId,
-    }))
-  );
 
   const pLeft = textLayer.padLeft ?? textLayer.paddingX ?? 40;
   const pRight = textLayer.padRight ?? textLayer.paddingX ?? 40;
@@ -106,20 +99,6 @@ export const TextContentInspector: React.FC<TextContentInspectorProps> = ({
   const currentTextVal =
     rowSlotText && rowSlotText.trim() !== '' ? rowSlotText : textLayer.defaultText || '';
 
-  const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
-  const maxHardLines = useMemo(() => {
-    let maxLines = (currentTextVal || '').split(/\r?\n/).length;
-    const rows = currentTab?.rows || [];
-    for (const row of rows) {
-      const raw = textLayer.fixedText
-        ? textLayer.defaultText || ''
-        : row.texts?.[slotKey] || textLayer.defaultText || '';
-      const count = raw.split(/\r?\n/).length;
-      if (count > maxLines) maxLines = count;
-    }
-    return Math.min(4, Math.max(1, maxLines));
-  }, [currentTextVal, currentTab?.rows, textLayer.fixedText, textLayer.defaultText, slotKey]);
-
   const updateTextContent = (nextText: string) => {
     if (!textLayer.fixedText && activeRow) {
       updateRow(activeRow.id, {
@@ -134,7 +113,7 @@ export const TextContentInspector: React.FC<TextContentInspectorProps> = ({
   };
 
   const fontShort = (font.family || 'Arial').split(',')[0].replace(/['"]/g, '').trim() || 'Arial';
-  const summary = `${fontShort} · ${font.size ?? 52}px`;
+  const summary = `${fontShort} · ${font.size ?? 52}px · ${shortColorLabel(font.color)}`;
 
   return (
     <>
@@ -223,35 +202,6 @@ export const TextContentInspector: React.FC<TextContentInspectorProps> = ({
           onChange={(size) => onUpdate({ font: { ...font, size } })}
         />
 
-        <IxSubLabel>分行字号</IxSubLabel>
-        {maxHardLines <= 1 ? (
-          <IxNote>文案用回车分成多行后，可分别设置每行字号（对整批生效）</IxNote>
-        ) : (
-          <>
-            {Array.from({ length: maxHardLines }, (_, i) => (
-              <IxSlider
-                key={i}
-                label={`第 ${i + 1} 行`}
-                value={Math.round((textLayer.lineScales?.[i] ?? 1) * 100)}
-                min={50}
-                max={200}
-                step={5}
-                defaultValue={100}
-                unit="%"
-                onChange={(val) => {
-                  const next = Array.from(
-                    { length: maxHardLines },
-                    (_, idx) => textLayer.lineScales?.[idx] ?? 1
-                  );
-                  next[i] = Number((val / 100).toFixed(2));
-                  onUpdate({ lineScales: next });
-                }}
-              />
-            ))}
-            <IxNote>自动缩放会按比例同时缩小各行</IxNote>
-          </>
-        )}
-
         <IxRow
           label="颜色"
           onReset={() => onUpdate({ font: { ...font, color: '#ffffff' } })}
@@ -339,17 +289,6 @@ export const TextContentInspector: React.FC<TextContentInspectorProps> = ({
             onChange={(verticalAlign) => onUpdate({ verticalAlign })}
           />
         </IxRow>
-
-        <IxSlider
-          label="字间距"
-          value={font.letterSpacing ?? 0}
-          min={-20}
-          max={20}
-          step={0.5}
-          defaultValue={0}
-          unit="px"
-          onChange={(letterSpacing) => onUpdate({ font: { ...font, letterSpacing } })}
-        />
 
         <IxSlider
           label="行距"

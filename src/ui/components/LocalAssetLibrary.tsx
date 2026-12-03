@@ -8,7 +8,7 @@ import type { StickerMediaPayload } from './StickerLibraryDrawer.js';
  * （全局保存在 settings.json，跨项目共享），点击缩略图即可作为覆层素材添加到当前画布。
  */
 
-const IMG_EXTS = ['.png', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg'];
+const IMG_EXTS = ['.png', '.apng', '.jpg', '.jpeg', '.webp', '.gif', '.bmp', '.svg'];
 const VID_EXTS = ['.mp4', '.mov', '.webm', '.m4v', '.mkv'];
 const ALL_EXTS = [...IMG_EXTS, ...VID_EXTS];
 const PAGE_SIZE = 80;
@@ -191,7 +191,7 @@ export const LocalAssetLibrary: React.FC<LocalAssetLibraryProps> = ({ query, onA
               root,
               rel,
               isVideo: VID_EXTS.includes(ext),
-              isGif: ext === '.gif',
+              isGif: ext === '.gif' || ext === '.apng',
               isPinned: false,
             });
           }
@@ -233,7 +233,7 @@ export const LocalAssetLibrary: React.FC<LocalAssetLibraryProps> = ({ query, onA
         root: fromFolder ? fromFolder.root : '',
         rel: fromFolder ? fromFolder.rel : baseNameOf(p),
         isVideo: VID_EXTS.includes(ext),
-        isGif: ext === '.gif',
+        isGif: ext === '.gif' || ext === '.apng',
         isPinned: true,
       });
     }
@@ -785,7 +785,7 @@ export const LocalAssetLibrary: React.FC<LocalAssetLibraryProps> = ({ query, onA
                       pointerEvents: 'none',
                     }}
                   >
-                    {it.isVideo ? '视频' : 'GIF'}
+                    {it.isVideo ? '视频' : extOf(it.path) === '.apng' ? 'APNG' : 'GIF'}
                   </span>
                 )}
                 <AssetThumb item={it} />

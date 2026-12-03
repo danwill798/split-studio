@@ -141,17 +141,28 @@ export const MediaTab: React.FC = () => {
   const longVolPct = Math.round(effLongVol * 100);
   const longEnhance: VideoEnhanceOptions =
     activeRow.longEnhance ?? defaults.longEnhance ?? { mode: 'none' };
+  const longExtraClips = Array.isArray(activeRow.longExtraClips) ? activeRow.longExtraClips : [];
+  const hasLongExtraClips = longExtraClips.length > 0;
   const isLongTrimmed =
     (activeRow.longVideoStart != null && activeRow.longVideoStart > 0) ||
     (activeRow.longVideoEnd != null &&
       activeRow.longVideoEnd > (activeRow.longVideoStart || 0));
-  const longTrimSummary = isLongTrimmed
-    ? `${activeRow.longVideoStart ?? 0}–${
-        activeRow.longVideoEnd ?? (longDur ? longDur.toFixed(1) : '结尾')
-      }s`
-    : longDur && longDur > 0
-    ? `完整 ${longDur.toFixed(1)}s`
-    : '完整原片';
+  const longSnipStart = activeRow.longVideoStart ?? 0;
+  const longSnipEnd =
+    activeRow.longVideoEnd != null && activeRow.longVideoEnd > longSnipStart
+      ? activeRow.longVideoEnd
+      : longDur;
+  const longSnipDur = longSnipEnd !== undefined ? longSnipEnd - longSnipStart : undefined;
+  const longTrimSummary = (() => {
+    const base = isLongTrimmed
+      ? `${activeRow.longVideoStart ?? 0}–${
+          activeRow.longVideoEnd ?? (longDur ? longDur.toFixed(1) : '结尾')
+        }s`
+      : longDur && longDur > 0
+      ? `${longDur.toFixed(1)}s`
+      : '完整原片';
+    return `${base}${hasLongExtraClips ? ` · 共${longExtraClips.length + 1}段` : ''}`;
+  })();
 
   const updateLongFraming = (patch: Partial<Framing>) => {
     updateRow(activeRow.id, { longFraming: { ...longFraming, ...patch } });
@@ -366,6 +377,21 @@ export const MediaTab: React.FC = () => {
     }
   };
 
+  const handleAddLongExtraClips = async () => {
+    const picked = await api.pickFiles({ kind: 'video', multiple: true });
+    if (!picked || picked.length === 0) return;
+    const added = picked.map((p, idx) => ({
+      id: `lc-${Date.now()}-${idx}`,
+      path: p,
+      trimStart: null,
+      trimEnd: null,
+    }));
+    updateRow(activeRow.id, {
+      longExtraClips: [...longExtraClips, ...added],
+    });
+    probePaths(picked);
+  };
+
   const handleAddExtraClips = async () => {
     const picked = await api.pickFiles({ kind: 'video', multiple: true });
     if (!picked || picked.length === 0) return;
@@ -491,6 +517,11 @@ export const MediaTab: React.FC = () => {
                       longEnhance: { mode: 'none' },
                       longVideoStart: null,
                       longVideoEnd: null,
+                      longPlayDuration: null,
+                      longExtraClips: [],
+                      longMultiMode: null,
+                      longTransitionType: null,
+                      longTransitionDuration: null,
                     });
                     flash('已重置主视频参数');
                   },
@@ -553,9 +584,9 @@ export const MediaTab: React.FC = () => {
           </IxRow>
         </IxDisclosure>
 
-        <IxDisclosure id="main-trim" title="截取" summary={longTrimSummary}>
+        <IxDisclosure id="main-trim" title="截取与拼接" summary={longTrimSummary}>
           <IxTrimControl
-            label="主视频片段截取"
+            label={hasLongExtraClips ? '片段 1 截取' : '主视频片段截取'}
             src={activeRow.longVideo || undefined}
             sourceDuration={longDur}
             trimStart={activeRow.longVideoStart}
@@ -564,6 +595,218 @@ export const MediaTab: React.FC = () => {
               updateRow(activeRow.id, { longVideoStart: start, longVideoEnd: end })
             }
           />
+
+          {hasLongExtraClips && (
+            <IxClipPlayDuration
+              clipIndex={1}
+              isLast={false}
+              multiMode={(activeRow.longMultiMode || 'all-loop') as ShortMultiMode}
+              snippetDuration={Number((longSnipDur ?? 5).toFixed(1))}
+              playDuration={activeRow.longPlayDuration}
+              onChange={(val) => updateRow(activeRow.id, { longPlayDuration: val })}
+            />
+          )}
+
+          <IxSubLabel
+            right={
+              <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
+                {hasLongExtraClips && (
+                  <IxButton
+                    variant="danger"
+                    onClick={() =>
+                      updateRow(activeRow.id, {
+                        longExtraClips: [],
+                        longPlayDuration: null,
+                      })
+                    }
+                  >
+                    清空延续
+                  </IxButton>
+                )}
+                <IxButton onClick={() => void handleAddLongExtraClips()}>
+                  ＋ 添加延续片段
+                </IxButton>
+              </div>
+            }
+          >
+            {hasLongExtraClips
+              ? `主视频多片段拼接 (共 ${longExtraClips.length + 1} 段)`
+              : '多片段拼接'}
+          </IxSubLabel>
+
+          {hasLongExtraClips && (
+            <>
+              <IxRow label="超长循环">
+                <IxSegmented<ShortMultiMode>
+                  value={(activeRow.longMultiMode || 'all-loop') as ShortMultiMode}
+                  options={[
+                    { value: 'all-loop', label: '整组大循环' },
+                    { value: 'last-loop', label: '顺序末段到底' },
+                  ]}
+                  onChange={(v) => updateRow(activeRow.id, { longMultiMode: v })}
+                />
+              </IxRow>
+
+              <IxRow label="交界过渡">
+                <IxSegmented<'none' | 'fade'>
+                  value={(activeRow.longTransitionType || 'none') === 'fade' ? 'fade' : 'none'}
+                  options={[
+                    { value: 'none', label: '直接硬切' },
+                    { value: 'fade', label: '柔和叠化' },
+                  ]}
+                  onChange={(v) => updateRow(activeRow.id, { longTransitionType: v })}
+                />
+              </IxRow>
+
+              {(activeRow.longTransitionType || 'none') === 'fade' && (
+                <IxSlider
+                  label="过渡时长"
+                  value={Number((activeRow.longTransitionDuration ?? 0.3).toFixed(2))}
+                  min={0.05}
+                  max={0.8}
+                  step={0.05}
+                  unit="s"
+                  defaultValue={0.3}
+                  onChange={(v) => updateRow(activeRow.id, { longTransitionDuration: v })}
+                />
+              )}
+
+              {longExtraClips.map((clip, idx) => {
+                const isLastClip = idx === longExtraClips.length - 1;
+                const clipDur = clip.path ? probeMap[clip.path]?.durationSec : undefined;
+                const mode = (activeRow.longMultiMode || 'all-loop') as ShortMultiMode;
+                const clipSnip = clip.trimEnd
+                  ? Number((clip.trimEnd - (clip.trimStart || 0)).toFixed(1))
+                  : Number((clipDur || 5).toFixed(1));
+
+                const updateThisClip = (patch: Partial<typeof clip>) => {
+                  const next = longExtraClips.map((item, i) =>
+                    i === idx ? { ...item, ...patch } : item
+                  );
+                  updateRow(activeRow.id, { longExtraClips: next });
+                };
+
+                const moveClip = (dir: -1 | 1) => {
+                  const targetIdx = idx + dir;
+                  if (targetIdx < 0 || targetIdx >= longExtraClips.length) return;
+                  const next = [...longExtraClips];
+                  const [moved] = next.splice(idx, 1);
+                  next.splice(targetIdx, 0, moved);
+                  updateRow(activeRow.id, { longExtraClips: next });
+                };
+
+                const removeClip = () => {
+                  const next = longExtraClips.filter((_, i) => i !== idx);
+                  updateRow(activeRow.id, { longExtraClips: next });
+                };
+
+                return (
+                  <div
+                    key={clip.id || idx}
+                    onDragOver={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                    }}
+                    onDrop={(e) => {
+                      e.preventDefault();
+                      e.stopPropagation();
+                      const dropped = api.pathsFromDroppedFiles(e.dataTransfer.files);
+                      if (dropped.length > 0) {
+                        updateThisClip({ path: dropped[0] });
+                        probePaths([dropped[0]]);
+                      }
+                    }}
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 4,
+                      paddingTop: 6,
+                      borderTop: '1px solid var(--ix-line)',
+                    }}
+                  >
+                    <div
+                      style={{
+                        display: 'flex',
+                        alignItems: 'center',
+                        justifyContent: 'space-between',
+                        gap: 4,
+                      }}
+                    >
+                      <IxButton
+                        onClick={async () => {
+                          const picked = await api.pickFiles({
+                            kind: 'video',
+                            multiple: false,
+                          });
+                          if (picked && picked[0]) {
+                            updateThisClip({ path: picked[0] });
+                            probePaths([picked[0]]);
+                          }
+                        }}
+                        title={clip.path || '选择主视频延续文件'}
+                        style={{
+                          flex: 1,
+                          minWidth: 0,
+                          justifyContent: 'flex-start',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <FolderOpen size={11} />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis' }}>
+                          {`片段 ${idx + 2}: ${
+                            clip.path ? basename(clip.path) : '点击选择视频…'
+                          }`}
+                        </span>
+                      </IxButton>
+                      <IxButton
+                        variant="icon"
+                        disabled={idx === 0}
+                        onClick={() => moveClip(-1)}
+                        title="上移"
+                      >
+                        <ArrowUp size={12} />
+                      </IxButton>
+                      <IxButton
+                        variant="icon"
+                        disabled={isLastClip}
+                        onClick={() => moveClip(1)}
+                        title="下移"
+                      >
+                        <ArrowDown size={12} />
+                      </IxButton>
+                      <IxButton
+                        variant="icon"
+                        onClick={removeClip}
+                        title="移除此片段"
+                      >
+                        <X size={12} />
+                      </IxButton>
+                    </div>
+
+                    <IxTrimControl
+                      label={`片段 ${idx + 2} 截取`}
+                      src={clip.path || undefined}
+                      sourceDuration={clipDur && clipDur > 0 ? clipDur : undefined}
+                      trimStart={clip.trimStart}
+                      trimEnd={clip.trimEnd}
+                      onChange={(start, end) =>
+                        updateThisClip({ trimStart: start, trimEnd: end })
+                      }
+                    />
+
+                    <IxClipPlayDuration
+                      clipIndex={idx + 2}
+                      isLast={isLastClip}
+                      multiMode={mode}
+                      snippetDuration={clipSnip}
+                      playDuration={clip.playDuration}
+                      onChange={(val) => updateThisClip({ playDuration: val })}
+                    />
+                  </div>
+                );
+              })}
+            </>
+          )}
         </IxDisclosure>
 
         <IxDisclosure id="main-vol" title="音量" summary={`${longVolPct}%`}>

@@ -26,6 +26,7 @@ import { PreviewTopToolbar } from './PreviewTopToolbar.js';
 import { PreviewTransportBar } from './PreviewTransportBar.js';
 import { LayerTimeline } from './LayerTimeline.js';
 import { ShortVideoStack } from './ShortVideoStack.js';
+import { LongVideoStack } from './LongVideoStack.js';
 import { usePreviewPlaybackController } from './usePreviewPlaybackController.js';
 import { usePreviewLayerDrag } from './usePreviewLayerDrag.js';
 import { FramingSlotType, GridStage, roleToRowField } from './stages/GridStage.js';
@@ -200,7 +201,9 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     videoBgRef,
     extraShortVideoRefs,
     shortExtraClipVideoRefs,
+    longExtraClipVideoRefs,
     previewTimeRef,
+    longState,
     shortState,
     shortRightState,
     duration,
@@ -230,15 +233,27 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
   const isEnhanceActive =
     (activeRow?.shortEnhance?.mode ?? project.defaults?.shortEnhance?.mode ?? 'none') !== 'none';
 
-  const previewContainerRef = useRef<HTMLDivElement>(null);
+  const previewContainerRef = useRef<HTMLDivElement | null>(null);
+  const [previewStageEl, setPreviewStageEl] = useState<HTMLDivElement | null>(null);
+  const bindPreviewStageRef = React.useCallback((el: HTMLDivElement | null) => {
+    previewContainerRef.current = el;
+    setPreviewStageEl(el);
+  }, []);
 
-  // 预览根容器宽高（用于停靠快捷浮窗 + 计算「适应窗口」缩放 + 滚动画布平移）
+  // 预览根容器宽高（用于停靠快捷浮窗 + 自动适应窗口缩放 + 放大后滚动画布平移）
   const previewRootObserverRef = useRef<ResizeObserver | null>(null);
   const previewScrollElRef = useRef<HTMLDivElement | null>(null);
   const [previewScrollEl, setPreviewScrollEl] = useState<HTMLDivElement | null>(null);
   const [previewRootW, setPreviewRootW] = useState(0);
   const [previewRootH, setPreviewRootH] = useState(0);
-  const [viewportZoom, setViewportZoom] = useState<number>(() => {
+  const [viewportZoomMode, setViewportZoomMode] = useState<'auto' | 'manual'>(() => {
+    try {
+      return localStorage.getItem('preview_viewport_zoom_mode') === 'manual' ? 'manual' : 'auto';
+    } catch {
+      return 'auto';
+    }
+  });
+  const [manualViewportZoom, setManualViewportZoom] = useState<number>(() => {
     try {
       const saved = Number(localStorage.getItem('preview_viewport_zoom'));
       if (Number.isFinite(saved) && saved >= 0.5 && saved <= 3) return clampViewportZoom(saved);
@@ -247,11 +262,43 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
   });
   const setViewportZoomPersisted = React.useCallback((next: number) => {
     const clamped = clampViewportZoom(next);
-    setViewportZoom(clamped);
+    setViewportZoomMode('manual');
+    setManualViewportZoom(clamped);
     try {
+      localStorage.setItem('preview_viewport_zoom_mode', 'manual');
       localStorage.setItem('preview_viewport_zoom', String(clamped));
     } catch {}
   }, []);
+  const setViewportAutoFit = React.useCallback(() => {
+    setViewportZoomMode('auto');
+    try {
+      localStorage.setItem('preview_viewport_zoom_mode', 'auto');
+    } catch {}
+  }, []);
+
+  const canvasW = spec?.width || 1080;
+  const canvasH = spec?.height || 1920;
+  const fitZoom = useMemo(() => {
+    if (!previewRootW || !previewRootH) return 1.0;
+    const availW = Math.max(240, previewRootW - 48);
+    // 精确预留顶部工具栏 + 底部播控/进度/羽化栏 + 上下留白，确保「适应」铺满且绝不出现多余纵向滚动条
+    const chromeH = hideTopHeader ? 154 : 212;
+    const availH = Math.max(220, previewRootH - chromeH);
+    const fitW = Math.min(availW, availH * (canvasW / canvasH));
+    return clampViewportZoom(Math.floor((fitW / 300) * 100) / 100);
+  }, [previewRootW, previewRootH, canvasW, canvasH, hideTopHeader]);
+
+  const viewportZoom = viewportZoomMode === 'auto' ? fitZoom : manualViewportZoom;
+  const estPreviewW = Math.round(300 * viewportZoom);
+  const estPreviewH = estPreviewW * (canvasH / canvasW);
+  const contentOverflows =
+    previewRootH > 0 &&
+    previewRootW > 0 &&
+    (estPreviewH + (hideTopHeader ? 148 : 206) > previewRootH + 2 || estPreviewW + 48 > previewRootW + 2);
+  const needsViewportScroll =
+    (viewportZoomMode === 'manual' && viewportZoom > fitZoom + 0.02) || contentOverflows;
+  const viewportZoomRef = useRef(viewportZoom);
+  viewportZoomRef.current = viewportZoom;
 
   const [isPanningViewport, setIsPanningViewport] = useState(false);
   const viewportPanRef = useRef<{
@@ -281,6 +328,27 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     previewRootObserverRef.current = ro;
   }, []);
 
+  // 非放大状态下归零滚动偏移，避免切换回适应窗口后画面残留偏移
+  useEffect(() => {
+    const el = previewScrollElRef.current;
+    if (!needsViewportScroll && el) {
+      el.scrollTop = 0;
+      el.scrollLeft = 0;
+    }
+  }, [needsViewportScroll]);
+
+  // 视频舞台内原生非 passive 滚轮拦截：滚轮缩放视频取景时彻底阻止外层预览容器跟着上下乱滚
+  useEffect(() => {
+    const stage = previewStageEl;
+    if (!stage) return;
+    const onStageWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) return;
+      e.preventDefault();
+    };
+    stage.addEventListener('wheel', onStageWheel, { passive: false });
+    return () => stage.removeEventListener('wheel', onStageWheel);
+  }, [previewStageEl]);
+
   // Ctrl + 滚轮缩放预览画布视图（原生非 passive，拦截浏览器整页缩放）
   useEffect(() => {
     const el = previewScrollEl;
@@ -290,17 +358,11 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       e.preventDefault();
       e.stopPropagation();
       const step = e.deltaY < 0 ? 0.12 : -0.12;
-      setViewportZoom((prev) => {
-        const next = clampViewportZoom(prev + step);
-        try {
-          localStorage.setItem('preview_viewport_zoom', String(next));
-        } catch {}
-        return next;
-      });
+      setViewportZoomPersisted(viewportZoomRef.current + step);
     };
     el.addEventListener('wheel', onWheel, { passive: false });
     return () => el.removeEventListener('wheel', onWheel);
-  }, [previewScrollEl]);
+  }, [previewScrollEl, setViewportZoomPersisted]);
 
   // Ctrl + / - / 0 快捷缩放预览画布视图
   useEffect(() => {
@@ -310,30 +372,18 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       if (t && (t.tagName === 'INPUT' || t.tagName === 'TEXTAREA' || t.isContentEditable)) return;
       if (e.key === '=' || e.key === '+') {
         e.preventDefault();
-        setViewportZoom((prev) => {
-          const next = clampViewportZoom(prev + 0.15);
-          try {
-            localStorage.setItem('preview_viewport_zoom', String(next));
-          } catch {}
-          return next;
-        });
+        setViewportZoomPersisted(viewportZoomRef.current + 0.15);
       } else if (e.key === '-') {
         e.preventDefault();
-        setViewportZoom((prev) => {
-          const next = clampViewportZoom(prev - 0.15);
-          try {
-            localStorage.setItem('preview_viewport_zoom', String(next));
-          } catch {}
-          return next;
-        });
+        setViewportZoomPersisted(viewportZoomRef.current - 0.15);
       } else if (e.key === '0') {
         e.preventDefault();
-        setViewportZoomPersisted(1.0);
+        setViewportAutoFit();
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [setViewportZoomPersisted]);
+  }, [setViewportZoomPersisted, setViewportAutoFit]);
 
   const [hudCollapsed, setHudCollapsed] = useState<boolean>(() => {
     try {
@@ -367,8 +417,6 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     });
   };
 
-  const canvasW = spec?.width || 1080;
-  const canvasH = spec?.height || 1920;
   const isSquare = canvasW === canvasH;
   const previewW = Math.round(300 * viewportZoom);
   const toolbarW = Math.max(320, Math.min(previewW, 560));
@@ -382,14 +430,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       : splitPxFor(activeRow?.splitY ?? defaults.splitY ?? 0.5, canvasH);
 
   const handleFitViewportZoom = () => {
-    if (!previewRootW || !previewRootH) {
-      setViewportZoomPersisted(1.0);
-      return;
-    }
-    const availW = Math.max(240, previewRootW - 60);
-    const availH = Math.max(240, previewRootH - 140);
-    const fitW = Math.min(availW, availH * (canvasW / canvasH));
-    setViewportZoomPersisted(Math.round((fitW / 300) * 20) / 20);
+    setViewportAutoFit();
   };
 
   const handleViewportPanDown = (e: React.PointerEvent<HTMLDivElement>) => {
@@ -1362,6 +1403,29 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     ratio: handleToggleCanvasRatio,
   };
 
+  const renderLongVideoStack = (
+    longVidRef: React.RefObject<HTMLVideoElement | null>,
+    placeholderText = '待选择主视频',
+    placeholderStyle?: React.CSSProperties
+  ) => (
+    <LongVideoStack
+      spec={spec}
+      longVidRef={longVidRef}
+      longExtraClipVideoRefs={longExtraClipVideoRefs}
+      previewTimeRef={previewTimeRef}
+      longState={longState}
+      probeMap={probeMap}
+      previewScale={previewScale}
+      muted={muted}
+      isPlaying={isPlaying}
+      enhanceCss={longEnhanceCss}
+      onUpdateProbeInfo={updateProbeInfo}
+      onVideoMetadata={handleVideoMetadata}
+      placeholderText={placeholderText}
+      placeholderStyle={placeholderStyle}
+    />
+  );
+
   const renderShortVideoStack = (
     shortVidRef: React.RefObject<HTMLVideoElement | null>,
     placeholderText: string,
@@ -1418,9 +1482,9 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
             width: '100%',
             height: '100%',
             display: 'flex',
-            padding: '14px 24px 48px',
+            padding: needsViewportScroll ? '14px 24px 52px' : '10px 24px 16px',
             boxSizing: 'border-box',
-            overflow: 'auto',
+            overflow: needsViewportScroll ? 'auto' : 'hidden',
             cursor: isPanningViewport ? 'grabbing' : undefined,
           }}
         >
@@ -1493,7 +1557,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
 
         {/* 播放器舞台 */}
         <div
-          ref={previewContainerRef}
+          ref={bindPreviewStageRef}
           onPointerMove={(e) => {
             if (layerDragMode) handleLayerPointerMove(e);
           }}
@@ -1536,6 +1600,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
               videoBottomRef={videoBottomRef}
               videoBottomRightRef={videoBottomRightRef}
               extraShortVideoRefs={extraShortVideoRefs}
+              renderLongVideoStack={renderLongVideoStack}
               renderShortVideoStack={renderShortVideoStack}
               onUpdateRow={updateRow}
               onProbePaths={probePaths}
@@ -1570,6 +1635,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
               previewTimeRef={previewTimeRef}
               videoTopRef={videoTopRef}
               videoBottomRef={videoBottomRef}
+              renderLongVideoStack={renderLongVideoStack}
               renderShortVideoStack={renderShortVideoStack}
               onUpdateRow={updateRow}
               onProbePaths={probePaths}
@@ -1605,6 +1671,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
               videoTopRef={videoTopRef}
               videoBottomRef={videoBottomRef}
               videoBgRef={videoBgRef}
+              renderLongVideoStack={renderLongVideoStack}
               renderShortVideoStack={renderShortVideoStack}
               onUpdateRow={updateRow}
               onProbePaths={probePaths}
@@ -1648,6 +1715,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
               videoTopRef={videoTopRef}
               videoBottomRef={videoBottomRef}
               videoBottomRightRef={videoBottomRightRef}
+              renderLongVideoStack={renderLongVideoStack}
               renderShortVideoStack={renderShortVideoStack}
               onUpdateRow={updateRow}
               onProbePaths={probePaths}
@@ -1825,15 +1893,13 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
               : specQuickLayer;
             if (!activeQuickLayer) return null;
             const rootW = previewRootW || 0;
-            const dockLeft = Math.round(rootW / 2 + previewW / 2 + 10);
-            const gutter = rootW - dockLeft - 16;
-            const canDock = gutter >= 256;
-            const hudWidth = canDock ? Math.min(282, gutter) : 256;
-            const placement: React.CSSProperties = canDock
-              ? { left: dockLeft, top: 16 }
-              : hudCollapsed
-              ? { right: 8, top: 16 }
-              : { right: 12, top: 16 };
+            const rightEdgePad = needsViewportScroll ? 22 : 16;
+            const rightSpace = Math.max(0, Math.round((rootW - previewW) / 2));
+            const canDock = rightSpace >= 256 + rightEdgePad + 16;
+            const hudWidth = canDock ? Math.min(282, rightSpace - rightEdgePad - 16) : 256;
+            const placement: React.CSSProperties = hudCollapsed
+              ? { right: needsViewportScroll ? 16 : 8, top: 16 }
+              : { right: rightEdgePad, top: 16 };
             return (
               <QuickLayerHud
                 layer={activeQuickLayer}
@@ -1866,6 +1932,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
         {/* 右下角固定悬浮的画布视图缩放控制条 */}
         <PreviewViewportZoomBar
           zoom={viewportZoom}
+          isAutoFit={viewportZoomMode === 'auto'}
           onChangeZoom={setViewportZoomPersisted}
           onFitZoom={handleFitViewportZoom}
         />
@@ -1886,6 +1953,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
           onTogglePlay={handleTogglePlay}
           onUpdateLayerProps={handleUpdateLayerProps}
           onUpdateRow={updateRow}
+          onProbePaths={probePaths}
         />
       )}
     </div>

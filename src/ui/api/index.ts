@@ -1,4 +1,5 @@
-import { Project, Preset, MediaInfo, LayerGroupTemplate } from '../../shared/types.js';
+import { Project, Preset, MediaInfo, LayerGroupTemplate, GridPreset } from '../../shared/types.js';
+import type { ExportNameSource } from '../../shared/naming.js';
 import type { TextStyleTemplate } from '../../shared/templates.js';
 
 const API_BASE = '';
@@ -6,13 +7,22 @@ const API_BASE = '';
 export interface AppSettings {
   ffmpegPath: string;
   ffprobePath: string;
-  encoder: 'h264_nvenc' | 'libx264';
+  encoder: 'auto' | 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';
   videoQuality?: 'ultra' | 'high' | 'fast';
   concurrency: number;
   performanceMode?: 'silent' | 'full';
   autoDateFolder?: boolean;
   includeIndex?: boolean;
   indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot';
+  exportNameSource?: ExportNameSource;
+  exportNamePrefix?: string;
+  exportIncludeLayoutTag?: boolean;
+  /** 服务端自动探测到的本机显卡 NVENC 能力（只读） */
+  hardware?: {
+    probed: boolean;
+    nvencAvailable: boolean;
+    nvencBRefSupported: boolean;
+  };
   /** 贴纸面板「我的素材库」挂载的本地文件夹（全局，跨项目共享） */
   assetLibraryFolders?: string[];
   /** 贴纸面板「我的素材库」单独添加/拖入的本地文件（全局，跨项目共享） */
@@ -29,6 +39,7 @@ export interface CheckSettingsResult {
   ffprobeExists: boolean;
   ffmpegVersion: string;
   nvencAvailable: boolean;
+  nvencBRefSupported?: boolean;
   encoders: {
     h264_nvenc: boolean;
     libx264: boolean;
@@ -163,6 +174,32 @@ export async function saveLayerGroup(id: string, tpl: LayerGroupTemplate): Promi
 
 export async function deleteLayerGroup(id: string): Promise<void> {
   const res = await fetch(`${API_BASE}/api/layer-groups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+export async function fetchGridPresets(): Promise<GridPreset[]> {
+  const res = await fetch(`${API_BASE}/api/grid-presets`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.gridPresets || [];
+}
+
+export async function saveGridPreset(id: string, preset: GridPreset): Promise<GridPreset> {
+  const res = await fetch(`${API_BASE}/api/grid-presets/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(preset),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.error || `HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  return json.gridPreset || preset;
+}
+
+export async function deleteGridPreset(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/grid-presets/${encodeURIComponent(id)}`, { method: 'DELETE' });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 
@@ -566,6 +603,9 @@ export async function startRenderQueue(params: {
   outputDir?: string;
   includeIndex?: boolean;
   indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot' | 'none';
+  nameSource?: ExportNameSource;
+  customPrefix?: string;
+  includeLayoutTag?: boolean;
   performanceMode?: 'silent' | 'full';
   videoQuality?: 'ultra' | 'high' | 'fast';
   autoDateFolder?: boolean;
@@ -677,35 +717,37 @@ export async function materializeFluentEmoji(
   return res.json();
 }
 
-export interface NotoAnimatedSearchItem {
-  codepoint: string;
+export interface FluentAnimatedSearchItem {
+  id: string;
+  fluentIcon: string;
   emoji: string;
   name: string;
   zhName: string;
   keywords: string[];
   category: 'emotion' | 'faith' | 'gesture' | 'alert';
-  previewUrl: string;
+  staticPreviewUrl: string;
+  animPreviewUrl: string;
   cached: boolean;
 }
 
-export async function listNotoAnimatedEmojis(
+export async function listFluentAnimatedEmojis(
   q = '',
   category = 'all'
-): Promise<{ items: NotoAnimatedSearchItem[] }> {
+): Promise<{ items: FluentAnimatedSearchItem[] }> {
   const res = await fetch(
-    `${API_BASE}/api/stickers/noto-anim/list?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}`
+    `${API_BASE}/api/stickers/fluent-anim/list?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}`
   );
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
 }
 
-export async function materializeNotoAnimatedEmoji(
-  codepoint: string
+export async function materializeFluentAnimatedEmoji(
+  id: string
 ): Promise<{ src: string; width: number; height: number; isAnimated: boolean }> {
-  const res = await fetch(`${API_BASE}/api/stickers/noto-anim/materialize`, {
+  const res = await fetch(`${API_BASE}/api/stickers/fluent-anim/materialize`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ codepoint }),
+    body: JSON.stringify({ id }),
   });
   if (!res.ok) {
     const data = await res.json().catch(() => ({}));

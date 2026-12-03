@@ -17,13 +17,15 @@ import {
   ungroupLayersByGroupId,
 } from '../../shared/layer-groups.js';
 import { makeWaCardLayer } from '../../shared/wa-card.js';
-import { isBuiltinPreset } from '../../shared/defaults.js';
+import { isBuiltinPreset, BUILTIN_STYLE_GROUPS } from '../../shared/defaults.js';
 import { makeTextLayer } from '../../shared/text-layer.js';
 import {
   VIDEOKIT_SUBTITLE_STYLES,
   applyTextStyle,
   buildTemplateFile,
   getPresetCategory,
+  getPresetStyleGroup,
+  matchesPresetFilter,
 } from '../../shared/templates.js';
 import {
   computeSplitAnchorOffset,
@@ -34,6 +36,14 @@ import {
   splitPxFor,
 } from '../../shared/layout.js';
 import { buildScalePatch } from './layer-editor/quickTransform.js';
+import {
+  getSameTemplateRows,
+  LayerEditScope,
+  propagateLayerPatchToRow,
+  propagateLayersListToRow,
+  readLayerEditScope,
+  writeLayerEditScope,
+} from './layer-editor/editScope.js';
 import { StickerLibraryDrawer, StickerMediaPayload } from './StickerLibraryDrawer.js';
 import { LayerInspector } from './VideoKit/LayerInspector.js';
 import {
@@ -42,6 +52,7 @@ import {
   IxMenu,
   IxMenuItem,
   IxPanel,
+  IxSegmented,
   IxSubLabel,
   IxTag,
 } from './inspector/ix.js';
@@ -168,14 +179,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
   const customPresets = useMemo(() => {
     const list = presets.filter((p) => !isBuiltinPreset(p));
     if (!presetQuery.trim()) return list;
-    const q = presetQuery.trim().toLowerCase();
-    return list.filter((p) => p.name.toLowerCase().includes(q));
+    return list.filter((p) => matchesPresetFilter(p, presetQuery));
   }, [presets, presetQuery]);
   const systemPresets = useMemo(() => {
     const list = presets.filter((p) => isBuiltinPreset(p));
     if (!presetQuery.trim()) return list;
-    const q = presetQuery.trim().toLowerCase();
-    return list.filter((p) => p.name.toLowerCase().includes(q));
+    return list.filter((p) => matchesPresetFilter(p, presetQuery));
   }, [presets, presetQuery]);
   const isCurrentCustom = Boolean(activePreset && !isBuiltinPreset(activePreset));
 
@@ -185,6 +194,23 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       {}
     );
   }, [customPresets]);
+
+  const systemPresetsByStyleGroup = useMemo(() => {
+    const grouped: Array<{ id: string; label: string; list: Preset[] }> = [];
+    const seen = new Set<string>();
+    for (const grp of BUILTIN_STYLE_GROUPS) {
+      const list = systemPresets.filter((p) => getPresetStyleGroup(p) === grp.id);
+      if (list.length > 0) {
+        grouped.push({ id: grp.id, label: `${grp.icon} 官方 · ${grp.label} (${list.length})`, list });
+        list.forEach((p) => seen.add(p.id));
+      }
+    }
+    const rest = systemPresets.filter((p) => !seen.has(p.id));
+    if (rest.length > 0) {
+      grouped.push({ id: 'other', label: `官方内置模板 (${rest.length})`, list: rest });
+    }
+    return grouped;
+  }, [systemPresets]);
 
   const isCurrentInList = useMemo(() => {
     if (!activePreset) return true;
@@ -208,6 +234,19 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
   const [collapsedGroups, setCollapsedGroups] = useState<Record<string, boolean>>({});
   const [addedStickerTip, setAddedStickerTip] = useState('');
   const [groupTip, setGroupTip] = useState('');
+  const [editScope, setEditScopeState] = useState<LayerEditScope>(readLayerEditScope);
+
+  const setEditScope = (next: LayerEditScope) => {
+    setEditScopeState(next);
+    writeLayerEditScope(next);
+  };
+
+  const defaultPresetId = project.defaults.presetId || presets[0]?.id || 'orange-default';
+  const sameTemplateRows = useMemo(
+    () => getSameTemplateRows(currentTab?.rows || [], activeRow, defaultPresetId),
+    [currentTab?.rows, activeRow, defaultPresetId]
+  );
+  const hasCustomLayers = Boolean(Array.isArray(activeRow?.customLayers));
 
   useEffect(() => {
     const valid = new Set(currentLayers.map((l) => l.id));
@@ -233,20 +272,39 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
 
   const updateTaskLayers = (newLayers: Layer[]) => {
     if (!activeRow) return;
+    if (editScope === 'template' && sameTemplateRows.length > 1) {
+      updateRow(activeRow.id, { customLayers: newLayers });
+      for (const sibling of sameTemplateRows) {
+        if (sibling.id === activeRow.id) continue;
+        const synced = propagateLayersListToRow(sibling, activePreset?.layers, newLayers);
+        updateRow(sibling.id, { customLayers: synced });
+      }
+      return;
+    }
     updateRow(activeRow.id, { customLayers: newLayers });
   };
 
   const handleUpdateSelected = (
     patch: Partial<TextCardLayer> | Partial<MediaLayer> | Partial<WaCardLayer>
   ) => {
-    if (!selectedLayer) return;
+    if (!selectedLayer || !activeRow) return;
     const updated = currentLayers.map((l) => {
       if (l.id === selectedLayer.id) {
         return { ...l, ...patch } as Layer;
       }
       return l;
     });
-    updateTaskLayers(updated);
+    updateRow(activeRow.id, { customLayers: updated });
+
+    if (editScope === 'template' && sameTemplateRows.length > 1) {
+      for (const sibling of sameTemplateRows) {
+        if (sibling.id === activeRow.id) continue;
+        const synced = propagateLayerPatchToRow(sibling, activePreset?.layers, selectedLayer, patch);
+        if (synced) {
+          updateRow(sibling.id, { customLayers: synced });
+        }
+      }
+    }
   };
 
   const handleBatchReplaceMedia = async (
@@ -379,7 +437,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       const files = await api.pickFiles({
         kind: 'media',
         multiple: false,
-        title: '选择图片或视频素材',
+        title: '选择本地图片 / GIF / 透明视频',
       });
       if (!files || files.length === 0) return;
       const filePath = files[0];
@@ -511,7 +569,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
     if (matched.length < 2) return;
     const defaultName = buildDefaultGroupName(matched);
     const name = await showPrompt({
-      title: '合并打组覆层',
+      title: '合并打组图层',
       message: `将已选中的 ${matched.length} 个图层绑定为联动组合（画布上可一起拖动、等比缩放，按 Alt 可单独微调单层）：`,
       defaultValue: defaultName,
       placeholder: '输入组合名称，例如：倾听引导手势...',
@@ -538,8 +596,8 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       sourceLayers.find((l) => l.groupName)?.groupName ||
       buildDefaultGroupName(sourceLayers);
     const name = await showPrompt({
-      title: '存为常用覆层组合',
-      message: `把这 ${sourceLayers.length} 个覆层的相对位置、尺寸与时长保存下来，以后可在任意任务一键插入复用：`,
+      title: '存为常用图层组合',
+      message: `把这 ${sourceLayers.length} 个图层的相对位置、尺寸与时长保存下来，以后可在任意任务一键插入复用：`,
       defaultValue: fallbackName,
       placeholder: '例如：指右+耳朵提醒、顶部警告卡+贴纸...',
       confirmText: '保存组合',
@@ -561,7 +619,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       setMultiSelectMode(false);
       showGroupToast(`已保存「${trimmed}」✔`);
     } catch (err: any) {
-      alert(`保存覆层组合失败: ${err?.message || '未知错误'}`);
+      alert(`保存图层组合失败: ${err?.message || '未知错误'}`);
     }
   };
 
@@ -572,7 +630,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
 
   const handleRenameGroup = async (groupId: string, curName: string) => {
     const nextName = await showPrompt({
-      title: '重命名覆层分组',
+      title: '重命名图层分组',
       defaultValue: curName,
       placeholder: '请输入分组名称...',
       confirmText: '保存名称',
@@ -771,9 +829,9 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
 
   const handleSaveAsNew = async () => {
     const name = await showPrompt({
-      title: '另存为新覆层模板 (1/2 命名)',
+      title: '另存为新图层模板 (1/2 命名)',
       message: '保存当前画布所有文字卡片、背景蒙版、样式和动效，可在后续视频中一键重复套用。',
-      defaultValue: `${activePreset?.name || '新覆层'} (我的)`,
+      defaultValue: `${activePreset?.name || '新模板'} (我的)`,
       placeholder: '请输入模板名称...',
       confirmText: '下一步：指定分类',
     });
@@ -1208,10 +1266,10 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
     },
     {
       key: 'reset',
-      label: '重置当前行覆层为模板原样',
+      label: '重置当前行图层为模板原样（恢复跟随模板）',
       separatorBefore: true,
       onClick: () => {
-        if (activeRow && confirm('确定将当前行覆层重置为预设默认状态？')) {
+        if (activeRow && confirm('确定将当前行图层重置为模板默认状态？')) {
           updateRow(activeRow.id, { customLayers: undefined });
         }
       },
@@ -1267,6 +1325,66 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       ? '画中画'
       : '上下双分屏';
 
+  const renderZoneHeader = (
+    num: number,
+    title: React.ReactNode,
+    right?: React.ReactNode
+  ) => (
+    <div
+      style={{
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 6,
+        minHeight: 22,
+      }}
+    >
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          gap: 6,
+          minWidth: 0,
+          fontSize: 12,
+          fontWeight: 700,
+          color: '#e2e8f0',
+        }}
+      >
+        <span
+          style={{
+            width: 17,
+            height: 17,
+            borderRadius: '50%',
+            background: '#1e3a5f',
+            color: '#7dd3fc',
+            fontSize: 10.5,
+            fontWeight: 700,
+            display: 'inline-flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            flexShrink: 0,
+          }}
+        >
+          {num}
+        </span>
+        <span
+          style={{
+            overflow: 'hidden',
+            textOverflow: 'ellipsis',
+            whiteSpace: 'nowrap',
+          }}
+        >
+          {title}
+        </span>
+      </div>
+      {right && (
+        <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+          {right}
+        </div>
+      )}
+    </div>
+  );
+
   return (
     <IxPanel>
       <input
@@ -1277,7 +1395,56 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
         onChange={handleImportTemplateFile}
       />
 
-      {/* 1. 顶部模板选择与操作栏 */}
+      {/* 0. 修改范围开关（仅本条 | 同模板全部） + 独立状态标识 */}
+      <div
+        style={{
+          padding: '8px 12px',
+          borderBottom: '1px solid var(--ix-line)',
+          background: 'rgba(15, 23, 42, 0.35)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 5,
+          flexShrink: 0,
+        }}
+      >
+        <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+          <span style={{ fontSize: 11, color: 'var(--ix-tx2)', flexShrink: 0 }}>修改范围</span>
+          <div style={{ flex: 1, minWidth: 0 }}>
+            <IxSegmented<LayerEditScope>
+              value={editScope}
+              options={[
+                { value: 'row', label: '仅本条' },
+                { value: 'template', label: `同模板全部 (${sameTemplateRows.length})` },
+              ]}
+              onChange={setEditScope}
+            />
+          </div>
+          {hasCustomLayers && (
+            <span
+              title="本行图层已独立修改（未完全跟随模板默认）；如需恢复可在 ① 模板「⋯」菜单中重置"
+              style={{
+                padding: '1px 6px',
+                borderRadius: 4,
+                fontSize: 10.5,
+                fontWeight: 700,
+                color: '#fbbf24',
+                border: '1px solid rgba(245, 158, 11, 0.45)',
+                background: 'rgba(245, 158, 11, 0.12)',
+                flexShrink: 0,
+              }}
+            >
+              独立
+            </span>
+          )}
+        </div>
+        {editScope === 'template' && sameTemplateRows.length > 1 && (
+          <div style={{ fontSize: 10.5, color: '#7dd3fc', lineHeight: 1.35 }}>
+            当前修改将同步到本表同模板的 {sameTemplateRows.length} 条任务（保留各行独立标题文案）
+          </div>
+        )}
+      </div>
+
+      {/* ① 模板 */}
       <div
         style={{
           padding: '8px 12px',
@@ -1288,6 +1455,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
           flexShrink: 0,
         }}
       >
+        {renderZoneHeader(1, '模板')}
         {presets.length > 12 && (
           <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
             <input
@@ -1327,7 +1495,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
             }}
             className="ix-select"
             style={{ flex: 1, minWidth: 0, fontWeight: 600 }}
-            title="切换当前行使用的覆层模板预设"
+            title="切换当前行使用的图层模板"
           >
             {!isCurrentInList && activePreset && (
               <option key={activePreset.id} value={activePreset.id}>
@@ -1344,13 +1512,15 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
                   ))}
                 </optgroup>
               ))}
-            <optgroup label="官方内置模板">
-              {systemPresets.map((p) => (
-                <option key={p.id} value={p.id}>
-                  {p.name}
-                </option>
-              ))}
-            </optgroup>
+            {systemPresetsByStyleGroup.map((grp) => (
+              <optgroup key={grp.id} label={grp.label}>
+                {grp.list.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.name}
+                  </option>
+                ))}
+              </optgroup>
+            ))}
           </select>
 
           <IxMenu label={applyTip || '套用 ▾'} title="套用模板" items={applyMenuItems} />
@@ -1358,7 +1528,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
         </div>
       </div>
 
-      {/* 2. 图层列表 */}
+      {/* ② 图层 */}
       <div
         style={{
           padding: '8px 12px',
@@ -1369,47 +1539,46 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
           flexShrink: 0,
         }}
       >
-        <IxSubLabel
-          right={
-            <>
-              <IxButton
-                variant="primary"
-                onClick={handleAddText}
-                style={{ height: 22, padding: '0 7px' }}
-                title="添加文字图层"
-              >
-                ＋ 文字
-              </IxButton>
-              <IxButton
-                onClick={handleAddMedia}
-                style={{ height: 22, padding: '0 7px' }}
-                title="添加图片或视频素材"
-              >
-                ＋ 素材
-              </IxButton>
-              <IxButton
-                variant={showStickerLibrary ? 'active' : undefined}
-                onClick={() => {
-                  setShowStickerLibrary((v) => !v);
-                  setShowSubtitleMenu(false);
-                  setShowGroupLibrary(false);
-                }}
-                style={{ height: 22, padding: '0 7px' }}
-                title="打开贴纸库"
-              >
-                贴纸
-              </IxButton>
-              <IxMenu title="更多覆层类型" items={moreLayerMenuItems} />
-            </>
-          }
-        >
-          图层 {currentLayers.length}
-          {groupTip && (
-            <span style={{ marginLeft: 6, fontSize: 10, color: '#34d399', fontWeight: 600 }}>
-              {groupTip}
-            </span>
-          )}
-        </IxSubLabel>
+        {renderZoneHeader(
+          2,
+          <>
+            图层 {currentLayers.length}
+            {groupTip && (
+              <span style={{ marginLeft: 6, fontSize: 10, color: '#34d399', fontWeight: 600 }}>
+                {groupTip}
+              </span>
+            )}
+          </>,
+          <>
+            <IxButton
+              onClick={handleAddText}
+              style={{ height: 22, padding: '0 7px' }}
+              title="添加文字图层"
+            >
+              ＋ 文字
+            </IxButton>
+            <IxButton
+              onClick={handleAddMedia}
+              style={{ height: 22, padding: '0 7px' }}
+              title="添加本地图片 / GIF / 透明视频"
+            >
+              ＋ 图片
+            </IxButton>
+            <IxButton
+              variant={showStickerLibrary ? 'active' : undefined}
+              onClick={() => {
+                setShowStickerLibrary((v) => !v);
+                setShowSubtitleMenu(false);
+                setShowGroupLibrary(false);
+              }}
+              style={{ height: 22, padding: '0 7px' }}
+              title="打开贴纸与表情库"
+            >
+              ＋ 贴纸
+            </IxButton>
+            <IxMenu title="更多图层类型" items={moreLayerMenuItems} />
+          </>
+        )}
 
         <div
           style={{
@@ -1427,7 +1596,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
               setShowSubtitleMenu(false);
             }}
             style={{ height: 22, padding: '0 7px', gap: 3 }}
-            title="打开常用覆层组合库：一键保存或往任意任务插入打组素材"
+            title="打开常用图层组合库：一键保存或往任意任务插入打组图层"
           >
             <Package size={11} />
             <span>常用组合{layerGroups.length > 0 ? ` (${layerGroups.length})` : ''}</span>
@@ -1701,7 +1870,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
               <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fbbf24', display: 'inline-flex', alignItems: 'center', gap: 4 }}>
                 <Package size={12} />
-                <span>常用覆层组合 ({layerGroups.length})</span>
+                <span>常用图层组合 ({layerGroups.length})</span>
               </span>
               <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
                 {selectedLayer && (
@@ -1849,7 +2018,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
                           disabled={!activeRow}
                           onClick={() => activeRow && handleInsertGroupTemplate(grp, [activeRow.id])}
                           style={{ height: 21, flex: 1, fontSize: 10.5 }}
-                          title="将这组覆层直接插入当前任务画布中（自动保持相对位置并绑定联动）"
+                          title="将这组图层直接插入当前任务画布中（自动保持相对位置并绑定联动）"
                         >
                           ＋ 插入当前任务
                         </IxButton>
@@ -1882,7 +2051,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
         >
           {currentLayers.length === 0 ? (
             <div className="ix-note" style={{ textAlign: 'center', padding: '6px 0' }}>
-              暂无覆层，点击上方「＋ 文字」或「＋ 素材」添加
+              暂无图层，点击上方「＋ 文字」或「＋ 图片」添加
             </div>
           ) : (() => {
             const topDown = getTopDownDisplayLayers(currentLayers);
@@ -2344,7 +2513,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
             gap: 6,
             cursor: onSwitchToParams ? 'pointer' : 'default',
           }}
-          title="底层视频画面：点击跳转至排版调节"
+          title="底层视频画面：点击跳转至「布局」页调节分屏"
         >
           <Film size={12} color="var(--ix-ac)" style={{ flexShrink: 0 }} />
           <span
@@ -2367,7 +2536,15 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
         </div>
       </div>
 
-      {/* 3. 选中图层的属性检查器 */}
+      {/* ③ 选中图层的属性检查器 */}
+      <div
+        style={{
+          padding: '8px 12px 4px',
+          flexShrink: 0,
+        }}
+      >
+        {renderZoneHeader(3, selectedLayer ? `${selectedLayer.name} · 属性` : '属性')}
+      </div>
       {!selectedLayer ? (
         <IxEmpty>请在上方选择或添加一个图层进行属性编辑</IxEmpty>
       ) : (

@@ -194,9 +194,9 @@ export function compileRichTextToHtml(raw: string): string {
 }
 
 /**
- * 构建背景边缘羽化 CSS mask-image
+ * 构建背景边缘羽化 CSS mask-image（支持单向、左右双向、上下双向、四周椭圆羽化，实体边界 start 与全透边界 end 双向联动）
  */
-function buildFeatherMask(feather: TextCardLayer['feather'] | null): string | undefined {
+export function buildFeatherMask(feather: TextCardLayer['feather'] | null): string | undefined {
   if (!feather || !feather.enabled) return undefined;
   const s = Math.max(0, Math.min(100, feather.start ?? 50));
   const e = Math.max(s + 1, Math.min(100, feather.end ?? 100));
@@ -210,8 +210,14 @@ function buildFeatherMask(feather: TextCardLayer['feather'] | null): string | un
     case 'right':
       return `linear-gradient(to right, #000 ${s}%, transparent ${e}%)`;
     case 'top-bottom': {
-      const edge = Math.max(2, Math.min(48, Math.round((100 - s) / 2)));
-      return `linear-gradient(to bottom, transparent 0%, #000 ${edge}%, #000 ${100 - edge}%, transparent 100%)`;
+      const outer = Math.max(0, Math.min(48, Number(((100 - e) / 2).toFixed(1))));
+      const solid = Math.max(outer + 1, Math.min(49, Number(((100 - s) / 2).toFixed(1))));
+      return `linear-gradient(to bottom, transparent ${outer}%, #000 ${solid}%, #000 ${100 - solid}%, transparent ${100 - outer}%)`;
+    }
+    case 'left-right': {
+      const outer = Math.max(0, Math.min(48, Number(((100 - e) / 2).toFixed(1))));
+      const solid = Math.max(outer + 1, Math.min(49, Number(((100 - s) / 2).toFixed(1))));
+      return `linear-gradient(to right, transparent ${outer}%, #000 ${solid}%, #000 ${100 - solid}%, transparent ${100 - outer}%)`;
     }
     case 'radial':
       return `radial-gradient(ellipse at center, #000 ${s}%, transparent ${e}%)`;
@@ -840,7 +846,7 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
   const radiusCss = box.radii.map((r) => `${r}px`).join(' ');
   const featherMask = buildFeatherMask(box.feather);
   let boxShadowCss = box.enabled ? shadowsToCss(box.shadows) : undefined;
-  if (box.enabled && box.border.gradient && box.border.gradient.colors?.length >= 2 && box.border.borderGlow !== false) {
+  if (box.enabled && box.border.gradient && box.border.gradient.colors?.length >= 2 && box.border.borderGlow) {
     const c1 = box.border.gradient.colors[0];
     const c2 = box.border.gradient.colors[box.border.gradient.colors.length - 1];
     const dualNeon = `-6px -6px 20px ${colorWithAlpha(c1, 0.45)}, 6px 6px 20px ${colorWithAlpha(c2, 0.45)}, 0 10px 25px rgba(0, 0, 0, 0.35)`;
@@ -1215,7 +1221,7 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
         ...style,
       }}
     >
-      {isMarquee && box.border.borderGlow !== false && (
+      {isMarquee && box.border.borderGlow && (
         <div
           style={{
             ...boxPos,
@@ -1241,7 +1247,11 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
           justifyContent: vJustify,
           alignItems: 'center',
           borderRadius: radiusCss,
-          boxShadow: isMarquee ? '0 10px 30px rgba(0, 0, 0, 0.4)' : boxShadowCss,
+          boxShadow: featherMask
+            ? undefined
+            : isMarquee
+            ? '0 10px 30px rgba(0, 0, 0, 0.4)'
+            : boxShadowCss,
           backdropFilter: box.backdropBlur ? `blur(${box.backdropBlur.amount}px)` : undefined,
           WebkitBackdropFilter: box.backdropBlur ? `blur(${box.backdropBlur.amount}px)` : undefined,
           overflow: isMarquee ? 'hidden' : clip ? 'hidden' : 'visible',

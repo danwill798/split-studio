@@ -63,6 +63,7 @@ export function usePreviewPlaybackController({
   const videoBgRef = useRef<HTMLVideoElement>(null);
   const extraShortVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
   const shortExtraClipVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
+  const longExtraClipVideoRefs = useRef<Record<string, HTMLVideoElement | null>>({});
 
   const previewTimeRef = useRef<number>(previewTime);
   useEffect(() => {
@@ -72,11 +73,15 @@ export function usePreviewPlaybackController({
   // 确保当前行使用的所有音视频素材都经过探查，绝不回退至 10s
   useEffect(() => {
     if (!activeRow) return;
+    const extraLongClipPaths = Array.isArray(activeRow.longExtraClips)
+      ? activeRow.longExtraClips.map((c) => c.path).filter(Boolean)
+      : [];
     const extraClipPaths = Array.isArray(activeRow.shortExtraClips)
       ? activeRow.shortExtraClips.map((c) => c.path).filter(Boolean)
       : [];
     const paths = [
       activeRow.longVideo,
+      ...extraLongClipPaths,
       activeRow.shortLoop,
       ...extraClipPaths,
       activeRow.shortLoopRight,
@@ -93,6 +98,7 @@ export function usePreviewPlaybackController({
   }, [
     activeRow?.id,
     activeRow?.longVideo,
+    activeRow?.longExtraClips,
     activeRow?.shortLoop,
     activeRow?.shortExtraClips,
     activeRow?.shortLoopRight,
@@ -145,16 +151,25 @@ export function usePreviewPlaybackController({
     const longVid = isLongRefOnTop ? videoTopRef.current : videoBottomRef.current;
     const shortVid = isLongRefOnTop ? videoBottomRef.current : videoTopRef.current;
 
-    if (longVid) {
-      const nextLong = getLongVideoState(spec, clamped);
-      if (nextLong) {
-        const lDur = longVid.duration || spec.long.info?.durationSec || duration;
-        longVid.currentTime = Math.min(nextLong.currentTime, lDur);
-        if (isPlaying) {
-          if (nextLong.paused) {
-            longVid.pause();
+    const nextLong = getLongVideoState(spec, clamped);
+    if (longVid && nextLong) {
+      const lDur = longVid.duration || spec.long.info?.durationSec || duration;
+      longVid.currentTime = Math.min(nextLong.currentTime, lDur);
+      if (isPlaying && !nextLong.paused && nextLong.activeClipIndex === 0) {
+        longVid.play().catch(() => {});
+      } else {
+        longVid.pause();
+      }
+    }
+    if (nextLong?.extraClipStates) {
+      for (const ecs of nextLong.extraClipStates) {
+        const ecVid = longExtraClipVideoRefs.current[ecs.id];
+        if (ecVid) {
+          ecVid.currentTime = ecs.currentTime;
+          if (isPlaying && !nextLong.paused && ecs.active) {
+            ecVid.play().catch(() => {});
           } else {
-            longVid.play().catch(() => {});
+            ecVid.pause();
           }
         }
       }
@@ -233,11 +248,17 @@ export function usePreviewPlaybackController({
     const clamped = Math.max(0, Math.min(duration, previewTime));
     const longVid = isLongRefOnTop ? videoTopRef.current : videoBottomRef.current;
     const shortVid = isLongRefOnTop ? videoBottomRef.current : videoTopRef.current;
-    if (longVid) {
-      const nextLong = getLongVideoState(spec, clamped);
-      if (nextLong && Math.abs(longVid.currentTime - nextLong.currentTime) > 0.04) {
-        const lDur = longVid.duration || spec.long.info?.durationSec || duration;
-        longVid.currentTime = Math.min(nextLong.currentTime, lDur);
+    const nextLong = getLongVideoState(spec, clamped);
+    if (longVid && nextLong && Math.abs(longVid.currentTime - nextLong.currentTime) > 0.04) {
+      const lDur = longVid.duration || spec.long.info?.durationSec || duration;
+      longVid.currentTime = Math.min(nextLong.currentTime, lDur);
+    }
+    if (nextLong?.extraClipStates) {
+      for (const ecs of nextLong.extraClipStates) {
+        const ecVid = longExtraClipVideoRefs.current[ecs.id];
+        if (ecVid && Math.abs(ecVid.currentTime - ecs.currentTime) > 0.04) {
+          ecVid.currentTime = ecs.currentTime;
+        }
       }
     }
     const nextShort = getShortVideoState(spec, clamped);
@@ -309,6 +330,9 @@ export function usePreviewPlaybackController({
     const vols = resolvePreviewElementVolumes(spec, previewTimeRef.current, muted);
 
     applyVol(longVid, vols.longVolume, vols.longMuted);
+    Object.values(longExtraClipVideoRefs.current).forEach((el) => {
+      applyVol(el, vols.longVolume, vols.longMuted);
+    });
     applyVol(shortVid, vols.shortVolume, vols.shortMuted);
     applyVol(videoShortIntroRef.current, introVol);
     applyVol(videoShortOutroRef.current, outroVol);
@@ -338,6 +362,7 @@ export function usePreviewPlaybackController({
     activeRow?.pipHookDuration,
     activeRow?.pipHookMuteBase,
     activeRow?.longVolume,
+    activeRow?.longExtraClips,
     activeRow?.shortVolume,
     activeRow?.shortExtraClips,
     activeRow?.shortIntroOutroVolume,
@@ -360,6 +385,7 @@ export function usePreviewPlaybackController({
       videoBgRef.current?.pause();
       Object.values(extraShortVideoRefs.current).forEach((v) => v?.pause());
       Object.values(shortExtraClipVideoRefs.current).forEach((v) => v?.pause());
+      Object.values(longExtraClipVideoRefs.current).forEach((v) => v?.pause());
       return;
     }
 
@@ -368,12 +394,25 @@ export function usePreviewPlaybackController({
     const initLongState = getLongVideoState(spec, previewTimeRef.current);
     const initShortState = getShortVideoState(spec, previewTimeRef.current);
 
-    if (longVidInit) {
-      if (initLongState?.paused) {
+    if (longVidInit && initLongState) {
+      if (!initLongState.paused && initLongState.activeClipIndex === 0) {
+        longVidInit.play().catch(() => {});
+      } else {
         longVidInit.pause();
         longVidInit.currentTime = initLongState.currentTime;
-      } else {
-        longVidInit.play().catch(() => {});
+      }
+    }
+    if (initLongState?.extraClipStates) {
+      for (const ecs of initLongState.extraClipStates) {
+        const ecVid = longExtraClipVideoRefs.current[ecs.id];
+        if (ecVid) {
+          if (!initLongState.paused && ecs.active) {
+            ecVid.play().catch(() => {});
+          } else {
+            ecVid.pause();
+            ecVid.currentTime = ecs.currentTime;
+          }
+        }
       }
     }
     if (shortVidInit && initShortState) {
@@ -466,17 +505,30 @@ export function usePreviewPlaybackController({
 
         const nextLong = getLongVideoState(spec, cur);
         if (longVid && nextLong) {
-          if (nextLong.paused) {
+          if (nextLong.paused || nextLong.activeClipIndex !== 0) {
             if (!longVid.paused) longVid.pause();
             if (Math.abs(longVid.currentTime - nextLong.currentTime) > 0.15 && longVid.readyState >= 1) {
               longVid.currentTime = nextLong.currentTime;
             }
           } else {
-            if (longVid.paused && longVid.readyState >= 2) {
-              longVid.currentTime = nextLong.currentTime;
-              longVid.play().catch(() => {});
-            } else if (Math.abs(longVid.currentTime - nextLong.currentTime) > 0.35 && longVid.readyState >= 1) {
-              longVid.currentTime = nextLong.currentTime;
+            syncForwardLoopVideo(longVid, nextLong.currentTime, nextLong.trimStart, nextLong.trimEnd);
+          }
+        }
+        if (nextLong?.extraClipStates && nextLong.extraClipStates.length > 0) {
+          for (const ecs of nextLong.extraClipStates) {
+            const ecVid = longExtraClipVideoRefs.current[ecs.id];
+            if (!ecVid) continue;
+            if (ecVid.muted !== vols.longMuted) ecVid.muted = vols.longMuted;
+            if (Math.abs(ecVid.volume - vols.longVolume) > 0.02) {
+              ecVid.volume = vols.longVolume;
+            }
+            if (!nextLong.paused && ecs.active) {
+              syncForwardLoopVideo(ecVid, ecs.currentTime, ecs.trimStart, ecs.trimEnd);
+            } else {
+              if (!ecVid.paused) ecVid.pause();
+              if (Math.abs(ecVid.currentTime - ecs.currentTime) > 0.12 && ecVid.readyState >= 1) {
+                ecVid.currentTime = ecs.currentTime;
+              }
             }
           }
         }
@@ -669,6 +721,7 @@ export function usePreviewPlaybackController({
     videoBgRef,
     extraShortVideoRefs,
     shortExtraClipVideoRefs,
+    longExtraClipVideoRefs,
     previewTimeRef,
     longState,
     shortState,

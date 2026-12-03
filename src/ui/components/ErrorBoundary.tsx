@@ -27,19 +27,24 @@ export class ErrorBoundary extends Component<Props, State> {
     console.error('ErrorBoundary caught error:', error, errorInfo);
     this.setState({ error, errorInfo });
 
-    // 自动自愈：若遇到因后端重新打包/升级部署引发的动态 chunk 404，安全自愈刷新一次
+    // 自动自愈：若遇到因后端重新打包/升级部署引发的动态 chunk 404，按 8 秒冷却防循环自动刷新
     const msg = error?.message || String(error || '');
     const isChunkError =
       msg.includes('Failed to fetch dynamically imported module') ||
       msg.includes('Importing a module script failed') ||
-      msg.includes('error loading dynamically imported module');
+      msg.includes('error loading dynamically imported module') ||
+      msg.includes('Unable to preload CSS') ||
+      msg.includes('ChunkLoadError') ||
+      msg.includes('STALE_CHUNK_MODULE');
     if (isChunkError && typeof window !== 'undefined') {
-      const key = 'vk_eb_chunk_reload';
-      if (!sessionStorage.getItem(key)) {
-        sessionStorage.setItem(key, '1');
+      const key = 'vk_chunk_reload_ts';
+      const now = Date.now();
+      const last = Number(sessionStorage.getItem(key) || '0');
+      if (now - last > 8000) {
+        sessionStorage.setItem(key, String(now));
         setTimeout(() => {
           window.location.reload();
-        }, 500);
+        }, 300);
       }
     }
   }
@@ -58,7 +63,10 @@ export class ErrorBoundary extends Component<Props, State> {
       const isChunkError =
         msg.includes('Failed to fetch dynamically imported module') ||
         msg.includes('Importing a module script failed') ||
-        msg.includes('error loading dynamically imported module');
+        msg.includes('error loading dynamically imported module') ||
+        msg.includes('Unable to preload CSS') ||
+        msg.includes('ChunkLoadError') ||
+        msg.includes('STALE_CHUNK_MODULE');
 
       return (
         <div

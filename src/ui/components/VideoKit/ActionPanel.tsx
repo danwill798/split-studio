@@ -122,7 +122,7 @@ export const ActionPanel: React.FC = () => {
   const handleBatchReplaceTabOverlay = async (layerIdx = 0) => {
     const targetLayer = tabMediaLayers[layerIdx] || tabMediaLayers[0];
     if (!targetLayer) {
-      alert('当前批量表格尚未添加覆层媒体素材。\n请先在主界面右侧「覆层」面板点击「＋ 素材」添加号码图/贴片并调好大小位置，之后即可在此一键整表批量替换！');
+      alert('当前批量表格尚未添加覆层媒体素材。\n请先在主界面右侧「图层」页点击「＋ 图片」添加号码图/贴片并调好大小位置，之后即可在此一键整表批量替换！');
       return;
     }
     const scope: 'all' | 'selected' = selectedRowIds.length > 0 ? 'selected' : 'all';

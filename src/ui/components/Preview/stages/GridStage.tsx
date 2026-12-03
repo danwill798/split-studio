@@ -81,6 +81,11 @@ export interface GridStageProps {
   videoBottomRef: React.RefObject<HTMLVideoElement | null>;
   videoBottomRightRef: React.RefObject<HTMLVideoElement | null>;
   extraShortVideoRefs: React.MutableRefObject<Record<string, HTMLVideoElement | null>>;
+  renderLongVideoStack: (
+    longVidRef: React.RefObject<HTMLVideoElement | null>,
+    placeholderText?: string,
+    placeholderStyle?: React.CSSProperties
+  ) => React.ReactNode;
   renderShortVideoStack: (
     shortVidRef: React.RefObject<HTMLVideoElement | null>,
     placeholderText: string,
@@ -121,6 +126,7 @@ export const GridStage: React.FC<GridStageProps> = ({
   videoBottomRef,
   videoBottomRightRef,
   extraShortVideoRefs,
+  renderLongVideoStack,
   renderShortVideoStack,
   onUpdateRow,
   onProbePaths,
@@ -652,28 +658,7 @@ export const GridStage: React.FC<GridStageProps> = ({
 
             {cell.role === 'long' ? (
               activeRow.longVideo ? (
-                <MediaSlot
-                  src={activeRow.longVideo}
-                  probe={probeMap[activeRow.longVideo]}
-                  transform={spec.long.transform}
-                  previewScale={previewScale}
-                  videoRef={videoTopRef}
-                  muted={muted}
-                  volume={spec.long.volume ?? 1}
-                  loop
-                  isPlaying={isPlaying}
-                  onProbe={(info) => onUpdateProbeInfo(activeRow.longVideo, info)}
-                  onMetadata={onVideoMetadata(activeRow.longVideo)}
-                  getStartTime={(el) => {
-                    const ls = getLongVideoState(spec, previewTimeRef.current);
-                    return Math.min(Math.max(0.001, ls?.currentTime ?? 0.001), el.duration || 0);
-                  }}
-                  shouldPlay={() => {
-                    const ls = getLongVideoState(spec, previewTimeRef.current);
-                    return Boolean(isPlaying && ls && !ls.paused);
-                  }}
-                  style={longEnhanceCss ? { filter: longEnhanceCss } : undefined}
-                />
+                renderLongVideoStack(videoTopRef)
               ) : (
                 <div style={{ color: '#60a5fa', fontSize: 10, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 4 }}>
                   📹 主

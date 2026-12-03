@@ -9,6 +9,7 @@ import { cacheDir as baseCacheDir, resourcesDir } from './storage.js';
 
 const ALLOWED_STILL_IMAGE_EXTS = new Set([
   '.png',
+  '.apng',
   '.jpg',
   '.jpeg',
   '.webp',
@@ -221,9 +222,10 @@ export async function renderCardStill(
   };
 
   const hash = crypto
-    .createHash('sha1')
+    .createHash('sha256')
     .update(JSON.stringify(cachePayload))
-    .digest('hex');
+    .digest('hex')
+    .slice(0, 40);
 
   const filePath = path.join(stillsCacheDir, `${hash}.png`);
 
@@ -309,9 +311,10 @@ export async function renderWatermarkStill(
   });
 
   const hash = crypto
-    .createHash('sha1')
+    .createHash('sha256')
     .update(JSON.stringify({ watermarks: preparedWatermarks, canvas: [canvasW, canvasH] }))
-    .digest('hex');
+    .digest('hex')
+    .slice(0, 40);
 
   const filePath = path.join(stillsCacheDir, `wm_${hash}.png`);
   if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
@@ -361,11 +364,12 @@ export async function rasterizeSvgToPng(
   const w = Math.max(32, Math.min(2048, Math.round(targetW)));
   const h = Math.max(32, Math.min(2048, Math.round(targetH)));
   const hash = crypto
-    .createHash('sha1')
+    .createHash('sha256')
     .update('svg-v1:')
     .update(`${w}x${h}:`)
     .update(svgBuf)
-    .digest('hex');
+    .digest('hex')
+    .slice(0, 40);
 
   const filePath = path.join(stillsCacheDir, `svg_${hash}.png`);
   if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {

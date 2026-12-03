@@ -40,6 +40,11 @@ export interface PipStageProps {
   previewTimeRef: React.MutableRefObject<number>;
   videoTopRef: React.RefObject<HTMLVideoElement | null>;
   videoBottomRef: React.RefObject<HTMLVideoElement | null>;
+  renderLongVideoStack: (
+    longVidRef: React.RefObject<HTMLVideoElement | null>,
+    placeholderText?: string,
+    placeholderStyle?: React.CSSProperties
+  ) => React.ReactNode;
   renderShortVideoStack: (
     shortVidRef: React.RefObject<HTMLVideoElement | null>,
     placeholderText: string,
@@ -77,6 +82,7 @@ export const PipStage: React.FC<PipStageProps> = ({
   previewTimeRef,
   videoTopRef,
   videoBottomRef,
+  renderLongVideoStack,
   renderShortVideoStack,
   onUpdateRow,
   onProbePaths,
@@ -315,28 +321,7 @@ export const PipStage: React.FC<PipStageProps> = ({
         {swap ? (
           renderShortVideoStack(videoBottomRef, `待拖入或选择全屏背景视频 (${canvasW}×${canvasH})`)
         ) : activeRow.longVideo ? (
-          <MediaSlot
-            src={activeRow.longVideo}
-            probe={probeMap[activeRow.longVideo]}
-            transform={spec.long.transform}
-            previewScale={previewScale}
-            videoRef={videoTopRef}
-            muted={muted}
-            volume={spec.long.volume ?? 1}
-            loop
-            isPlaying={isPlaying}
-            onProbe={(info) => onUpdateProbeInfo(activeRow.longVideo, info)}
-            onMetadata={onVideoMetadata(activeRow.longVideo)}
-            getStartTime={(el) => {
-              const ls = getLongVideoState(spec, previewTimeRef.current);
-              return Math.min(ls?.currentTime ?? 0.001, el.duration || 0.001);
-            }}
-            shouldPlay={() => {
-              const ls = getLongVideoState(spec, previewTimeRef.current);
-              return Boolean(isPlaying && ls && !ls.paused);
-            }}
-            style={longEnhanceCss ? { filter: longEnhanceCss } : undefined}
-          />
+          renderLongVideoStack(videoTopRef)
         ) : (
           <div style={{ color: '#64748b', fontSize: 11, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
             待拖入或选择全屏背景视频 ({canvasW}×{canvasH})
@@ -883,28 +868,7 @@ export const PipStage: React.FC<PipStageProps> = ({
             >
               {swap ? (
                 activeRow.longVideo ? (
-                  <MediaSlot
-                    src={activeRow.longVideo}
-                    probe={probeMap[activeRow.longVideo]}
-                    transform={spec.long.transform}
-                    previewScale={previewScale}
-                    videoRef={videoTopRef}
-                    muted={muted}
-                    volume={spec.long.volume ?? 1}
-                    loop
-                    isPlaying={isPlaying}
-                    onProbe={(info) => onUpdateProbeInfo(activeRow.longVideo, info)}
-                    onMetadata={onVideoMetadata(activeRow.longVideo)}
-                    getStartTime={(el) => {
-                      const ls = getLongVideoState(spec, previewTimeRef.current);
-                      return Math.min(ls?.currentTime ?? 0.001, el.duration || 0.001);
-                    }}
-                    shouldPlay={() => {
-                      const ls = getLongVideoState(spec, previewTimeRef.current);
-                      return Boolean(isPlaying && ls && !ls.paused);
-                    }}
-                    style={longEnhanceCss ? { filter: longEnhanceCss } : undefined}
-                  />
+                  renderLongVideoStack(videoTopRef)
                 ) : (
                   <div
                     style={{

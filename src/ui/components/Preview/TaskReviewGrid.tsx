@@ -785,9 +785,9 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                   whiteSpace: 'nowrap',
                   maxWidth: 110,
                 }}
-                title={hasCustomLayers ? '当前任务已独立微调覆层' : `套用预设：${presetObj?.name || '默认'}`}
+                title={hasCustomLayers ? '当前任务已独立微调图层' : `套用预设：${presetObj?.name || '默认'}`}
               >
-                {hasCustomLayers ? '独立覆层' : presetObj?.name || '默认模板'}
+                {hasCustomLayers ? '独立图层' : presetObj?.name || '默认模板'}
               </span>
               <span
                 style={{
@@ -1081,7 +1081,7 @@ export const TaskReviewGrid: React.FC = () => {
                 { key: 'all', label: `全部 (${rows.length})` },
                 { key: 'selected', label: `已勾选 (${selectedRowIds.length})` },
                 { key: 'missing', label: `缺素材 (${missingCount})` },
-                { key: 'custom', label: `独立覆层 (${customCount})` },
+                { key: 'custom', label: `独立图层 (${customCount})` },
               ] as Array<{ key: ReviewFilter; label: string }>
             ).map((item) => {
               const active = filterMode === item.key;

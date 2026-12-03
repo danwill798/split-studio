@@ -5,6 +5,10 @@ export type LongVideoPlaybackState = {
   paused: boolean;
   currentTime: number;
   phase: 'frozen-start' | 'frozen-end' | 'playing';
+  activeClipIndex: number;
+  trimStart: number;
+  trimEnd: number;
+  extraClipStates: ExtraClipPlaybackState[];
 };
 
 export type ExtraClipPlaybackState = {
@@ -66,35 +70,215 @@ export function getLongVideoState(
   if (!s) return null;
   const delaySec = Math.max(0, s.long.delaySec || 0);
   const trimStart = Math.max(0, s.long.trimStart ?? 0);
+  const naturalDur = Math.max(0, s.long.info?.durationSec || 0);
+  const clipEnd =
+    s.long.trimEnd != null && s.long.trimEnd > trimStart
+      ? naturalDur > 0
+        ? Math.min(naturalDur, s.long.trimEnd)
+        : s.long.trimEnd
+      : naturalDur;
+  const clipSpan = clipEnd > trimStart ? Math.max(0.1, clipEnd - trimStart) : 0;
   const playSec = Math.max(
     0.1,
     s.long.playSec ??
-      (s.long.info?.durationSec || Math.max(0.1, s.duration - delaySec - (s.long.padEndSec || 0)))
+      (naturalDur || Math.max(0.1, s.duration - delaySec - (s.long.padEndSec || 0)))
   );
   const padEndSec = Math.max(0, s.long.padEndSec || 0);
-  const safeEnd = trimStart + Math.max(0, playSec - 0.04);
+  const extraClips = s.long.extraClips || [];
+
+  // 多片段拼接主视频逻辑
+  if (extraClips.length > 0) {
+    const ls = trimStart;
+    const rawLe = clipEnd > ls ? clipEnd : s.long.snippetDur || 5;
+    const le = Math.max(ls + 0.05, rawLe - 0.04);
+    const seg0Snip = Math.max(0.2, s.long.snippetDur ?? (le - ls));
+    const seg0Dur = Math.max(0.2, s.long.playDuration ?? seg0Snip);
+
+    const segDefs = [
+      {
+        id: '__primary__',
+        path: s.long.path,
+        trimStart: ls,
+        trimEnd: le,
+        snippetDur: seg0Snip,
+        dur: seg0Dur,
+      },
+      ...extraClips.map((ec) => {
+        const ecs = Math.max(0, ec.trimStart ?? 0);
+        const rawEce =
+          typeof ec.trimEnd === 'number' && ec.trimEnd > ecs
+            ? ec.trimEnd
+            : ec.info?.durationSec || 10;
+        const ece = Math.max(ecs + 0.05, rawEce - 0.04);
+        const sDur = Math.max(0.2, ec.snippetDur ?? (ece - ecs));
+        const pDur = Math.max(0.2, ec.playDuration ?? sDur);
+        return {
+          id: ec.id,
+          path: ec.path,
+          trimStart: ecs,
+          trimEnd: ece,
+          snippetDur: sDur,
+          dur: pDur,
+        };
+      }),
+    ];
+
+    if (delaySec > 0 && t < delaySec) {
+      return {
+        paused: true,
+        currentTime: ls,
+        phase: 'frozen-start',
+        activeClipIndex: 0,
+        trimStart: ls,
+        trimEnd: le,
+        extraClipStates: segDefs.slice(1).map((seg) => ({
+          id: seg.id,
+          path: seg.path,
+          currentTime: seg.trimStart,
+          trimStart: seg.trimStart,
+          trimEnd: seg.trimEnd,
+          opacity: 0,
+          active: false,
+        })),
+      };
+    }
+
+    const isFrozenEnd = padEndSec > 0 && t >= delaySec + playSec;
+    const rawRel = isFrozenEnd ? Math.max(0, playSec - 0.04) : Math.max(0, t - delaySec);
+    const multiMode = s.long.multiMode || 'all-loop';
+    const totalCycleDur = segDefs.reduce((acc, item) => acc + item.dur, 0);
+    const effectiveElapsed =
+      multiMode === 'all-loop' && totalCycleDur > 0.1 ? rawRel % totalCycleDur : rawRel;
+
+    let acc = 0;
+    let chosenIdx = segDefs.length - 1;
+    let segLocalElapsed = 0;
+    for (let i = 0; i < segDefs.length; i++) {
+      const isLast = i === segDefs.length - 1;
+      const segEnd = acc + segDefs[i].dur;
+      if (effectiveElapsed < segEnd || (isLast && multiMode !== 'all-loop')) {
+        chosenIdx = i;
+        segLocalElapsed = Math.max(0, effectiveElapsed - acc);
+        break;
+      }
+      acc = segEnd;
+    }
+
+    const seg0Span = Math.max(0.1, le - ls);
+    let primaryTime = ls;
+    if (chosenIdx === 0) {
+      const localT =
+        segDefs[0].dur > seg0Span + 0.05
+          ? segLocalElapsed % seg0Span
+          : Math.min(seg0Span, segLocalElapsed);
+      primaryTime = Math.min(le, ls + localT);
+    } else {
+      primaryTime = le;
+    }
+
+    const transType = s.long.transitionType || 'none';
+    const rawTransDur = transType === 'none' ? 0 : Math.min(0.8, s.long.transitionDuration ?? 0.3);
+    const innerTrans = transType === 'none' ? 0 : Math.min(0.4, rawTransDur);
+
+    const extraClipStates: ExtraClipPlaybackState[] = [];
+    let cursor = segDefs[0].dur;
+    for (let i = 1; i < segDefs.length; i++) {
+      const seg = segDefs[i];
+      const isLast = i === segDefs.length - 1;
+      const nextCursor = cursor + seg.dur;
+      const isCurrent = chosenIdx === i;
+      const span = Math.max(0.1, seg.trimEnd - seg.trimStart);
+      let localT = Math.max(0, effectiveElapsed - cursor);
+      if ((isLast && multiMode !== 'all-loop') || seg.dur > span + 0.05) {
+        localT = localT % span;
+      } else {
+        localT = Math.min(span, localT);
+      }
+      const clipTime = Math.min(seg.trimEnd, seg.trimStart + localT);
+
+      let op = isCurrent ? 1 : 0;
+      if (innerTrans > 0) {
+        const half = innerTrans / 2;
+        if (Math.abs(effectiveElapsed - cursor) <= half) {
+          const p = (effectiveElapsed - (cursor - half)) / innerTrans;
+          const sp = Math.max(0, Math.min(1, p * p * (3 - 2 * p)));
+          if (i === chosenIdx || i === chosenIdx + 1) op = sp;
+        }
+        if (
+          !(isLast && multiMode !== 'all-loop') &&
+          Math.abs(effectiveElapsed - nextCursor) <= half
+        ) {
+          const p = (effectiveElapsed - (nextCursor - half)) / innerTrans;
+          const sp = Math.max(0, Math.min(1, p * p * (3 - 2 * p)));
+          if (i === chosenIdx || i === chosenIdx - 1) op = 1 - sp;
+        }
+      }
+
+      extraClipStates.push({
+        id: seg.id,
+        path: seg.path,
+        currentTime: isCurrent || op > 0 ? clipTime : seg.trimStart,
+        trimStart: seg.trimStart,
+        trimEnd: seg.trimEnd,
+        opacity: op,
+        active: !isFrozenEnd && isCurrent,
+      });
+      cursor = nextCursor;
+    }
+
+    return {
+      paused: isFrozenEnd,
+      currentTime: primaryTime,
+      phase: isFrozenEnd ? 'frozen-end' : 'playing',
+      activeClipIndex: chosenIdx,
+      trimStart: ls,
+      trimEnd: le,
+      extraClipStates,
+    };
+  }
+
+  const shouldLoopLong = !s.long.info?.isImage && clipSpan > 0 && playSec > clipSpan + 0.05;
+  const safeClipEnd = shouldLoopLong
+    ? Math.max(trimStart, clipEnd - 0.04)
+    : trimStart + Math.max(0, playSec - 0.04);
 
   if (delaySec > 0 && t < delaySec) {
     return {
       paused: true,
       currentTime: trimStart,
       phase: 'frozen-start',
+      activeClipIndex: 0,
+      trimStart,
+      trimEnd: safeClipEnd,
+      extraClipStates: [],
     };
   }
 
   if (padEndSec > 0 && t >= delaySec + playSec) {
+    const endTime = shouldLoopLong
+      ? Math.min(safeClipEnd, trimStart + (Math.max(0, playSec - 0.04) % clipSpan))
+      : safeClipEnd;
     return {
       paused: true,
-      currentTime: safeEnd,
+      currentTime: endTime,
       phase: 'frozen-end',
+      activeClipIndex: 0,
+      trimStart,
+      trimEnd: safeClipEnd,
+      extraClipStates: [],
     };
   }
 
   const rawRel = Math.max(0, t - delaySec);
+  const effectiveRel = shouldLoopLong ? rawRel % clipSpan : rawRel;
   return {
     paused: false,
-    currentTime: Math.min(safeEnd, trimStart + rawRel),
+    currentTime: Math.min(safeClipEnd, trimStart + effectiveRel),
     phase: 'playing',
+    activeClipIndex: 0,
+    trimStart,
+    trimEnd: safeClipEnd,
+    extraClipStates: [],
   };
 }
 

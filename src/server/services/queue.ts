@@ -1,15 +1,18 @@
 import fs from 'fs';
+import os from 'os';
 import path from 'path';
 import { EventEmitter } from 'events';
 import { Row, Preset, Project, RenderSpec, TabLayout, GridNode } from '../../shared/types.js';
-import { BUILTIN_PRESETS } from '../../shared/defaults.js';
+import { BUILTIN_PRESETS, DEFAULT_PROJECT_DEFAULTS } from '../../shared/defaults.js';
 import { resolveRow, isRowIntroEnabled, isRowOutroEnabled } from '../../shared/resolve.js';
-import { IndexFormat } from '../../shared/naming.js';
+import { IndexFormat, ExportNameSource, resolveBaseName, dedupeNames } from '../../shared/naming.js';
 import { probeFiles } from './probe.js';
 import { renderCardStill, renderWatermarkStill, rasterizeSvgToPng } from './stills.js';
 import { renderRowWithFfmpeg, RenderRowProgress, killFfmpegProcess } from './ffmpeg.js';
-import { getSettings, allocateDateOutputDir } from './storage.js';
+import { getSettings, allocateDateOutputDir, resolveSafeOutputBaseDir, rootDir } from './storage.js';
+import { detectGpuCapabilities } from './gpu-probe.js';
 import { resolveMediaDiskPath } from '../routes/media.js';
+import { isUnsafePathInput, validateBinaryPath } from '../security.js';
 
 export type TaskStatus =
   | 'idle'
@@ -32,6 +35,7 @@ export interface QueueItem {
   fps: number;
   speed: string;
   outputPath?: string;
+  encoderUsed?: 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';
   error?: string;
   elapsedMs?: number;
 }
@@ -52,6 +56,9 @@ export interface EnqueueOptions {
   outputDir?: string;
   includeIndex?: boolean;
   indexFormat?: IndexFormat;
+  nameSource?: ExportNameSource;
+  customPrefix?: string;
+  includeLayoutTag?: boolean;
   performanceMode?: 'silent' | 'full';
   videoQuality?: 'ultra' | 'high' | 'fast';
   autoDateFolder?: boolean;
@@ -61,6 +68,8 @@ interface QueueItemContext {
   project: Project;
   presets: Preset[];
   opts: EnqueueOptions;
+  /** 批内预去重后的安全文件名（不含 .mp4），彻底杜绝无序号前缀时同标题并发互覆 */
+  dedupedBaseName?: string;
 }
 
 class RenderQueue extends EventEmitter {
@@ -90,6 +99,7 @@ class RenderQueue extends EventEmitter {
           exportName: i.row.exportName,
           longVideo: i.row.longVideo,
           shortLoop: '',
+          layout: i.row.layout,
           texts: i.row.texts?.title ? { title: i.row.texts.title } : {},
         } as Row,
         tabLayout: i.tabLayout,
@@ -98,6 +108,7 @@ class RenderQueue extends EventEmitter {
         fps: i.fps,
         speed: i.speed,
         outputPath: i.outputPath,
+        encoderUsed: i.encoderUsed,
         error: i.error,
         elapsedMs: i.elapsedMs,
       };
@@ -122,8 +133,9 @@ class RenderQueue extends EventEmitter {
   ): QueueState {
     this.currentOpts = opts;
 
-    // 按日期（如 2026-10-09）自动新建批次输出目录，同日多次导出顺延 _02, _03
-    let effectiveOutputDir = opts.outputDir || project.outputDir;
+    // 按日期（如 2026-10-09）自动新建批次输出目录，同日多次导出顺延 _02, _03；
+    // 若盘符在本机不存在（如跨电脑复制工程含 G:\），自动安全回退到软件内置 out 目录
+    let effectiveOutputDir = resolveSafeOutputBaseDir(opts.outputDir || project.outputDir);
     if (opts.autoDateFolder ?? true) {
       const allocated = allocateDateOutputDir(effectiveOutputDir, true);
       effectiveOutputDir = allocated.dirPath;
@@ -138,6 +150,40 @@ class RenderQueue extends EventEmitter {
       ? tab.rows.filter((r) => rowIds.includes(r.id))
       : tab.rows;
 
+    // 批内预计算并去重全部目标文件名（大小写不敏感，重名自动追加 _2, _3），防止关闭序号前缀时并发覆盖丢片
+    const defaults = projectSnapshot.defaults || DEFAULT_PROJECT_DEFAULTS;
+    const rawNames = targetRows.map((row, i) => {
+      const rowIndex = tab.rows.findIndex((r) => r.id === row.id) + 1;
+      const idx = rowIndex > 0 ? rowIndex : i + 1;
+      const preset =
+        presets.find((p) => p.id === (row.presetId || defaults.presetId)) ||
+        BUILTIN_PRESETS.find((p) => p.id === (row.presetId || defaults.presetId)) ||
+        presets[0] ||
+        BUILTIN_PRESETS[0];
+      const layout = row.layout || tab.layout || 'split2';
+      return resolveBaseName(
+        row.exportName,
+        projectSnapshot.naming,
+        defaults.exportNamePattern,
+        {
+          index: idx,
+          id: row.id,
+          title: row.texts?.title || '',
+          longVideoPath: row.longVideo,
+          presetName: preset?.name || '默认',
+          layout,
+        },
+        {
+          includeIndex: opts.includeIndex,
+          indexFormat: opts.indexFormat,
+          nameSource: opts.nameSource,
+          customPrefix: opts.customPrefix,
+          includeLayoutTag: opts.includeLayoutTag,
+        }
+      );
+    });
+    const uniqueNames = dedupeNames(rawNames);
+
     for (let i = 0; i < targetRows.length; i++) {
       const row = targetRows[i];
       this.cancelledIds.delete(row.id);
@@ -146,6 +192,7 @@ class RenderQueue extends EventEmitter {
         project: projectSnapshot,
         presets,
         opts: { ...opts, outputDir: effectiveOutputDir },
+        dedupedBaseName: uniqueNames[i],
       });
       this.items.set(row.id, {
         id: row.id,
@@ -227,10 +274,23 @@ class RenderQueue extends EventEmitter {
     try {
       while (this.hasPendingItems()) {
         const settings = getSettings();
-        const concurrency = Math.max(
+        const requestedConcurrency = Math.max(
           1,
           Math.min(4, this.currentOpts.concurrency || settings.concurrency || 2)
         );
+        // 纯 CPU 编码（无 NVIDIA 显卡或手动指定 libx264）时自动限制安全并发上限（1~2 路），避免低配/办公笔记本同时跑 4 路 x264 卡死
+        let isCpuOnly = settings.encoder === 'libx264';
+        const queueFfCheck = validateBinaryPath(settings.ffmpegPath, 'ffmpeg', rootDir);
+        if (!isCpuOnly && queueFfCheck.ok) {
+          const caps = await detectGpuCapabilities(queueFfCheck.resolved);
+          if (!caps.nvencAvailable) {
+            isCpuOnly = true;
+          }
+        }
+        const cpuSafeMax = Math.max(1, Math.min(2, Math.floor((os.cpus()?.length || 4) / 4) || 1));
+        const concurrency = isCpuOnly
+          ? Math.min(requestedConcurrency, cpuSafeMax)
+          : requestedConcurrency;
 
         const claimNextPending = (): QueueItem | undefined => {
           for (const item of this.items.values()) {
@@ -252,7 +312,8 @@ class RenderQueue extends EventEmitter {
               ctx?.project || fallbackProject,
               ctx?.presets || fallbackPresets,
               concurrency,
-              ctx?.opts || this.currentOpts
+              ctx?.opts || this.currentOpts,
+              ctx?.dedupedBaseName
             );
           }
         };
@@ -271,7 +332,8 @@ class RenderQueue extends EventEmitter {
     project: Project,
     presets: Preset[],
     concurrency: number = 1,
-    opts: EnqueueOptions = this.currentOpts
+    opts: EnqueueOptions = this.currentOpts,
+    dedupedBaseName?: string
   ): Promise<void> {
     if (this.cancelledIds.has(item.id)) return;
 
@@ -279,54 +341,63 @@ class RenderQueue extends EventEmitter {
       const effectiveLayout = item.row.layout || item.tabLayout || 'split2';
       const isSingle = effectiveLayout === 'single';
 
-      // 1. 按当前生效布局与开关精准校验素材存在性（避免单屏模式因遗留副视频路径误报错，并提前拦截缺失的前置/后置/配乐）
-      if (!item.row.longVideo || !fs.existsSync(item.row.longVideo)) {
+      // 1. 按当前生效布局与开关精准校验素材安全性与存在性（拦截 UNC 共享路径防 SMB 泄露，避免单屏模式因遗留副视频路径误报错）
+      const isLocalExistingFile = (p?: string | null) =>
+        Boolean(p && !isUnsafePathInput(p) && fs.existsSync(p));
+
+      if (!isLocalExistingFile(item.row.longVideo)) {
         item.status = 'failed';
-        item.error = `主视频文件不存在: ${item.row.longVideo || '(未设置)'}`;
+        item.error = isUnsafePathInput(item.row.longVideo || '') && item.row.longVideo
+          ? `主视频路径不安全（禁止 UNC 网络共享路径）: ${item.row.longVideo}`
+          : `主视频文件不存在: ${item.row.longVideo || '(未设置)'}`;
         this.emitChange();
         return;
       }
       if (!isSingle) {
-        if (item.row.shortLoop && !fs.existsSync(item.row.shortLoop)) {
+        if (item.row.shortLoop && !isLocalExistingFile(item.row.shortLoop)) {
           item.status = 'failed';
-          item.error = `循环副视频文件不存在: ${item.row.shortLoop}`;
+          item.error = `循环副视频文件不存在或路径不安全: ${item.row.shortLoop}`;
           this.emitChange();
           return;
         }
         if (
           item.row.shortIntro &&
           isRowIntroEnabled(item.row, project.defaults) &&
-          !fs.existsSync(item.row.shortIntro)
+          !isLocalExistingFile(item.row.shortIntro)
         ) {
           item.status = 'failed';
-          item.error = `前置开场视频文件不存在: ${item.row.shortIntro}`;
+          item.error = `前置开场视频文件不存在或路径不安全: ${item.row.shortIntro}`;
           this.emitChange();
           return;
         }
         if (
           item.row.shortOutro &&
           isRowOutroEnabled(item.row, project.defaults) &&
-          !fs.existsSync(item.row.shortOutro)
+          !isLocalExistingFile(item.row.shortOutro)
         ) {
           item.status = 'failed';
-          item.error = `后置收尾视频文件不存在: ${item.row.shortOutro}`;
+          item.error = `后置收尾视频文件不存在或路径不安全: ${item.row.shortOutro}`;
           this.emitChange();
           return;
         }
         if (
           (effectiveLayout === 'split3' || effectiveLayout === 'grid') &&
           item.row.shortLoopRight &&
-          !fs.existsSync(item.row.shortLoopRight)
+          !isLocalExistingFile(item.row.shortLoopRight)
         ) {
           item.status = 'failed';
-          item.error = `3号副视频文件不存在: ${item.row.shortLoopRight}`;
+          item.error = `3号副视频文件不存在或路径不安全: ${item.row.shortLoopRight}`;
           this.emitChange();
           return;
         }
       }
-      if (item.row.bgm && (item.row.bgmVolume ?? project.defaults.bgmVolume) > 0 && !fs.existsSync(item.row.bgm)) {
+      if (
+        item.row.bgm &&
+        (item.row.bgmVolume ?? project.defaults.bgmVolume) > 0 &&
+        !isLocalExistingFile(item.row.bgm)
+      ) {
         item.status = 'failed';
-        item.error = `BGM 配乐文件不存在: ${item.row.bgm}`;
+        item.error = `BGM 配乐文件不存在或路径不安全: ${item.row.bgm}`;
         this.emitChange();
         return;
       }
@@ -335,12 +406,37 @@ class RenderQueue extends EventEmitter {
       item.status = 'probing';
       this.emitChange();
 
+      const extraLongClipPaths = Array.isArray(item.row.longExtraClips)
+        ? item.row.longExtraClips.map((c) => c?.path).filter(Boolean)
+        : [];
+      for (const ecPath of extraLongClipPaths) {
+        if (!isLocalExistingFile(ecPath)) {
+          item.status = 'failed';
+          item.error = `主视频延续片段文件不存在或路径不安全: ${ecPath}`;
+          this.emitChange();
+          return;
+        }
+      }
       const extraShortClipPaths = Array.isArray(item.row.shortExtraClips)
         ? item.row.shortExtraClips.map((c) => c?.path).filter(Boolean)
         : [];
+      for (const optSubPath of [
+        ...extraShortClipPaths,
+        item.row.shortLoop3,
+        item.row.shortLoop4,
+        item.row.shortLoop5,
+      ]) {
+        if (optSubPath && isUnsafePathInput(optSubPath)) {
+          item.status = 'failed';
+          item.error = `副视频素材路径不安全（禁止 UNC 网络共享路径）: ${optSubPath}`;
+          this.emitChange();
+          return;
+        }
+      }
 
       const mediaPaths = [
         item.row.longVideo,
+        ...extraLongClipPaths,
         item.row.shortIntro,
         item.row.shortOutro,
         item.row.shortLoop,
@@ -354,7 +450,7 @@ class RenderQueue extends EventEmitter {
 
       const probeMap = await probeFiles(mediaPaths);
 
-      // 3. 解析规格（传入真实行号 item.index，并传入序号格式选项与当前标签页布局）
+      // 3. 解析规格（传入真实行号 item.index，并传入命名与序号选项及当前标签页布局）
       const spec = resolveRow(
         item.row,
         item.index,
@@ -364,10 +460,17 @@ class RenderQueue extends EventEmitter {
         {
           includeIndex: opts.includeIndex,
           indexFormat: opts.indexFormat,
+          nameSource: opts.nameSource,
+          customPrefix: opts.customPrefix,
+          includeLayoutTag: opts.includeLayoutTag,
         },
         item.tabLayout,
         item.tabGridLayout
       );
+      // 若批内存在同标题重名任务，使用预去重后的唯一文件名
+      if (dedupedBaseName) {
+        spec.outputPath = path.join(project.outputDir, `${dedupedBaseName}.mp4`);
+      }
       // 将内置贴纸或相对路径媒体图层解析为本地磁盘绝对路径，供 FFmpeg 直接读取
       for (const layer of spec.layers) {
         if (layer.type === 'media' && layer.src) {
@@ -455,6 +558,7 @@ class RenderQueue extends EventEmitter {
       if (this.cancelledIds.has(item.id)) return;
       item.status = 'done';
       item.percent = 100;
+      item.encoderUsed = res.encoderUsed;
       item.elapsedMs = res.elapsedMs;
       this.emitChange();
     } catch (err) {

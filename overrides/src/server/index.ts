@@ -48,6 +48,7 @@ export async function startServer(
 
   await fastify.register(cors, {
     origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.has(origin)),
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
   });
 
   await fastify.register(settingsRoutes);

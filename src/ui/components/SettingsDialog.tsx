@@ -1,6 +1,12 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { useStore } from '../store/index.js';
 import * as api from '../api/index.js';
+import { resolveBaseName, type ExportNameSource } from '../../shared/naming.js';
+import {
+  ExportNamingControl,
+  loadExportNamingPrefs,
+  persistExportNamingPrefsToLocalStorage,
+} from './ExportNamingControl.js';
 import {
   X,
   Settings as SettingsIcon,
@@ -10,7 +16,6 @@ import {
   Leaf,
   Gauge,
   Calendar,
-  Hash,
   Cpu,
   ChevronDown,
   ChevronRight,
@@ -19,19 +24,22 @@ import {
 } from 'lucide-react';
 
 export const SettingsDialog: React.FC = () => {
-  const { dialogs, closeDialog, settings, project, setOutputDir: setProjectOutputDir } = useStore();
+  const { dialogs, closeDialog, settings, project, presets, activeTabId, setOutputDir: setProjectOutputDir } = useStore();
 
   const [ffmpegPath, setFfmpegPath] = useState('');
   const [ffprobePath, setFfprobePath] = useState('');
-  const [encoder, setEncoder] = useState<'h264_nvenc' | 'h264_videotoolbox' | 'libx264'>('h264_nvenc');
+  const [encoder, setEncoder] = useState<'auto' | 'h264_nvenc' | 'h264_videotoolbox' | 'libx264'>('auto');
   const [videoQuality, setVideoQuality] = useState<'ultra' | 'high' | 'fast'>('high');
   const [concurrency, setConcurrency] = useState(2);
   const [performanceMode, setPerformanceMode] = useState<'silent' | 'full'>('silent');
   const [outputDir, setOutputDir] = useState('');
   const [syncToCurrentProject, setSyncToCurrentProject] = useState(true);
   const [autoDateFolder, setAutoDateFolder] = useState(true);
+  const [nameSource, setNameSource] = useState<ExportNameSource>('title');
   const [includeIndex, setIncludeIndex] = useState(true);
   const [indexFormat, setIndexFormat] = useState<'pad3' | 'pad2' | 'num' | 'dot'>('pad3');
+  const [customPrefix, setCustomPrefix] = useState('');
+  const [includeLayoutTag, setIncludeLayoutTag] = useState(false);
   const [mcpEnabled, setMcpEnabled] = useState(false);
   const [copiedMcpTip, setCopiedMcpTip] = useState('');
   const [showAdvancedToolchain, setShowAdvancedToolchain] = useState(false);
@@ -45,12 +53,11 @@ export const SettingsDialog: React.FC = () => {
       const savedPerf = localStorage.getItem('split_studio_perf_mode') as 'silent' | 'full' | null;
       const savedQual = localStorage.getItem('split_studio_video_quality') as 'ultra' | 'high' | 'fast' | null;
       const savedDate = localStorage.getItem('split_studio_auto_date_folder');
-      const savedIdx = localStorage.getItem('split_studio_include_index');
-      const savedFmt = localStorage.getItem('split_studio_index_format') as any;
+      const namingPrefs = loadExportNamingPrefs(settings || undefined);
 
       setFfmpegPath(settings?.ffmpegPath || '');
       setFfprobePath(settings?.ffprobePath || '');
-      setEncoder(settings?.encoder || 'h264_nvenc');
+      setEncoder(settings?.encoder || 'auto');
       setVideoQuality(savedQual || settings?.videoQuality || 'high');
       setConcurrency(
         savedConc
@@ -62,14 +69,59 @@ export const SettingsDialog: React.FC = () => {
       setAutoDateFolder(
         savedDate !== null ? savedDate === 'true' : (settings?.autoDateFolder ?? true)
       );
-      setIncludeIndex(
-        savedIdx !== null ? savedIdx === 'true' : (settings?.includeIndex ?? true)
-      );
-      setIndexFormat(savedFmt || settings?.indexFormat || 'pad3');
+      setNameSource(namingPrefs.nameSource);
+      setIncludeIndex(namingPrefs.includeIndex);
+      setIndexFormat(namingPrefs.indexFormat);
+      setCustomPrefix(namingPrefs.customPrefix);
+      setIncludeLayoutTag(namingPrefs.includeLayoutTag);
       setMcpEnabled(Boolean(settings?.mcpEnabled));
       setCopiedMcpTip('');
     }
   }, [dialogs.settings, settings, project?.outputDir]);
+
+  const previewNames = useMemo(() => {
+    const tab = project?.tabs?.find((t) => t.id === activeTabId) || project?.tabs?.[0];
+    const rows = tab?.rows || [];
+    if (rows.length === 0) return [];
+    const defaultPresetId = project?.defaults?.presetId;
+    const defaultPattern = project?.defaults?.exportNamePattern || '{index}_{title}';
+    return rows.slice(0, 2).map((r, i) => {
+      const idx = i + 1;
+      const presetName =
+        presets.find((p) => p.id === (r?.presetId || defaultPresetId))?.name || '默认';
+      const layout = r?.layout || tab?.layout || 'split2';
+      const base = resolveBaseName(
+        r?.exportName || '',
+        project?.naming,
+        defaultPattern,
+        {
+          index: idx,
+          id: r?.id || `row_${idx}`,
+          title: r?.texts?.title || '',
+          longVideoPath: r?.longVideo || '',
+          presetName,
+          layout,
+        },
+        {
+          nameSource,
+          customPrefix,
+          includeLayoutTag,
+          includeIndex,
+          indexFormat,
+        }
+      );
+      return `${base}.mp4`;
+    });
+  }, [
+    project,
+    presets,
+    activeTabId,
+    nameSource,
+    customPrefix,
+    includeLayoutTag,
+    includeIndex,
+    indexFormat,
+  ]);
 
   if (!dialogs.settings) return null;
 
@@ -111,6 +163,9 @@ export const SettingsDialog: React.FC = () => {
         autoDateFolder,
         includeIndex,
         indexFormat,
+        exportNameSource: nameSource,
+        exportNamePrefix: customPrefix,
+        exportIncludeLayoutTag: includeLayoutTag,
         mcpEnabled,
         outputDir,
       });
@@ -120,9 +175,13 @@ export const SettingsDialog: React.FC = () => {
       localStorage.setItem('split_studio_perf_mode', performanceMode);
       localStorage.setItem('split_studio_video_quality', videoQuality);
       localStorage.setItem('split_studio_auto_date_folder', String(autoDateFolder));
-      localStorage.setItem('split_studio_include_index', String(includeIndex));
-      localStorage.setItem('split_studio_index_format', indexFormat);
-      window.dispatchEvent(new Event('split-studio-settings-changed'));
+      persistExportNamingPrefsToLocalStorage({
+        nameSource,
+        includeIndex,
+        indexFormat,
+        customPrefix,
+        includeLayoutTag,
+      });
 
       useStore.setState({ settings: updated });
       if (syncToCurrentProject && outputDir.trim()) {
@@ -139,7 +198,7 @@ export const SettingsDialog: React.FC = () => {
       <div
         className="modal-content"
         style={{
-          width: 680,
+          width: 720,
           maxWidth: '94vw',
           maxHeight: '90vh',
           display: 'flex',
@@ -147,6 +206,7 @@ export const SettingsDialog: React.FC = () => {
           background: '#121226',
           border: '1px solid #2a2a50',
           boxShadow: '0 24px 64px rgba(0,0,0,0.8)',
+          overflow: 'hidden',
         }}
         onClick={(e) => e.stopPropagation()}
       >
@@ -161,9 +221,9 @@ export const SettingsDialog: React.FC = () => {
             background: 'linear-gradient(90deg, rgba(56, 189, 248, 0.12), rgba(99, 102, 241, 0.12))',
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15, color: '#f8fafc' }}>
-            <SettingsIcon size={18} color="#38bdf8" />
-            <span>⚙️ 全局设置中心（并发线程 · 静默/全速模式 · 默认下载导出路径）</span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15, color: '#f8fafc', minWidth: 0 }}>
+            <SettingsIcon size={18} color="#38bdf8" style={{ flexShrink: 0 }} />
+            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>全局设置中心</span>
           </div>
           <button onClick={() => closeDialog('settings')} className="ghost" style={{ padding: 4 }}>
             <X size={16} />
@@ -171,7 +231,7 @@ export const SettingsDialog: React.FC = () => {
         </div>
 
         {/* 内容区 */}
-        <div style={{ padding: 20, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 16 }}>
+        <div style={{ padding: 20, overflowY: 'auto', overflowX: 'hidden', display: 'flex', flexDirection: 'column', gap: 16 }}>
           {/* ══════════ 1. 默认成片保存/下载路径与归档规则 ══════════ */}
           <div
             style={{
@@ -263,48 +323,20 @@ export const SettingsDialog: React.FC = () => {
                 <span>自动按当天日期新建子文件夹归档（如 <code style={{ color: '#38bdf8' }}>2026-10-17</code>，同一天多批自动顺延 <code style={{ color: '#38bdf8' }}>_02</code>, <code style={{ color: '#38bdf8' }}>_03</code>）</span>
               </label>
 
-              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: includeIndex ? '#e2e8f0' : '#94a3b8', cursor: 'pointer' }}>
-                  <input
-                    type="checkbox"
-                    checked={includeIndex}
-                    onChange={(e) => setIncludeIndex(e.target.checked)}
-                  />
-                  <Hash size={13} color="#a78bfa" />
-                  <span>导出文件名自动加序号前缀（防重名、按顺序排列）</span>
-                </label>
-
-                {includeIndex && (
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                    <span style={{ fontSize: 11, color: '#94a3b8' }}>序号格式:</span>
-                    {(
-                      [
-                        { key: 'pad3', label: '001_' },
-                        { key: 'pad2', label: '01_' },
-                        { key: 'num', label: '1_' },
-                        { key: 'dot', label: '1. ' },
-                      ] as const
-                    ).map((fmt) => (
-                      <button
-                        key={fmt.key}
-                        type="button"
-                        onClick={() => setIndexFormat(fmt.key)}
-                        style={{
-                          padding: '2px 8px',
-                          fontSize: 11,
-                          fontWeight: indexFormat === fmt.key ? 700 : 500,
-                          borderRadius: 4,
-                          border: indexFormat === fmt.key ? '1px solid #a78bfa' : '1px solid #2a2a4a',
-                          background: indexFormat === fmt.key ? 'rgba(167, 139, 250, 0.22)' : '#16162e',
-                          color: indexFormat === fmt.key ? '#c4b5fd' : '#94a3b8',
-                          cursor: 'pointer',
-                        }}
-                      >
-                        {fmt.label}
-                      </button>
-                    ))}
-                  </div>
-                )}
+              <div style={{ paddingTop: 6, borderTop: '1px solid #1b1b38' }}>
+                <ExportNamingControl
+                  nameSource={nameSource}
+                  onChangeNameSource={setNameSource}
+                  includeIndex={includeIndex}
+                  onChangeIncludeIndex={setIncludeIndex}
+                  indexFormat={indexFormat}
+                  onChangeIndexFormat={setIndexFormat}
+                  customPrefix={customPrefix}
+                  onChangeCustomPrefix={setCustomPrefix}
+                  includeLayoutTag={includeLayoutTag}
+                  onChangeIncludeLayoutTag={setIncludeLayoutTag}
+                  previewNames={previewNames}
+                />
               </div>
             </div>
           </div>
@@ -331,11 +363,15 @@ export const SettingsDialog: React.FC = () => {
               <div style={{ fontSize: 11.5, color: '#94a3b8', marginBottom: 6 }}>
                 默认资源调度模式：
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 10 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0, 1fr))', gap: 10 }}>
                 <button
                   type="button"
                   onClick={() => setPerformanceMode('silent')}
                   style={{
+                    minWidth: 0,
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    whiteSpace: 'normal',
                     padding: '10px 12px',
                     borderRadius: 7,
                     textAlign: 'left',
@@ -345,14 +381,15 @@ export const SettingsDialog: React.FC = () => {
                     color: '#e2e8f0',
                     display: 'flex',
                     flexDirection: 'column',
+                    alignItems: 'flex-start',
                     gap: 4,
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, color: performanceMode === 'silent' ? '#34d399' : '#cbd5e1' }}>
-                    <Leaf size={14} color={performanceMode === 'silent' ? '#34d399' : '#64748b'} />
-                    <span>🍃 后台静默模式 (推荐)</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, lineHeight: 1.3, color: performanceMode === 'silent' ? '#34d399' : '#cbd5e1' }}>
+                    <Leaf size={14} color={performanceMode === 'silent' ? '#34d399' : '#64748b'} style={{ flexShrink: 0 }} />
+                    <span>后台静默模式 (推荐)</span>
                   </div>
-                  <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.4 }}>
+                  <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.45, fontWeight: 400 }}>
                     低进程优先级 + 限制单任务 CPU 核数，前台办公、剪辑、看网页完全不卡电脑
                   </div>
                 </button>
@@ -361,6 +398,10 @@ export const SettingsDialog: React.FC = () => {
                   type="button"
                   onClick={() => setPerformanceMode('full')}
                   style={{
+                    minWidth: 0,
+                    width: '100%',
+                    boxSizing: 'border-box',
+                    whiteSpace: 'normal',
                     padding: '10px 12px',
                     borderRadius: 7,
                     textAlign: 'left',
@@ -370,14 +411,15 @@ export const SettingsDialog: React.FC = () => {
                     color: '#e2e8f0',
                     display: 'flex',
                     flexDirection: 'column',
+                    alignItems: 'flex-start',
                     gap: 4,
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, color: performanceMode === 'full' ? '#fbbf24' : '#cbd5e1' }}>
-                    <Zap size={14} color={performanceMode === 'full' ? '#fbbf24' : '#64748b'} />
-                    <span>🚀 全力极速模式 (满血)</span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontWeight: 700, fontSize: 12.5, lineHeight: 1.3, color: performanceMode === 'full' ? '#fbbf24' : '#cbd5e1' }}>
+                    <Zap size={14} color={performanceMode === 'full' ? '#fbbf24' : '#64748b'} style={{ flexShrink: 0 }} />
+                    <span>全力极速模式 (满血)</span>
                   </div>
-                  <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.4 }}>
+                  <div style={{ fontSize: 11, color: '#94a3b8', lineHeight: 1.45, fontWeight: 400 }}>
                     调动全核 CPU + GPU NVENC 满负荷并行渲染，适合挂机或追求最快出片速度
                   </div>
                 </button>
@@ -389,10 +431,10 @@ export const SettingsDialog: React.FC = () => {
               <div style={{ fontSize: 11.5, color: '#94a3b8', marginBottom: 6 }}>
                 默认同时渲染线程数（同时导出几个视频任务）：
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }}>
                 {[
                   { t: 1, title: '1 线程', desc: '最省显存与内存' },
-                  { t: 2, title: '2 线程 (推荐)', desc: '速度与流畅度最佳平衡' },
+                  { t: 2, title: '2 线程 (推荐)', desc: '速度与流畅度平衡' },
                   { t: 3, title: '3 线程', desc: '高速并发合成' },
                   { t: 4, title: '4 线程 (极速)', desc: '大显存满载吞吐' },
                 ].map((item) => {
@@ -403,7 +445,11 @@ export const SettingsDialog: React.FC = () => {
                       type="button"
                       onClick={() => setConcurrency(item.t)}
                       style={{
-                        padding: '8px 10px',
+                        minWidth: 0,
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        whiteSpace: 'normal',
+                        padding: '8px 8px',
                         borderRadius: 6,
                         cursor: 'pointer',
                         textAlign: 'center',
@@ -413,11 +459,11 @@ export const SettingsDialog: React.FC = () => {
                         display: 'flex',
                         flexDirection: 'column',
                         alignItems: 'center',
-                        gap: 2,
+                        gap: 3,
                       }}
                     >
-                      <span style={{ fontSize: 12.5, fontWeight: 800 }}>{item.title}</span>
-                      <span style={{ fontSize: 10, color: '#94a3b8' }}>{item.desc}</span>
+                      <span style={{ fontSize: 12, fontWeight: 800, lineHeight: 1.3 }}>{item.title}</span>
+                      <span style={{ fontSize: 10.5, color: '#94a3b8', lineHeight: 1.35, fontWeight: 400 }}>{item.desc}</span>
                     </button>
                   );
                 })}
@@ -494,9 +540,10 @@ export const SettingsDialog: React.FC = () => {
                 fontSize: 12,
               }}
             >
-              <option value="h264_nvenc">⚡ NVIDIA NVENC 显卡硬件加速 (Windows 独显推荐)</option>
-              <option value="h264_videotoolbox">🍎 Apple VideoToolbox 硬件加速 (macOS M 芯片推荐)</option>
-              <option value="libx264">🐢 CPU libx264 纯软解编码 (无独显时兼容备用)</option>
+              <option value="auto">✨ 智能自动选择（强烈推荐：有 NVIDIA 独显走硬件加速，无独显自动走 CPU 兼容导出）</option>
+              <option value="h264_nvenc">⚡ 优先 NVIDIA NVENC 显卡硬件加速（Windows 独显推荐）</option>
+              <option value="h264_videotoolbox">🍎 Apple VideoToolbox 硬件加速（macOS M 芯片推荐）</option>
+              <option value="libx264">🖥️ 强制 CPU libx264 软编（核显 / 无独显 / 排查显卡驱动问题时使用）</option>
             </select>
 
             {/* 默认成片画质档位 (3 档 1080×1920) */}
@@ -504,13 +551,13 @@ export const SettingsDialog: React.FC = () => {
               <div style={{ fontSize: 11.5, color: '#94a3b8', marginBottom: 6 }}>
                 默认导出成片画质档位（三档均保持 1080×1920 满分辨率，文字与号码 100% 锐利不发虚）：
               </div>
-              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 8 }}>
+              <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 }}>
                 {(
                   [
                     {
                       key: 'ultra',
                       title: '💎 原画超清 (Ultra)',
-                      desc: 'Lanczos + CQ16 (28M) · 精品起号/欧美高清号',
+                      desc: 'Lanczos + CQ16 (28M) · 精品起号 / 欧美高清号',
                       color: '#c084fc',
                       border: '2px solid #a855f7',
                       bg: 'rgba(168, 85, 247, 0.16)',
@@ -518,7 +565,7 @@ export const SettingsDialog: React.FC = () => {
                     {
                       key: 'high',
                       title: '✨ 高清标准 (默认)',
-                      desc: 'Bicubic + CQ19 (18M) · 2s 关键帧 · 日常主力矩阵推荐',
+                      desc: 'Bicubic + CQ19 (18M) · 2s 关键帧 · 日常主力推荐',
                       color: '#38bdf8',
                       border: '2px solid #38bdf8',
                       bg: 'rgba(56, 189, 248, 0.16)',
@@ -526,7 +573,7 @@ export const SettingsDialog: React.FC = () => {
                     {
                       key: 'fast',
                       title: '🚀 轻量极速 (Fast)',
-                      desc: 'Bicubic + CQ21 (12M) · 2s 关键帧 · 提速且全程清晰',
+                      desc: 'Bicubic + CQ21 (12M) · 2s 关键帧 · 提速且清晰',
                       color: '#34d399',
                       border: '2px solid #10b981',
                       bg: 'rgba(16, 185, 129, 0.16)',
@@ -540,7 +587,11 @@ export const SettingsDialog: React.FC = () => {
                       type="button"
                       onClick={() => setVideoQuality(q.key)}
                       style={{
-                        padding: '8px 10px',
+                        minWidth: 0,
+                        width: '100%',
+                        boxSizing: 'border-box',
+                        whiteSpace: 'normal',
+                        padding: '9px 10px',
                         borderRadius: 6,
                         cursor: 'pointer',
                         textAlign: 'left',
@@ -549,33 +600,40 @@ export const SettingsDialog: React.FC = () => {
                         color: isSel ? q.color : '#cbd5e1',
                         display: 'flex',
                         flexDirection: 'column',
-                        gap: 3,
+                        alignItems: 'flex-start',
+                        gap: 4,
                       }}
                     >
-                      <span style={{ fontSize: 12, fontWeight: 800 }}>{q.title}</span>
-                      <span style={{ fontSize: 10.5, color: '#94a3b8', lineHeight: 1.35 }}>{q.desc}</span>
+                      <span style={{ fontSize: 12, fontWeight: 800, lineHeight: 1.3 }}>{q.title}</span>
+                      <span style={{ fontSize: 10.5, color: '#94a3b8', lineHeight: 1.4, fontWeight: 400 }}>{q.desc}</span>
                     </button>
                   );
                 })}
               </div>
             </div>
 
-            {checkResult && (
-              <div
-                style={{
-                  padding: '6px 10px',
-                  borderRadius: 5,
-                  background: checkResult.nvencAvailable ? 'rgba(16, 185, 129, 0.12)' : 'rgba(245, 158, 11, 0.12)',
-                  border: checkResult.nvencAvailable ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(245, 158, 11, 0.35)',
-                  fontSize: 11.5,
-                  color: checkResult.nvencAvailable ? '#34d399' : '#fbbf24',
-                }}
-              >
-                {checkResult.nvencAvailable
-                  ? '✅ NVIDIA NVENC 硬件加速测试通过！已支持极速硬解硬编。'
-                  : '⚠️ 当前环境未检测到可用 NVENC，导出时将自动回退至 CPU 编码。'}
-              </div>
-            )}
+            {(checkResult || settings?.hardware?.probed) && (() => {
+              const nvencOk = checkResult ? Boolean(checkResult.nvencAvailable) : Boolean(settings?.hardware?.nvencAvailable);
+              const bRefOk = checkResult ? Boolean(checkResult.nvencBRefSupported) : Boolean(settings?.hardware?.nvencBRefSupported);
+              return (
+                <div
+                  style={{
+                    padding: '6px 10px',
+                    borderRadius: 5,
+                    background: nvencOk ? 'rgba(16, 185, 129, 0.12)' : 'rgba(56, 189, 248, 0.1)',
+                    border: nvencOk ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(56, 189, 248, 0.3)',
+                    fontSize: 11.5,
+                    color: nvencOk ? '#34d399' : '#7dd3fc',
+                  }}
+                >
+                  {nvencOk
+                    ? bRefOk
+                      ? '✅ 已检测到 NVIDIA 显卡（NVENC 硬件加速就绪，支持极速硬解硬编）。'
+                      : '✅ 已检测到 NVIDIA 显卡（NVENC 硬件加速就绪 · 已自动开启老款 N 卡兼容参数）。'
+                    : '🖥️ 本机未检测到可用 NVIDIA 独显：软件已自动切换为 CPU (libx264) 兼容编码并智能控制并发，无需手动设置，可直接正常导出。'}
+                </div>
+              );
+            })()}
 
             {/* 折叠的高级工具链路径 */}
             <div>

@@ -72,6 +72,7 @@ export const SUB_VIDEO_MEDIA_EXTENSIONS = [
   '.jpg',
   '.jpeg',
   '.png',
+  '.apng',
   '.webp',
   '.gif',
   '.bmp',

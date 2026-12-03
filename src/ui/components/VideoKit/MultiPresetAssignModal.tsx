@@ -1,7 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useStore } from '../../store/index.js';
 import { Preset, TextCardLayer, Row, TabRandomAssignConfig, CanvasRatio } from '../../../shared/types.js';
-import { isBuiltinPreset } from '../../../shared/defaults.js';
+import { isBuiltinPreset, BUILTIN_STYLE_GROUPS, getPresetStyleGroupMeta } from '../../../shared/defaults.js';
 import { flipGridTreeH } from '../../../shared/layout.js';
 import * as api from '../../api/index.js';
 import {
@@ -46,6 +46,7 @@ import {
 import { shuffleAssign } from '../../../shared/cycle-assign.js';
 import {
   getPresetCategory,
+  getPresetStyleGroup,
   getPresetLayoutTag,
   getPresetLayoutMeta,
   PRESET_LAYOUT_TAGS,
@@ -58,6 +59,7 @@ export const MultiPresetAssignModal: React.FC = () => {
     dialogs,
     closeDialog,
     presets,
+    customGridPresets,
     project,
     activeTabId,
     selectedRowIds,
@@ -114,18 +116,43 @@ export const MultiPresetAssignModal: React.FC = () => {
   // ==========================
   // 模块 1：画面布局与画布比例混排状态
   // ==========================
-  const allLayoutChoices = useMemo(() => {
-    return getAllAvailableLayoutChoices(project.customGridPresets || []);
-  }, [project.customGridPresets]);
+  const mergedCustomGridPresets = useMemo(() => {
+    const map = new Map<string, NonNullable<typeof customGridPresets>[number]>();
+    for (const gp of customGridPresets || []) {
+      if (gp?.id) map.set(gp.id, gp);
+    }
+    for (const gp of project.customGridPresets || []) {
+      if (gp?.id && !map.has(gp.id)) map.set(gp.id, gp);
+    }
+    return Array.from(map.values());
+  }, [customGridPresets, project.customGridPresets]);
 
-  const [selectedLayoutIds, setSelectedLayoutIds] = useState<string[]>(
-    savedCfg?.selectedLayoutIds || [
+  const allLayoutChoices = useMemo(() => {
+    return getAllAvailableLayoutChoices(mergedCustomGridPresets);
+  }, [mergedCustomGridPresets]);
+
+  const validLayoutIdSet = useMemo(
+    () => new Set(allLayoutChoices.map((c) => c.id)),
+    [allLayoutChoices]
+  );
+
+  const [selectedLayoutIds, setSelectedLayoutIds] = useState<string[]>(() => {
+    const raw = savedCfg?.selectedLayoutIds || [
       'basic:split2',
       'basic:split3',
       'basic:duet',
       'basic:pip',
-    ]
-  );
+    ];
+    return raw.filter((id) => validLayoutIdSet.has(id));
+  });
+
+  // 当可选布局列表变化（例如全局自定义布局加载完成或精简内置模板后）自动过滤失效旧 ID
+  useEffect(() => {
+    setSelectedLayoutIds((prev) => {
+      const cleaned = prev.filter((id) => validLayoutIdSet.has(id));
+      return cleaned.length === prev.length ? prev : cleaned;
+    });
+  }, [validLayoutIdSet]);
   const [selectedRatios, setSelectedRatios] = useState<CanvasRatio[]>(
     savedCfg?.selectedRatios || []
   );
@@ -339,6 +366,9 @@ export const MultiPresetAssignModal: React.FC = () => {
         if (!isCustom) return false;
       } else if (presetCategoryFilter === 'system') {
         if (isCustom) return false;
+      } else if (presetCategoryFilter.startsWith('style:')) {
+        const targetStyle = presetCategoryFilter.slice('style:'.length);
+        if (isCustom || getPresetStyleGroup(p) !== targetStyle) return false;
       } else if (presetCategoryFilter !== 'all') {
         const hasExplicitOtherCat = tokens.some((t) =>
           presetCategories.some((c) => c !== presetCategoryFilter && c.toLowerCase().includes(t))
@@ -408,7 +438,9 @@ export const MultiPresetAssignModal: React.FC = () => {
       setEnablePreset(cfg.enablePreset);
       setOpenPreset(cfg.enablePreset);
     }
-    if (cfg?.selectedLayoutIds) setSelectedLayoutIds(cfg.selectedLayoutIds);
+    if (cfg?.selectedLayoutIds) {
+      setSelectedLayoutIds(cfg.selectedLayoutIds.filter((id) => validLayoutIdSet.has(id)));
+    }
     if (cfg?.selectedRatios) setSelectedRatios(cfg.selectedRatios);
     else setSelectedRatios([]);
     if (cfg?.autoSquareForDuet !== undefined) setAutoSquareForDuet(cfg.autoSquareForDuet);
@@ -548,6 +580,10 @@ export const MultiPresetAssignModal: React.FC = () => {
 
   const handleSelectGridOnly = () => {
     setSelectedLayoutIds(allLayoutChoices.filter((c) => c.category !== 'basic').map((c) => c.id));
+  };
+
+  const handleSelectCustomLayoutsOnly = () => {
+    setSelectedLayoutIds(allLayoutChoices.filter((c) => c.category === 'custom_grid').map((c) => c.id));
   };
 
   const handleClearLayouts = () => {
@@ -1723,6 +1759,18 @@ export const MultiPresetAssignModal: React.FC = () => {
                     >
                       仅多宫格
                     </button>
+                    {mergedCustomGridPresets.length > 0 && (
+                      <button
+                        onClick={() => {
+                          handleSelectCustomLayoutsOnly();
+                          if (!enableLayout) setEnableLayout(true);
+                        }}
+                        className="ghost"
+                        style={{ padding: '2px 7px', fontSize: 10, color: '#fbbf24' }}
+                      >
+                        仅自定义 ({mergedCustomGridPresets.length})
+                      </button>
+                    )}
                     <button onClick={handleClearLayouts} className="ghost" style={{ padding: '2px 7px', fontSize: 10, color: '#94a3b8' }}>
                       清空(保持原布局)
                     </button>
@@ -1740,6 +1788,7 @@ export const MultiPresetAssignModal: React.FC = () => {
                 >
                   {allLayoutChoices.map((choice) => {
                     const isChecked = selectedLayoutIds.includes(choice.id);
+                    const isCustomLayout = choice.category === 'custom_grid';
                     return (
                       <div
                         key={choice.id}
@@ -1749,8 +1798,16 @@ export const MultiPresetAssignModal: React.FC = () => {
                         }}
                         style={{
                           padding: '7px 10px',
-                          background: isChecked ? 'rgba(245, 158, 11, 0.12)' : 'rgba(255, 255, 255, 0.02)',
-                          border: isChecked ? '1px solid #f59e0b' : '1px solid #1e2235',
+                          background: isChecked
+                            ? 'rgba(245, 158, 11, 0.14)'
+                            : isCustomLayout
+                            ? 'rgba(245, 158, 11, 0.05)'
+                            : 'rgba(255, 255, 255, 0.02)',
+                          border: isChecked
+                            ? '1px solid #f59e0b'
+                            : isCustomLayout
+                            ? '1px solid rgba(245, 158, 11, 0.35)'
+                            : '1px solid #1e2235',
                           borderRadius: 6,
                           cursor: 'pointer',
                           display: 'flex',
@@ -1762,13 +1819,27 @@ export const MultiPresetAssignModal: React.FC = () => {
                         {isChecked ? (
                           <CheckSquare size={14} color="#f59e0b" style={{ flexShrink: 0 }} />
                         ) : (
-                          <Square size={14} color="#64748b" style={{ flexShrink: 0 }} />
+                          <Square size={14} color={isCustomLayout ? '#f59e0b' : '#64748b'} style={{ flexShrink: 0 }} />
                         )}
                         <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ fontSize: 11, fontWeight: isChecked ? 700 : 500, color: isChecked ? '#fff' : '#cbd5e1', display: 'flex', alignItems: 'center', gap: 4 }}>
+                          <div style={{ fontSize: 11, fontWeight: isChecked || isCustomLayout ? 700 : 500, color: isChecked ? '#fff' : isCustomLayout ? '#fde68a' : '#cbd5e1', display: 'flex', alignItems: 'center', gap: 4 }}>
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                               {choice.name}
                             </span>
+                            {isCustomLayout && (
+                              <span
+                                style={{
+                                  fontSize: 9,
+                                  padding: '0 4px',
+                                  borderRadius: 3,
+                                  background: 'rgba(245, 158, 11, 0.2)',
+                                  color: '#fbbf24',
+                                  flexShrink: 0,
+                                }}
+                              >
+                                自定义
+                              </span>
+                            )}
                             <span
                               style={{
                                 fontSize: 9,
@@ -3038,8 +3109,20 @@ export const MultiPresetAssignModal: React.FC = () => {
                         ⭐ 全部自定义 ({presets.filter((p) => !isBuiltinPreset(p)).length})
                       </option>
                       <option value="system">
-                        🏛️ 官方精选 ({presets.filter((p) => isBuiltinPreset(p)).length})
+                        🏛️ 官方预设库 ({presets.filter((p) => isBuiltinPreset(p)).length})
                       </option>
+                      <optgroup label="🎨 按官方风格系列筛选">
+                        {BUILTIN_STYLE_GROUPS.map((grp) => {
+                          const count = presets.filter(
+                            (p) => isBuiltinPreset(p) && getPresetStyleGroup(p) === grp.id
+                          ).length;
+                          return (
+                            <option key={grp.id} value={`style:${grp.id}`}>
+                              {grp.icon} {grp.label} ({count})
+                            </option>
+                          );
+                        })}
+                      </optgroup>
                       {presetCategories.filter((c) => c !== '官方精选').length > 0 && (
                         <optgroup label="🏷️ 按人员 / 分组筛选">
                           {presetCategories
@@ -3255,19 +3338,28 @@ export const MultiPresetAssignModal: React.FC = () => {
                                 <span>{lMeta.icon}</span>
                                 <span>{lMeta.short}</span>
                               </span>
-                              <span
-                                style={{
-                                  fontSize: 9,
-                                  color: '#c084fc',
-                                  background: 'rgba(168, 85, 247, 0.15)',
-                                  border: '1px solid rgba(168, 85, 247, 0.25)',
-                                  padding: '0 4px',
-                                  borderRadius: 3,
-                                  flexShrink: 0,
-                                }}
-                              >
-                                {getPresetCategory(preset)}
-                              </span>
+                              {(() => {
+                                const sg = isBuiltinPreset(preset)
+                                  ? getPresetStyleGroupMeta(getPresetStyleGroup(preset))
+                                  : undefined;
+                                return (
+                                  <span
+                                    style={{
+                                      fontSize: 9,
+                                      color: sg ? sg.accent : '#c084fc',
+                                      background: sg ? 'rgba(255, 255, 255, 0.06)' : 'rgba(168, 85, 247, 0.15)',
+                                      border: sg
+                                        ? '1px solid rgba(255, 255, 255, 0.12)'
+                                        : '1px solid rgba(168, 85, 247, 0.25)',
+                                      padding: '0 4px',
+                                      borderRadius: 3,
+                                      flexShrink: 0,
+                                    }}
+                                  >
+                                    {sg ? `${sg.icon} ${sg.shortLabel}` : getPresetCategory(preset)}
+                                  </span>
+                                );
+                              })()}
                             </div>
 
                             {/* 排序微调 */}

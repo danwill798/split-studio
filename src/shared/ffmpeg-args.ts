@@ -81,6 +81,8 @@ export interface FfmpegBuildOptions {
   inputThreads?: number; // 每路输入解码线程数（默认 1，彻底避免 Windows pthreads 版 FFmpeg H.264/PNG 帧级多线程解码 0xC0000005 崩溃）
   filterThreads?: number;
   hwDecode?: boolean; // 是否对非透明主/副视频输入启用 CUDA 硬件解码 (-hwaccel cuda)
+  /** 是否允许在 h264_nvenc 下启用 -b_ref_mode middle（默认 true；老款 GTX 10 系 Pascal 显卡传 false 自动省略） */
+  nvencBRef?: boolean;
 }
 
 export function buildFfmpegArgs(
@@ -97,7 +99,7 @@ export function buildFfmpegArgs(
   // 记录可安全启用 CUDA GPU 硬解 (-hwaccel cuda) 的非透明主/副视频输入索引，跳过图片/GIF/PNG 贴纸
   const hwDecodableInputIndices = new Set<number>();
   const markHwVideoInput = (idx: number, filePath?: string | null, info?: { isImage?: boolean } | null) => {
-    if (!filePath || isImagePath(filePath) || info?.isImage || /\.gif$/i.test(filePath)) return;
+    if (!filePath || isImagePath(filePath) || info?.isImage || isGifMediaPath(filePath)) return;
     hwDecodableInputIndices.add(idx);
   };
   let pingPongId = 0;
@@ -118,6 +120,7 @@ export function buildFfmpegArgs(
     needLoop: boolean;
   };
   let multiClipAudioPlan: { segs: MultiClipAudioSeg[]; cycleSec: number | null } | null = null;
+  let longMultiClipAudioPlan: { segs: MultiClipAudioSeg[]; cycleSec: number | null } | null = null;
 
   const isSingleGrid =
     spec.layout === 'grid' && Array.isArray(spec.gridCells) && spec.gridCells.length === 1;
@@ -145,22 +148,55 @@ export function buildFfmpegArgs(
   // 1. 输入 0: 长视频 / 左侧视频 / 主视频 (如果是静态图片，使用 -loop 1 以 30fps 循环输入)
   const isLongImage = isImagePath(spec.long.path) || Boolean(spec.long.info?.isImage);
   const longDurSec = spec.long.info?.durationSec ?? 0;
+  const isLongTrimmed =
+    (spec.long.trimStart !== null && spec.long.trimStart !== undefined) ||
+    (spec.long.trimEnd !== null && spec.long.trimEnd !== undefined);
+  const longTrimStart = Math.max(0, spec.long.trimStart ?? 0);
+  const longTrimEnd =
+    spec.long.trimEnd !== null &&
+    spec.long.trimEnd !== undefined &&
+    spec.long.trimEnd > longTrimStart
+      ? longDurSec > 0
+        ? Math.min(longDurSec, spec.long.trimEnd)
+        : spec.long.trimEnd
+      : longDurSec;
+  const longSourceSpan = longDurSec > 0 ? Math.max(0.1, longTrimEnd - longTrimStart) : 0;
   const needLongLoop =
-    (spec.layout === 'duet' || spec.layout === 'pip') &&
-    spec.long.path &&
-    delaySec === 0 &&
-    padEndSec === 0 &&
-    longDurSec > 0 &&
-    longDurSec < T - 0.05;
+    !isLongImage &&
+    Boolean(spec.long.path) &&
+    longSourceSpan > 0 &&
+    longPlaySec > longSourceSpan + 0.05;
+  const hasExtraLongClips = Boolean(spec.long.extraClips && spec.long.extraClips.length > 0);
+  const needLongStreamLoop = needLongLoop && !isLongTrimmed && !hasExtraLongClips;
   if (isLongImage) {
     inputs.push('-loop', '1', '-framerate', '30', '-t', String(T), '-i', spec.long.path);
-  } else if (needLongLoop) {
+  } else if (needLongStreamLoop) {
     inputs.push('-stream_loop', '-1', '-i', spec.long.path);
   } else {
     inputs.push('-i', spec.long.path);
   }
   const idxLong = nextInputIdx++;
   markHwVideoInput(idxLong, spec.long.path, spec.long.info);
+
+  // 1.1 输入: 主视频多片段延续 (spec.long.extraClips)
+  const extraLongClipInputs: Array<{
+    clip: NonNullable<RenderSpec['long']['extraClips']>[number];
+    inputIdx: number;
+  }> = [];
+  if (hasExtraLongClips && spec.long.extraClips) {
+    for (const ec of spec.long.extraClips) {
+      if (!ec.path) continue;
+      const isEcImg = isImagePath(ec.path) || Boolean(ec.info?.isImage);
+      if (isEcImg) {
+        inputs.push('-loop', '1', '-framerate', '30', '-t', String(T), '-i', ec.path);
+      } else {
+        inputs.push('-i', ec.path);
+      }
+      const ecIdx = nextInputIdx++;
+      markHwVideoInput(ecIdx, ec.path, ec.info);
+      extraLongClipInputs.push({ clip: ec, inputIdx: ecIdx });
+    }
+  }
 
   // 2. 输入: 短视频前置开场段 (如有且播放时长 > 0)
   let idxIntro = -1;
@@ -373,28 +409,290 @@ export function buildFfmpegArgs(
   const isPip = spec.layout === 'pip';
   const isGrid = spec.layout === 'grid';
 
-  // 辅助函数：构建主视频时间轴截取与冻结滤镜（支持起始/结束截取，前置期间首帧暂停，后置期间尾帧暂停）
-  const isLongTrimmed =
-    (spec.long.trimStart !== null && spec.long.trimStart !== undefined) ||
-    (spec.long.trimEnd !== null && spec.long.trimEnd !== undefined);
-  const longTrimStart = Math.max(0, spec.long.trimStart ?? 0);
-
+  // 辅助函数：构建主视频时间轴截取、循环与冻结滤镜（支持起始/结束截取、自定义超长输出自动循环，前置期间首帧暂停，后置期间尾帧暂停）
   const buildLongTimingTail = (alwaysTrim: boolean): string => {
     const playDur = Math.max(0.1, longPlaySec);
     const lEnd = Number((longTrimStart + playDur).toFixed(3));
+    const trimmedLoopExpr =
+      needLongLoop && isLongTrimmed
+        ? loopVideoTail('long', longTrimStart, longTrimEnd, playDur, false)
+        : null;
     if (delaySec > 0 || padEndSec > 0) {
       const tpadParts: string[] = [];
       if (delaySec > 0) tpadParts.push(`start_mode=clone:start_duration=${delaySec}`);
       if (padEndSec > 0) tpadParts.push(`stop_mode=clone:stop_duration=${padEndSec}`);
+      if (trimmedLoopExpr) {
+        return `,${trimmedLoopExpr},tpad=${tpadParts.join(':')},trim=duration=${T},setpts=PTS-STARTPTS`;
+      }
       const trimExpr = isLongTrimmed
         ? `trim=start=${Number(longTrimStart.toFixed(3))}:end=${lEnd}`
         : `trim=duration=${playDur}`;
       return `,${trimExpr},setpts=PTS-STARTPTS,tpad=${tpadParts.join(':')},trim=duration=${T},setpts=PTS-STARTPTS`;
     }
+    if (trimmedLoopExpr) {
+      return `,${trimmedLoopExpr}`;
+    }
     if (isLongTrimmed) {
       return `,trim=start=${Number(longTrimStart.toFixed(3))}:end=${lEnd},setpts=PTS-STARTPTS`;
     }
-    return alwaysTrim ? `,trim=duration=${T},setpts=PTS-STARTPTS` : '';
+    return alwaysTrim || needLongStreamLoop ? `,trim=duration=${T},setpts=PTS-STARTPTS` : '';
+  };
+
+  // 辅助函数：构建主视频单段/多段拼接与循环链（无延续片段时保持 100% 原有单段链路）
+  const appendLongVideoChain = (
+    outLabel: string,
+    lW: number,
+    lH: number,
+    alwaysTrim: boolean,
+    customInputLabel?: string
+  ) => {
+    const lt = spec.long.transform;
+    if (extraLongClipInputs.length === 0) {
+      const longTail = buildLongTimingTail(alwaysTrim);
+      const src = customInputLabel || `[${idxLong}:v]`;
+      filterChains.push(
+        `${src}fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${lH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}${outLabel}`
+      );
+      return;
+    }
+
+    const playDur = Math.max(0.1, longPlaySec);
+    const allLongClips = [
+      {
+        inputIdx: idxLong,
+        path: spec.long.path,
+        info: spec.long.info,
+        transform: spec.long.transform,
+        trimStart: spec.long.trimStart ?? null,
+        trimEnd: spec.long.trimEnd ?? null,
+        snippetDur: Math.max(0.2, spec.long.snippetDur ?? (longSourceSpan || 5)),
+        playDuration: spec.long.playDuration ?? null,
+        volume: spec.long.volume ?? 1,
+      },
+      ...extraLongClipInputs.map((x) => ({
+        inputIdx: x.inputIdx,
+        path: x.clip.path,
+        info: x.clip.info,
+        transform: x.clip.transform,
+        trimStart: x.clip.trimStart ?? null,
+        trimEnd: x.clip.trimEnd ?? null,
+        snippetDur: x.clip.snippetDur,
+        playDuration: x.clip.playDuration ?? null,
+        volume: x.clip.volume ?? spec.long.volume ?? 1,
+      })),
+    ];
+
+    const multiMode = spec.long.multiMode || 'all-loop';
+    const longTransType = spec.long.transitionType || 'none';
+    const rawLongTransDur = spec.long.transitionDuration ?? 0.3;
+    const innerUseXfade = longTransType !== 'none' && rawLongTransDur > 0;
+    const innerTransDur = innerUseXfade ? Number(Math.min(0.4, rawLongTransDur).toFixed(3)) : 0;
+
+    const clipSnip = (c: (typeof allLongClips)[number]) => {
+      const cs = Math.max(0, c.trimStart ?? 0);
+      const ce = c.trimEnd ?? (c.info?.durationSec || c.snippetDur || 5);
+      return Math.max(0.15, ce - cs);
+    };
+    const toAudioSeg = (
+      c: (typeof allLongClips)[number],
+      dur: number,
+      offset: number,
+      loopForever: boolean
+    ): MultiClipAudioSeg => ({
+      inputIdx: c.inputIdx,
+      path: c.path,
+      info: c.info,
+      volume: c.volume,
+      trimStart: c.trimStart,
+      trimEnd: c.trimEnd,
+      snippetDur: c.snippetDur,
+      dur,
+      offset,
+      needLoop: loopForever || dur > clipSnip(c) + 0.1,
+    });
+    const xfadeDur = (prevDur: number, curDur: number) =>
+      Number(Math.max(0.08, Math.min(innerTransDur, prevDur * 0.4, curDur * 0.4)).toFixed(3));
+
+    const buildLongSegPass = (
+      c: (typeof allLongClips)[number],
+      targetDur: number,
+      loopForever: boolean,
+      segLabel: string,
+      basePlayDur?: number
+    ) => {
+      const ct = c.transform;
+      const isImg = isImagePath(c.path) || Boolean(c.info?.isImage);
+      const cs = Math.max(0, c.trimStart ?? 0);
+      const ce = c.trimEnd ?? (c.info?.durationSec || c.snippetDur || 5);
+      const snip = Math.max(0.15, ce - cs);
+      const segNeedLoop = loopForever || (basePlayDur ?? targetDur) > snip + 0.1;
+
+      let tail: string;
+      if (isImg) {
+        tail = `trim=duration=${Number(targetDur.toFixed(3))},setpts=PTS-STARTPTS`;
+      } else if (segNeedLoop) {
+        tail = loopVideoTail(`lm${pingPongId++}`, cs, ce, targetDur, false);
+      } else {
+        const safeEnd = Math.max(cs + 0.08, ce - 0.03);
+        tail = `trim=start=${Number(cs.toFixed(3))}:end=${Number(safeEnd.toFixed(3))},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1.5,trim=duration=${Number(targetDur.toFixed(3))},setpts=PTS-STARTPTS`;
+      }
+      filterChains.push(
+        `[${c.inputIdx}:v]fps=30,scale=${ct.scaledW}:${ct.scaledH}:flags=bicubic,crop=${lW}:${lH}:${ct.cropX}:${ct.cropY},setsar=1,format=yuv420p${longEnhanceStr},${tail}${segLabel}`
+      );
+    };
+
+    const hasDelayOrPad = delaySec > 0 || padEndSec > 0;
+    const assembledLbl = hasDelayOrPad ? '[vl_multi_core]' : outLabel;
+
+    if (multiMode === 'all-loop') {
+      const subLabels: string[] = [];
+      const subDurs = allLongClips.map((c) => {
+        const target = c.playDuration && c.playDuration > 0 ? c.playDuration : c.snippetDur;
+        return Math.max(0.2, target);
+      });
+      for (let i = 0; i < allLongClips.length; i++) {
+        const c = allLongClips[i];
+        const d = subDurs[i];
+        const padL = innerUseXfade && i > 0 ? xfadeDur(subDurs[i - 1], d) / 2 : 0;
+        const padR =
+          innerUseXfade && i < allLongClips.length - 1 ? xfadeDur(d, subDurs[i + 1]) / 2 : 0;
+        const renderD = Number((d + padL + padR).toFixed(3));
+        const sl = `[vl_c_${i}]`;
+        buildLongSegPass(c, renderD, false, sl, d);
+        subLabels.push(sl);
+      }
+
+      const totalCycleDur = subDurs.reduce((a, b) => a + b, 0);
+      const needCycleLoop = playDur > totalCycleDur + 0.05;
+      const cycleFrames = Math.max(1, Math.min(30000, Math.round(totalCycleDur * 30)));
+      longMultiClipAudioPlan = {
+        segs: allLongClips.map((c, i) =>
+          toAudioSeg(
+            c,
+            subDurs[i],
+            innerUseXfade && i > 0 ? xfadeDur(subDurs[i - 1], subDurs[i]) / 2 : 0,
+            false
+          )
+        ),
+        cycleSec: needCycleLoop ? cycleFrames / FPS : null,
+      };
+
+      if (innerUseXfade && subLabels.length > 1) {
+        let curLbl = subLabels[0];
+        let accDur = subDurs[0];
+        for (let i = 1; i < subLabels.length; i++) {
+          const dTrans = xfadeDur(subDurs[i - 1], subDurs[i]);
+          const offset = Number(Math.max(0.02, accDur - dTrans / 2).toFixed(3));
+          const nextLbl = i === subLabels.length - 1 ? '[vl_cycle]' : `[vl_cx_${i}]`;
+          filterChains.push(
+            `${curLbl}${subLabels[i]}xfade=transition=fade:duration=${dTrans}:offset=${offset},format=yuv420p${nextLbl}`
+          );
+          curLbl = nextLbl;
+          accDur += subDurs[i];
+        }
+      } else {
+        filterChains.push(
+          `${subLabels.join('')}concat=n=${subLabels.length}:v=1:a=0[vl_cycle]`
+        );
+      }
+
+      if (needCycleLoop) {
+        filterChains.push(
+          `[vl_cycle]tpad=stop_mode=clone:stop_duration=0.2,trim=end_frame=${cycleFrames},settb=1/30,setpts=N,loop=loop=-1:size=${cycleFrames}:start=0,settb=1/30,setpts=N,trim=duration=${playDur},setpts=PTS-STARTPTS${assembledLbl}`
+        );
+      } else {
+        filterChains.push(
+          `[vl_cycle]tpad=stop_mode=clone:stop_duration=0.5,trim=duration=${playDur},setpts=PTS-STARTPTS${assembledLbl}`
+        );
+      }
+    } else {
+      // 'last-loop': 前面各段播一次，最后一段循环铺满剩余时长
+      const activePlayClips: Array<{
+        clip: (typeof allLongClips)[number];
+        dur: number;
+        isLast: boolean;
+      }> = [];
+      let rem = playDur;
+      for (let i = 0; i < allLongClips.length; i++) {
+        if (rem <= 0.02) break;
+        const isLast = i === allLongClips.length - 1;
+        const target =
+          allLongClips[i].playDuration && allLongClips[i].playDuration! > 0
+            ? allLongClips[i].playDuration!
+            : allLongClips[i].snippetDur;
+        const d = isLast ? rem : Math.min(rem, Math.max(0.2, target));
+        activePlayClips.push({
+          clip: allLongClips[i],
+          dur: Number(d.toFixed(3)),
+          isLast: isLast || rem - d <= 0.02,
+        });
+        rem = Number((rem - d).toFixed(3));
+      }
+
+      longMultiClipAudioPlan = {
+        segs:
+          activePlayClips.length === 1
+            ? [toAudioSeg(activePlayClips[0].clip, playDur, 0, true)]
+            : activePlayClips.map((it, i) =>
+                toAudioSeg(
+                  it.clip,
+                  it.dur,
+                  innerUseXfade && i > 0 ? xfadeDur(activePlayClips[i - 1].dur, it.dur) / 2 : 0,
+                  it.isLast
+                )
+              ),
+        cycleSec: null,
+      };
+
+      if (activePlayClips.length === 1) {
+        buildLongSegPass(activePlayClips[0].clip, playDur, true, assembledLbl, playDur);
+      } else {
+        const subLabels: string[] = [];
+        for (let i = 0; i < activePlayClips.length; i++) {
+          const item = activePlayClips[i];
+          const padL = innerUseXfade && i > 0 ? xfadeDur(activePlayClips[i - 1].dur, item.dur) / 2 : 0;
+          const padR =
+            innerUseXfade && i < activePlayClips.length - 1
+              ? xfadeDur(item.dur, activePlayClips[i + 1].dur) / 2
+              : 0;
+          const renderD = Number((item.dur + padL + padR).toFixed(3));
+          const sl = `[vl_c_${i}]`;
+          buildLongSegPass(item.clip, renderD, item.isLast, sl, item.dur);
+          subLabels.push(sl);
+        }
+
+        if (innerUseXfade) {
+          let curLbl = subLabels[0];
+          let accDur = activePlayClips[0].dur;
+          for (let i = 1; i < subLabels.length; i++) {
+            const dTrans = xfadeDur(activePlayClips[i - 1].dur, activePlayClips[i].dur);
+            const offset = Number(Math.max(0.02, accDur - dTrans / 2).toFixed(3));
+            const nextLbl = i === subLabels.length - 1 ? '[vl_seq]' : `[vl_sx_${i}]`;
+            filterChains.push(
+              `${curLbl}${subLabels[i]}xfade=transition=fade:duration=${dTrans}:offset=${offset},format=yuv420p${nextLbl}`
+            );
+            curLbl = nextLbl;
+            accDur += activePlayClips[i].dur;
+          }
+          filterChains.push(
+            `[vl_seq]tpad=stop_mode=clone:stop_duration=0.5,trim=duration=${playDur},setpts=PTS-STARTPTS${assembledLbl}`
+          );
+        } else {
+          filterChains.push(
+            `${subLabels.join('')}concat=n=${subLabels.length}:v=1:a=0,tpad=stop_mode=clone:stop_duration=0.5,trim=duration=${playDur},setpts=PTS-STARTPTS${assembledLbl}`
+          );
+        }
+      }
+    }
+
+    if (hasDelayOrPad) {
+      const tpadParts: string[] = [];
+      if (delaySec > 0) tpadParts.push(`start_mode=clone:start_duration=${delaySec}`);
+      if (padEndSec > 0) tpadParts.push(`stop_mode=clone:stop_duration=${padEndSec}`);
+      filterChains.push(
+        `[vl_multi_core]tpad=${tpadParts.join(':')},trim=duration=${T},setpts=PTS-STARTPTS${outLabel}`
+      );
+    }
   };
 
   // 辅助函数：构建副视频三段式无缝衔接链 (前置 Intro + 正文 Loop + 后置 Outro，共享同一画布尺寸与取景，支持 xfade 融合过渡与防黑帧保护)
@@ -835,9 +1133,7 @@ export function buildFfmpegArgs(
     if (skipFullCoverBg) {
       // 当双并排窗口 100% 铺满整个画布（如 1:1 方形对播 y=0, h=1080）时，背景完全被前景遮挡：
       // 直接跳过 split=2 + boxblur + overlay 合成，避免无意义的大面积模糊重绘，提速 2~3 倍
-      filterChains.push(
-        `[${idxLong}:v]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${windowH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
-      );
+      appendLongVideoChain('[vl]', lW, windowH, true);
       if (!hasAnyShort) {
         filterChains.push(`color=c=black:s=${rW}x${windowH}:r=30:d=${T}[vr]`);
       } else {
@@ -862,9 +1158,7 @@ export function buildFfmpegArgs(
           hex6 = `#${rawColor[1]}${rawColor[1]}${rawColor[2]}${rawColor[2]}${rawColor[3]}${rawColor[3]}`.toLowerCase();
         }
         const bgHex = hex6.replace('#', '0x');
-        filterChains.push(
-          `[${idxLong}:v]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${windowH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
-        );
+        appendLongVideoChain('[vl]', lW, windowH, true);
         if (!hasAnyShort) {
           filterChains.push(`color=c=black:s=${rW}x${windowH}:r=30:d=${T}[vr]`);
         } else {
@@ -873,19 +1167,26 @@ export function buildFfmpegArgs(
         filterChains.push(`color=c=${bgHex}:s=${W}x${H}:r=30:d=${T},setsar=1,format=yuv420p[bg]`);
       } else if (useLongAsBg) {
         // 主视频作为毛玻璃背景
-        filterChains.push(`[${idxLong}:v]split=2[vl_raw][vbg_raw]`);
-        filterChains.push(
-          `[vl_raw]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${windowH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
-        );
-        appendShortVideoChain('[vr]', rW, windowH);
-        filterChains.push(
-          `[vbg_raw]fps=30,${fastBlurBg}${longTail},setsar=1,format=yuv420p[bg]`
-        );
+        if (extraLongClipInputs.length > 0) {
+          appendLongVideoChain('[vl_all]', lW, windowH, true);
+          filterChains.push(`[vl_all]split=2[vl][vbg_raw]`);
+          appendShortVideoChain('[vr]', rW, windowH);
+          filterChains.push(
+            `[vbg_raw]${fastBlurBg},setsar=1,format=yuv420p[bg]`
+          );
+        } else {
+          filterChains.push(`[${idxLong}:v]split=2[vl_raw][vbg_raw]`);
+          filterChains.push(
+            `[vl_raw]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${windowH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
+          );
+          appendShortVideoChain('[vr]', rW, windowH);
+          filterChains.push(
+            `[vbg_raw]fps=30,${fastBlurBg}${longTail},setsar=1,format=yuv420p[bg]`
+          );
+        }
       } else {
         // 副视频作为毛玻璃背景 (默认)：复用统一副视频合成链，完整支持静态图、往返乒乓、多片段接力与色彩增强
-        filterChains.push(
-          `[${idxLong}:v]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${windowH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
-        );
+        appendLongVideoChain('[vl]', lW, windowH, true);
         if (!hasAnyShort) {
           filterChains.push(`color=c=black:s=${rW}x${windowH}:r=30:d=${T}[vr]`);
           filterChains.push(`color=c=black:s=${W}x${H}:r=30:d=${T}[bg]`);
@@ -909,18 +1210,21 @@ export function buildFfmpegArgs(
     // 视窗模式 (gridWindow)：xstack 只拼合视窗区域 W×winH，再叠加到「主视频毛玻璃 / 纯色」全画布背景的 y=winY 处
     const gw = spec.gridWindow && spec.gridWindow.h < H ? spec.gridWindow : null;
     const yOff = gw ? gw.y : 0;
-    const lt = spec.long.transform;
     const lSlot = spec.long.slot;
     const lW = lSlot.w || 1080;
     const longTail = buildLongTimingTail(true);
-    const gridLongSrc = gw && gw.bgSource === 'long' ? '[vl_grid_raw]' : `[${idxLong}:v]`;
-    if (gw && gw.bgSource === 'long') {
-      filterChains.push(`[${idxLong}:v]split=2[vl_grid_raw][vbg_grid_raw]`);
-    }
     const gridOutLabel = isSingleGrid ? (gw ? '[grid_win]' : '[base]') : '[vl]';
-    filterChains.push(
-      `${gridLongSrc}fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${lSlot.h}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}${gridOutLabel}`
-    );
+    if (gw && gw.bgSource === 'long') {
+      if (extraLongClipInputs.length > 0) {
+        appendLongVideoChain('[vl_grid_all]', lW, lSlot.h, true);
+        filterChains.push(`[vl_grid_all]split=2${gridOutLabel}[vbg_grid_raw]`);
+      } else {
+        filterChains.push(`[${idxLong}:v]split=2[vl_grid_raw][vbg_grid_raw]`);
+        appendLongVideoChain(gridOutLabel, lW, lSlot.h, true, '[vl_grid_raw]');
+      }
+    } else {
+      appendLongVideoChain(gridOutLabel, lW, lSlot.h, true);
+    }
 
     if (!isSingleGrid) {
       const sSlot = spec.short.slot;
@@ -1021,31 +1325,24 @@ export function buildFfmpegArgs(
       } else {
         const blurThumbW = Math.max(32, evenFloor(180 * (W / 1080)));
         const blurThumbH = Math.max(32, evenFloor(180 * (H / 1080)));
+        const bgTail = extraLongClipInputs.length > 0 ? '' : longTail;
         filterChains.push(
-          `[vbg_grid_raw]fps=30,scale=${blurThumbW}:${blurThumbH}:force_original_aspect_ratio=increase:flags=bilinear,crop=${blurThumbW}:${blurThumbH},format=yuv420p,boxblur=6:2,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.06:contrast=1.05${longTail},setsar=1,format=yuv420p[grid_bg]`
+          `[vbg_grid_raw]fps=30,scale=${blurThumbW}:${blurThumbH}:force_original_aspect_ratio=increase:flags=bilinear,crop=${blurThumbW}:${blurThumbH},format=yuv420p,boxblur=6:2,scale=${W}:${H}:flags=bilinear,eq=brightness=-0.06:contrast=1.05${bgTail},setsar=1,format=yuv420p[grid_bg]`
         );
       }
       filterChains.push(`[grid_bg][grid_win]overlay=x=0:y=${gw.y}[base]`);
     }
   } else if (isSingleLayout) {
-    // 极简单屏纯享模式 (不分屏)：仅对主视频进行缩放裁切与色彩增强，并直接铺满画布作为 [base]
-    const lt = spec.long.transform;
+    // 极简单屏纯享模式 (不分屏)：支持单段或多片段拼接主视频，直接铺满画布作为 [base]
     const lSlot = spec.long.slot;
     const lW = lSlot.w || W;
     const lH = lSlot.h || H;
-    const longTail = buildLongTimingTail(true);
-    filterChains.push(
-      `[${idxLong}:v]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${lH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[base]`
-    );
+    appendLongVideoChain('[base]', lW, lH, true);
   } else {
-    // (1) 长视频处理（包含前置期间首帧暂停与后置期间尾帧暂停）
-    const lt = spec.long.transform;
+    // (1) 长视频处理（支持多片段拼接，包含前置期间首帧暂停与后置期间尾帧暂停）
     const lSlot = spec.long.slot;
     const lW = lSlot.w || W;
-    const longTail = buildLongTimingTail(isPip);
-    filterChains.push(
-      `[${idxLong}:v]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${lSlot.h}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
-    );
+    appendLongVideoChain('[vl]', lW, lSlot.h, isPip);
 
     // (2) 开场 / 收尾全屏段由「时序分段 stageFx」在 [base] 之后统一叠加（见下方 (3.9)），这里副视频照常生成槽位画面
     const customIntroLabel: string | undefined = undefined;
@@ -1166,16 +1463,17 @@ export function buildFfmpegArgs(
     } else {
       const splitOutLabel = '[base]';
       if (spec.splitFeather && spec.splitFeather > 0) {
-        // 开启中缝边缘羽化融合 (Soft Edge Feather Blend)
-        const f = Math.min(300, evenCeil(spec.splitFeather));
-        const halfF = evenCeil(f / 2);
+        // 开启中缝边缘羽化融合 (Soft Edge Feather Blend)，与 layout.ts 的 evenFloor 保持完全一致
         const isLongTop = spec.long.slot.y === 0;
         const topLabel = isLongTop ? '[vl]' : '[vs]';
         const botLabel = isLongTop ? '[vs]' : '[vl]';
         const topSlot = isLongTop ? spec.long.slot : spec.short.slot;
         const botSlot = isLongTop ? spec.short.slot : spec.long.slot;
-        const solidH = Math.max(10, (topSlot.h || 960) - f);
-        const botY = botSlot.y ?? Math.max(0, (topSlot.h || 960) - halfF);
+        const topSlotH = topSlot.h || 960;
+        const f = Math.max(2, Math.min(300, topSlotH - 2, evenFloor(spec.splitFeather)));
+        const halfF = evenFloor(f / 2);
+        const solidH = Math.max(2, topSlotH - f);
+        const botY = botSlot.y ?? Math.max(0, topSlotH - halfF);
 
         filterChains.push(
           `color=c=white:s=${W}x${solidH}:r=30:d=0.04,format=gray[m_sol]`,
@@ -1367,8 +1665,15 @@ export function buildFfmpegArgs(
   // ================= 音频 Filtergraph 构建 =================
   const audioMixLabels: string[] = [];
 
-  // 长视频音频（支持起始/结束截取；若开启了前置开场，则在前置播放期间静音延迟 delaySec 毫秒后准时开声，并加柔和淡入消除切入爆音）
-  if (spec.long.volume > 0 && spec.long.info.hasAudio && longPlaySec > 0) {
+  // 长视频音频（支持多片段拼接、起始/结束截取；若开启了前置开场，则在前置播放期间静音延迟 delaySec 毫秒后准时开声，并加柔和淡入消除切入爆音）
+  const longPlan = longMultiClipAudioPlan as {
+    segs: MultiClipAudioSeg[];
+    cycleSec: number | null;
+  } | null;
+  const hasLongMultiAudio = Boolean(
+    longPlan && longPlan.segs.some((sg) => sg.volume > 0 && sg.info?.hasAudio)
+  );
+  if (spec.long.volume > 0 && (spec.long.info.hasAudio || hasLongMultiAudio) && longPlaySec > 0) {
     const aStart = Number(longTrimStart.toFixed(3));
     const aEnd = Number((longTrimStart + longPlaySec).toFixed(3));
     const isHookMuteActive =
@@ -1381,26 +1686,74 @@ export function buildFfmpegArgs(
     const hookMuteFilter = isHookMuteActive
       ? `,volume=0:enable='lt(t,${hookDurVal})',afade=t=in:st=${hookDurVal}:d=0.2`
       : '';
-    if (delaySec > 0 || padEndSec > 0) {
+
+    if (longPlan && longPlan.segs.length > 0) {
+      const segLabels: string[] = [];
+      longPlan.segs.forEach((sg, k) => {
+        const sl = `[a_lmc_${k}]`;
+        const d = f3(sg.dur);
+        const isImg = isImagePath(sg.path) || Boolean(sg.info?.isImage);
+        const fades =
+          d > 0.05 ? `,afade=t=in:d=0.01,afade=t=out:st=${f3(Math.max(0, d - 0.01))}:d=0.01` : '';
+        if (isImg || sg.inputIdx < 0 || sg.volume <= 0 || !sg.info?.hasAudio) {
+          filterChains.push(`anullsrc=r=48000:cl=stereo,atrim=0:${d},asetpts=PTS-STARTPTS${sl}`);
+        } else {
+          const cs = Math.max(0, sg.trimStart ?? 0);
+          const ce = sg.trimEnd ?? (sg.info?.durationSec || sg.snippetDur || 5);
+          const head = `[${sg.inputIdx}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${sg.volume.toFixed(2)},`;
+          const body = sg.needLoop
+            ? `${loopAudioTail(cs, ce, sg.offset + d)},atrim=start=${f3(sg.offset)},asetpts=PTS-STARTPTS`
+            : `atrim=start=${f3(frameAlignedStart(cs) + sg.offset)}:duration=${d},asetpts=PTS-STARTPTS`;
+          filterChains.push(`${head}${body},apad=whole_dur=${d},atrim=0:${d}${fades}${sl}`);
+        }
+        segLabels.push(sl);
+      });
+      const cycSamples = longPlan.cycleSec ? Math.round(longPlan.cycleSec * FPS) * SAMPLES_PER_FRAME : 0;
+      const cyc =
+        cycSamples > 0
+          ? `,apad=whole_len=${cycSamples},atrim=end_sample=${cycSamples},asetpts=N/48000/TB,aloop=loop=-1:size=${cycSamples}:start=0,asetpts=N/48000/TB`
+          : '';
       const delayFilter = delaySec > 0 ? `,adelay=${Math.round(delaySec * 1000)}:all=1` : '';
       const fadeIn = delaySec > 0 && longPlaySec > 0.2 ? `,afade=t=in:st=0:d=0.08` : '';
       const fadeOut =
         padEndSec > 0 && longPlaySec > 0.2
           ? `,afade=t=out:st=${Number(Math.max(0, longPlaySec - 0.08).toFixed(3))}:d=0.08`
           : '';
+      const concatExpr =
+        segLabels.length > 1 ? `${segLabels.join('')}concat=n=${segLabels.length}:v=0:a=1` : `${segLabels[0]}anull`;
       filterChains.push(
-        `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},atrim=${aStart}:${aEnd},asetpts=PTS-STARTPTS${fadeIn}${fadeOut}${delayFilter}${hookMuteFilter}[a_long]`
+        `${concatExpr}${cyc},atrim=0:${f3(longPlaySec)},asetpts=PTS-STARTPTS${fadeIn}${fadeOut}${delayFilter}${hookMuteFilter}[a_long]`
       );
-    } else if (isLongTrimmed) {
-      filterChains.push(
-        `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},atrim=${aStart}:${aEnd},asetpts=PTS-STARTPTS${hookMuteFilter}[a_long]`
-      );
+      audioMixLabels.push('[a_long]');
     } else {
-      filterChains.push(
-        `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},atrim=0:${T},asetpts=PTS-STARTPTS${hookMuteFilter}[a_long]`
-      );
+      const longTrimmedLoopAudio =
+        needLongLoop && isLongTrimmed ? loopAudioTail(longTrimStart, longTrimEnd, longPlaySec) : null;
+      if (delaySec > 0 || padEndSec > 0) {
+        const delayFilter = delaySec > 0 ? `,adelay=${Math.round(delaySec * 1000)}:all=1` : '';
+        const fadeIn = delaySec > 0 && longPlaySec > 0.2 ? `,afade=t=in:st=0:d=0.08` : '';
+        const fadeOut =
+          padEndSec > 0 && longPlaySec > 0.2
+            ? `,afade=t=out:st=${Number(Math.max(0, longPlaySec - 0.08).toFixed(3))}:d=0.08`
+            : '';
+        const aBody = longTrimmedLoopAudio ?? `atrim=${aStart}:${aEnd},asetpts=PTS-STARTPTS`;
+        filterChains.push(
+          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},${aBody}${fadeIn}${fadeOut}${delayFilter}${hookMuteFilter}[a_long]`
+        );
+      } else if (longTrimmedLoopAudio) {
+        filterChains.push(
+          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},${longTrimmedLoopAudio}${hookMuteFilter}[a_long]`
+        );
+      } else if (isLongTrimmed) {
+        filterChains.push(
+          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},atrim=${aStart}:${aEnd},asetpts=PTS-STARTPTS${hookMuteFilter}[a_long]`
+        );
+      } else {
+        filterChains.push(
+          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},atrim=0:${T},asetpts=PTS-STARTPTS${hookMuteFilter}[a_long]`
+        );
+      }
+      audioMixLabels.push('[a_long]');
     }
-    audioMixLabels.push('[a_long]');
   }
 
   // 短视频音频 (支持 前置开场 + 正文循环 + 后置收尾 独立音量、防爆音淡入淡出与静音段精准对齐拼接)
@@ -1658,6 +2011,7 @@ export function buildFfmpegArgs(
   }
 
   if (encoder === 'h264_nvenc') {
+    const allowBRef = options.nvencBRef !== false;
     if (quality === 'ultra') {
       args.push(
         '-c:v', 'h264_nvenc',
@@ -1671,7 +2025,7 @@ export function buildFfmpegArgs(
         '-g', '60',
         '-rc-lookahead', '32',
         '-multipass', 'fullres',
-        '-b_ref_mode', 'middle',
+        ...(allowBRef ? ['-b_ref_mode', 'middle'] : []),
         '-spatial-aq', '1',
         '-temporal-aq', '1',
         '-aq-strength', '8',
@@ -1710,7 +2064,7 @@ export function buildFfmpegArgs(
         '-g', '60',
         '-rc-lookahead', '24',
         '-multipass', 'qres',
-        '-b_ref_mode', 'middle',
+        ...(allowBRef ? ['-b_ref_mode', 'middle'] : []),
         '-spatial-aq', '1',
         '-temporal-aq', '1',
         '-aq-strength', '7',

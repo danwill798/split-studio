@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Maximize2, Minus, Plus } from 'lucide-react';
 
-export const VIEWPORT_ZOOM_MIN = 0.6;
+export const VIEWPORT_ZOOM_MIN = 0.45;
 export const VIEWPORT_ZOOM_MAX = 2.6;
 const PRESET_ZOOMS = [0.75, 1.0, 1.25, 1.5, 1.75, 2.0, 2.5];
 
@@ -11,6 +11,7 @@ export function clampViewportZoom(z: number): number {
 
 export interface PreviewViewportZoomBarProps {
   zoom: number;
+  isAutoFit?: boolean;
   onChangeZoom: (next: number) => void;
   onFitZoom: () => void;
 }
@@ -20,6 +21,7 @@ export interface PreviewViewportZoomBarProps {
  */
 export const PreviewViewportZoomBar: React.FC<PreviewViewportZoomBarProps> = ({
   zoom,
+  isAutoFit = false,
   onChangeZoom,
   onFitZoom,
 }) => {
@@ -128,15 +130,15 @@ export const PreviewViewportZoomBar: React.FC<PreviewViewportZoomBarProps> = ({
         style={{
           ...btnStyle,
           padding: '0 6px',
-          color: '#7dd3fc',
-          background: 'rgba(56, 189, 248, 0.12)',
-          border: '1px solid rgba(56, 189, 248, 0.32)',
+          color: isAutoFit ? '#e0f2fe' : '#7dd3fc',
+          background: isAutoFit ? 'rgba(56, 189, 248, 0.28)' : 'rgba(56, 189, 248, 0.12)',
+          border: isAutoFit ? '1px solid #38bdf8' : '1px solid rgba(56, 189, 248, 0.32)',
         }}
         onClick={() => {
           setMenuOpen(false);
           onFitZoom();
         }}
-        title="自适应当前预览区大小（自动放大填满舒适视野）"
+        title="自适应当前预览区最大无滚动视野（窗口变化时自动跟随）"
       >
         <Maximize2 size={10.5} />
         <span>适应</span>

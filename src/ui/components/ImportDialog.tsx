@@ -21,6 +21,10 @@ export const ImportDialog: React.FC = () => {
   const handleFileUpload = (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     if (!file) return;
+    if (file.size > 20 * 1024 * 1024) {
+      alert('表格文件过大（上限 20MB），请拆分后导入');
+      return;
+    }
 
     setFileName(file.name);
     const reader = new FileReader();
@@ -93,8 +97,17 @@ export const ImportDialog: React.FC = () => {
           cellVal = `${mediaRoot.replace(/[\\\/]$/, '')}\\${cellVal.replace(/^[\\\/]/, '')}`;
         }
 
+        // 拦截表格中可能夹带的 UNC 网络共享路径 (\\server\share)，防止导入时自动探测触发外部 SMB 握手
+        if (
+          ['longVideo', 'shortIntro', 'shortLoop', 'bgm'].includes(fieldKey) &&
+          /^(\\\\|\/\/)/.test(cellVal)
+        ) {
+          return;
+        }
+
         if (fieldKey.startsWith('text:')) {
           const slot = fieldKey.slice(5);
+          if (slot === '__proto__' || slot === 'constructor' || slot === 'prototype') return;
           newRow.texts[slot] =
             slot === 'title' && hasRawFilenameArtifacts(cellVal)
               ? cleanTitleFromFilename(cellVal) || cellVal

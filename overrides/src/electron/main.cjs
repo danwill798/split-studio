@@ -119,6 +119,11 @@ async function ensureStillWindow(origin) {
     },
   });
 
+  win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+  win.webContents.on('will-navigate', (event) => {
+    event.preventDefault();
+  });
+
   win.on('closed', () => {
     if (stillWindow === win) {
       stillWindow = null;

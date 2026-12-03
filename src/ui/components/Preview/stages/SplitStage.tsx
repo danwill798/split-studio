@@ -51,6 +51,11 @@ export interface SplitStageProps {
   videoTopRef: React.RefObject<HTMLVideoElement | null>;
   videoBottomRef: React.RefObject<HTMLVideoElement | null>;
   videoBottomRightRef: React.RefObject<HTMLVideoElement | null>;
+  renderLongVideoStack: (
+    longVidRef: React.RefObject<HTMLVideoElement | null>,
+    placeholderText?: string,
+    placeholderStyle?: React.CSSProperties
+  ) => React.ReactNode;
   renderShortVideoStack: (
     shortVidRef: React.RefObject<HTMLVideoElement | null>,
     placeholderText: string,
@@ -100,6 +105,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
   videoTopRef,
   videoBottomRef,
   videoBottomRightRef,
+  renderLongVideoStack,
   renderShortVideoStack,
   onUpdateRow,
   onProbePaths,
@@ -486,28 +492,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
         />
 
         {activeRow.longVideo ? (
-          <MediaSlot
-            src={activeRow.longVideo}
-            probe={probeMap[activeRow.longVideo]}
-            transform={spec.long.transform}
-            previewScale={previewScale}
-            videoRef={videoTopRef}
-            muted={muted}
-            volume={spec.long.volume ?? 1}
-            loop
-            isPlaying={isPlaying}
-            onProbe={(info) => onUpdateProbeInfo(activeRow.longVideo, info)}
-            onMetadata={onVideoMetadata(activeRow.longVideo)}
-            getStartTime={(el) => {
-              const ls = getLongVideoState(spec, previewTimeRef.current);
-              return Math.min(ls?.currentTime ?? 0.001, el.duration || 0.001);
-            }}
-            shouldPlay={() => {
-              const ls = getLongVideoState(spec, previewTimeRef.current);
-              return Boolean(isPlaying && ls && !ls.paused);
-            }}
-            style={longEnhanceCss ? { filter: longEnhanceCss } : undefined}
-          />
+          renderLongVideoStack(videoTopRef)
         ) : (
           <div
             style={{
@@ -667,28 +652,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
         />
         {isSplit3 || isLongTop ? (
           activeRow.longVideo ? (
-            <MediaSlot
-              src={activeRow.longVideo}
-              probe={probeMap[activeRow.longVideo]}
-              transform={spec.long.transform}
-              previewScale={previewScale}
-              videoRef={videoTopRef}
-              muted={muted}
-              volume={spec.long.volume ?? 1}
-              loop
-              isPlaying={isPlaying}
-              onProbe={(info) => onUpdateProbeInfo(activeRow.longVideo, info)}
-              onMetadata={onVideoMetadata(activeRow.longVideo)}
-              getStartTime={(el) => {
-                const ls = getLongVideoState(spec, previewTimeRef.current);
-                return Math.min(ls?.currentTime ?? 0.001, el.duration || 0.001);
-              }}
-              shouldPlay={() => {
-                const ls = getLongVideoState(spec, previewTimeRef.current);
-                return Boolean(isPlaying && ls && !ls.paused);
-              }}
-              style={longEnhanceCss ? { filter: longEnhanceCss } : undefined}
-            />
+            renderLongVideoStack(videoTopRef)
           ) : (
             <div style={{ color: '#64748b', fontSize: 11, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
               待选择主视频 (1080宽)
@@ -982,7 +946,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
             style={{
               position: 'relative',
               width: previewW / 2,
-              height: isLongTop ? bottomHeight : topHeight,
+              height: '100%',
               overflow: 'hidden',
               cursor: 'grab',
               borderRight: showGuides
@@ -1203,7 +1167,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
             style={{
               position: 'relative',
               width: previewW / 2,
-              height: isLongTop ? bottomHeight : topHeight,
+              height: '100%',
               overflow: 'hidden',
               cursor: 'grab',
               boxSizing: 'border-box',
@@ -1420,28 +1384,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
           />
           {!isLongTop ? (
             activeRow.longVideo ? (
-              <MediaSlot
-                src={activeRow.longVideo}
-                probe={probeMap[activeRow.longVideo]}
-                transform={spec.long.transform}
-                previewScale={previewScale}
-                videoRef={videoBottomRef}
-                muted={muted}
-                volume={spec.long.volume ?? 1}
-                loop
-                isPlaying={isPlaying}
-                onProbe={(info) => onUpdateProbeInfo(activeRow.longVideo, info)}
-                onMetadata={onVideoMetadata(activeRow.longVideo)}
-                getStartTime={(el) => {
-                  const ls = getLongVideoState(spec, previewTimeRef.current);
-                  return Math.min(ls?.currentTime ?? 0.001, el.duration || 0.001);
-                }}
-                shouldPlay={() => {
-                  const ls = getLongVideoState(spec, previewTimeRef.current);
-                  return Boolean(isPlaying && ls && !ls.paused);
-                }}
-                style={longEnhanceCss ? { filter: longEnhanceCss } : undefined}
-              />
+              renderLongVideoStack(videoBottomRef)
             ) : (
               <div style={{ color: '#64748b', fontSize: 11, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
                 待选择下方主视频

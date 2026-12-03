@@ -1,4 +1,6 @@
-import React from 'react';
+import React, { useMemo } from 'react';
+import { useShallow } from 'zustand/react/shallow';
+import { useStore } from '../../store/index.js';
 import { Layer, TextCardLayer, MediaLayer, WaCardLayer } from '../../../shared/types.js';
 import { buildWaFullWidthPatch } from '../../../shared/wa-card.js';
 import {
@@ -24,6 +26,7 @@ import {
   IxRow,
   IxSection,
   IxSegmented,
+  IxSelect,
   IxSlider,
   IxSubLabel,
   IxSwitch,
@@ -106,6 +109,9 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
 }) => {
   const waLayer = selectedLayer.type === 'waCard' ? (selectedLayer as WaCardLayer) : null;
   const textGuidePrefs = useTextGuidePrefs();
+  const { project, activeTabId } = useStore(
+    useShallow((s) => ({ project: s.project, activeTabId: s.activeTabId }))
+  );
   const cw = canvasW || 1080;
   const ch = canvasH || 1920;
   const halfW = Math.round(cw / 2);
@@ -147,6 +153,21 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
   const hardLinesCount = textContentForWarn
     .split('\n')
     .filter((line: string) => line.trim().length > 0).length;
+
+  const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
+  const maxHardLines = useMemo(() => {
+    if (!textLayer) return 1;
+    const slotKey = textLayer.slot || 'title';
+    let maxLines = (textContentForWarn || '').split(/\r?\n/).length;
+    for (const row of currentTab?.rows || []) {
+      const raw = textLayer.fixedText
+        ? textLayer.defaultText || ''
+        : row.texts?.[slotKey] || textLayer.defaultText || '';
+      const count = raw.split(/\r?\n/).length;
+      if (count > maxLines) maxLines = count;
+    }
+    return Math.min(4, Math.max(1, maxLines));
+  }, [textLayer, textContentForWarn, currentTab?.rows]);
 
   const rulesSummary = textLayer
     ? `${isSplitAnchored ? '跟随分界线' : '画布固定'}${isShrinkOn ? ' · 自动缩放' : ''}`
@@ -297,17 +318,6 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
       )}
 
       <IxSlider
-        label="旋转"
-        value={rotation}
-        min={-180}
-        max={180}
-        step={1}
-        defaultValue={0}
-        unit="°"
-        onChange={(val) => handleUpdateSelected({ rotation: val } as any)}
-      />
-
-      <IxSlider
         label="不透明度"
         value={opacityPct}
         min={0}
@@ -356,6 +366,142 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
       </IxRow>
     </IxSection>
   );
+
+  const renderAdvancedSection = () => {
+    const fadeIn = Number((selectedLayer.fadeIn ?? 0).toFixed(1));
+    const fadeOut = Number((selectedLayer.fadeOut ?? 0).toFixed(1));
+    const letterSpacing = textLayer?.font?.letterSpacing ?? 0;
+    const hasCustomLineScales = Boolean(
+      textLayer?.lineScales && textLayer.lineScales.some((s) => Math.abs((s ?? 1) - 1) > 0.01)
+    );
+    const blendMode = mediaLayer?.blendMode || 'source-over';
+    const blendLabelMap: Record<string, string> = {
+      'source-over': '正常',
+      screen: '滤色',
+      multiply: '正片叠底',
+      overlay: '叠加',
+    };
+
+    const activeParts: string[] = [];
+    if (hasCustomLineScales) activeParts.push('分行字号');
+    if (textLayer && letterSpacing !== 0) activeParts.push(`字距 ${letterSpacing}px`);
+    if (rotation !== 0) activeParts.push(`旋转 ${rotation}°`);
+    if (fadeIn > 0 || fadeOut > 0) activeParts.push(`淡入${fadeIn}/淡出${fadeOut}s`);
+    if (mediaLayer && blendMode !== 'source-over') activeParts.push(blendLabelMap[blendMode] || blendMode);
+
+    const defaultSummary = textLayer
+      ? '分行字号 · 字距 · 旋转 · 淡入'
+      : mediaLayer
+      ? '旋转 · 淡入淡出 · 混合模式'
+      : '旋转 · 淡入淡出';
+
+    return (
+      <IxSection
+        id="lyr-advanced"
+        title="高级"
+        summary={activeParts.length > 0 ? activeParts.join(' · ') : defaultSummary}
+        defaultOpen={false}
+      >
+        {textLayer && (
+          <>
+            <IxSubLabel>分行字号</IxSubLabel>
+            {maxHardLines <= 1 ? (
+              <IxNote>文案用回车分成多行后，可分别设置每行字号（对整批生效）</IxNote>
+            ) : (
+              <>
+                {Array.from({ length: maxHardLines }, (_, i) => (
+                  <IxSlider
+                    key={i}
+                    label={`第 ${i + 1} 行`}
+                    value={Math.round((textLayer.lineScales?.[i] ?? 1) * 100)}
+                    min={50}
+                    max={200}
+                    step={5}
+                    defaultValue={100}
+                    unit="%"
+                    onChange={(val) => {
+                      const next = Array.from(
+                        { length: maxHardLines },
+                        (_, idx) => textLayer.lineScales?.[idx] ?? 1
+                      );
+                      next[i] = Number((val / 100).toFixed(2));
+                      handleUpdateSelected({ lineScales: next });
+                    }}
+                  />
+                ))}
+                <IxNote>自动缩放会按比例同时缩小各行</IxNote>
+              </>
+            )}
+
+            <IxSlider
+              label="字间距"
+              value={letterSpacing}
+              min={-20}
+              max={20}
+              step={0.5}
+              defaultValue={0}
+              unit="px"
+              onChange={(val) =>
+                handleUpdateSelected({
+                  font: { ...(textLayer.font || {}), letterSpacing: val } as TextCardLayer['font'],
+                })
+              }
+            />
+          </>
+        )}
+
+        <IxSlider
+          label="旋转"
+          value={rotation}
+          min={-180}
+          max={180}
+          step={1}
+          defaultValue={0}
+          unit="°"
+          onChange={(val) => handleUpdateSelected({ rotation: val } as any)}
+        />
+
+        <IxSlider
+          label="淡入"
+          value={fadeIn}
+          min={0}
+          max={3}
+          step={0.1}
+          defaultValue={0}
+          unit="s"
+          onChange={(val) => handleUpdateSelected({ fadeIn: Math.max(0, val) })}
+        />
+
+        <IxSlider
+          label="淡出"
+          value={fadeOut}
+          min={0}
+          max={3}
+          step={0.1}
+          defaultValue={0}
+          unit="s"
+          onChange={(val) => handleUpdateSelected({ fadeOut: Math.max(0, val) })}
+        />
+
+        {mediaLayer && (
+          <IxRow label="混合模式">
+            <IxSelect
+              value={blendMode}
+              options={[
+                { label: '正常', value: 'source-over' },
+                { label: '滤色 (去黑底)', value: 'screen' },
+                { label: '正片叠底 (去白底)', value: 'multiply' },
+                { label: '叠加', value: 'overlay' },
+              ]}
+              onChange={(val) =>
+                handleUpdateSelected({ blendMode: val as MediaLayer['blendMode'] })
+              }
+            />
+          </IxRow>
+        )}
+      </IxSection>
+    );
+  };
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -507,7 +653,7 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
                             }}
                           >
                             <span>
-                              最大高度 {currentBoxH}px 超过半屏，卡片会盖住其他覆层，建议 200–500px
+                              最大高度 {currentBoxH}px 超过半屏，卡片会盖住其他图层，建议 200–500px
                             </span>
                             <IxButton
                               onClick={() => handleUpdateSelected({ h: 320 })}
@@ -631,10 +777,12 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
             selectedLayer={selectedLayer}
             onUpdate={(patch) => handleUpdateSelected(patch)}
           />
+
+          {renderAdvancedSection()}
         </>
       )}
 
-      {/* 媒体素材图层 */}
+      {/* 图片/视频图层 */}
       {mediaLayer && (
         <>
           <MediaLayerInspector
@@ -650,6 +798,7 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
             selectedLayer={selectedLayer}
             onUpdate={(patch) => handleUpdateSelected(patch)}
           />
+          {renderAdvancedSection()}
         </>
       )}
 
@@ -666,6 +815,7 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
             selectedLayer={selectedLayer}
             onUpdate={(patch) => handleUpdateSelected(patch)}
           />
+          {renderAdvancedSection()}
         </>
       )}
     </div>

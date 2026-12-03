@@ -1,12 +1,20 @@
-import React from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { createPortal } from 'react-dom';
 import {
   ArrowLeftRight,
   ArrowUpDown,
+  Check,
+  Ellipsis,
   Eye,
   EyeOff,
   Frame,
+  Globe,
   Grid,
+  LayoutGrid,
   Lock,
+  Pin,
+  RefreshCw,
+  Scissors,
   Shuffle,
   Smartphone,
   Unlock,
@@ -46,6 +54,110 @@ export interface PreviewTopToolbarProps {
   onToggleShowLayers: () => void;
 }
 
+/* ------------------------------------------------------------------ */
+/* 统一中性色主题：仅「开启中」的开关使用蓝色                              */
+/* ------------------------------------------------------------------ */
+const C = {
+  bg: '#151530',
+  border: '#2a2a4a',
+  text: '#cbd5e1',
+  muted: '#64748b',
+  onBorder: '#38bdf8',
+  onBg: 'rgba(56, 189, 248, 0.18)',
+  onText: '#7dd3fc',
+};
+
+/** 组与组之间：gap + 1px 分隔线 + gap */
+const GROUP_GAP = 8;
+const SEP_W = GROUP_GAP * 2 + 1;
+
+const SCOPED_CSS = `
+.pvtb-btn:hover:not(:disabled) { background: #1d1d3d !important; border-color: #3b3b63 !important; color: #e2e8f0 !important; }
+.pvtb-btn.is-on:hover:not(:disabled) { background: rgba(56, 189, 248, 0.26) !important; border-color: #38bdf8 !important; color: #bae6fd !important; }
+.pvtb-btn.is-static, .pvtb-btn.is-static:hover { transform: none !important; }
+.pvtb-btn:focus-visible, .pvtb-menu-item:focus-visible { outline: 2px solid #38bdf8; outline-offset: 1px; }
+.pvtb-menu-item:hover:not(:disabled) { background: rgba(255, 255, 255, 0.06) !important; transform: none !important; }
+`;
+
+interface ToolItem {
+  key: string;
+  icon: React.ReactNode;
+  /** 工具栏上的短文字（编辑组）/ 下拉菜单中的名称 */
+  label: string;
+  /** 下拉菜单中的名称（缺省用 label） */
+  menuLabel?: string;
+  title: string;
+  shortcut?: string;
+  /** 是否为开关（开启中显示蓝色；菜单内点击后不关闭菜单） */
+  toggle?: boolean;
+  active?: boolean;
+  /** 图标按钮右侧附加的小字（如安全区 Reels / TT） */
+  extra?: string;
+  onClick: (e: React.MouseEvent<HTMLButtonElement>) => void;
+}
+
+const btnStyle = (opts: { active?: boolean; iconOnly?: boolean; dim?: boolean }): React.CSSProperties => ({
+  height: 22,
+  minWidth: 22,
+  padding: opts.iconOnly ? 0 : '0 6px',
+  borderRadius: 5,
+  border: `1px solid ${opts.active ? C.onBorder : C.border}`,
+  background: opts.active ? C.onBg : C.bg,
+  color: opts.active ? C.onText : C.text,
+  fontSize: 11,
+  fontWeight: 600,
+  lineHeight: 1,
+  cursor: opts.dim ? 'default' : 'pointer',
+  display: 'inline-flex',
+  alignItems: 'center',
+  justifyContent: 'center',
+  gap: 3,
+  whiteSpace: 'nowrap',
+  flexShrink: 0,
+});
+
+const ToolGroup: React.FC<{
+  caption: string;
+  children: React.ReactNode;
+  groupRef?: React.Ref<HTMLDivElement>;
+}> = ({ caption, children, groupRef }) => (
+  <div
+    ref={groupRef}
+    role="group"
+    aria-label={caption.trim() || undefined}
+    style={{
+      display: 'inline-flex',
+      flexDirection: 'column',
+      alignItems: 'center',
+      gap: 2,
+      flexShrink: 0,
+    }}
+  >
+    <div style={{ display: 'flex', alignItems: 'center', gap: 3 }}>{children}</div>
+    <span
+      style={{
+        fontSize: 11,
+        lineHeight: '12px',
+        color: C.muted,
+        userSelect: 'none',
+        whiteSpace: 'nowrap',
+      }}
+    >
+      {caption}
+    </span>
+  </div>
+);
+
+const Divider: React.FC = () => (
+  <div aria-hidden style={{ width: 1, alignSelf: 'stretch', background: C.border, flexShrink: 0 }} />
+);
+
+const withShortcut = (title: string, key?: string) =>
+  key && !title.includes(`快捷键 ${key}`) ? `${title}（快捷键 ${key}）` : title;
+
+/** 折叠级别：0 全展开；1 视图组收进「更多」；2 再收起编辑组文字；3 编辑组也收进「更多」 */
+type Level = 0 | 1 | 2 | 3;
+
 export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
   previewW,
   spec,
@@ -75,434 +187,573 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
   onToggleShowGuides,
   onToggleShowLayers,
 }) => {
-  return (
-    <div
+  /* ---------------------------- 布局组 ---------------------------- */
+  const layoutName = isSingle
+    ? '单屏'
+    : isGrid
+    ? `${spec.gridCells?.length || 5}格`
+    : isPip
+    ? '小窗'
+    : isDuet
+    ? '对播'
+    : isSplit3
+    ? '三屏'
+    : '双屏';
+  const layoutTitle = isGrid
+    ? `当前排版：自由切割多格 (${spec.gridCells?.length || 5}格) — 可自由拖动裁切线或对任意格横/竖切割`
+    : `当前排版：${
+        isSingle
+          ? '极简单屏纯享 (不分屏)'
+          : isPip
+          ? '悬浮小窗'
+          : isDuet
+          ? '左右对播'
+          : isSplit3
+          ? 'T型三分屏 (1主+2副)'
+          : '上下双分屏'
+      }\n点击可一键转为「✂️ 自由多格」模式（解锁自由裁切线与多格拆分）`;
+
+  const ratio = (() => {
+    const w = spec?.width || 1080;
+    const h = spec?.height || 1920;
+    const cur = w === h ? '1:1' : w > h ? '16:9' : Math.abs(w / h - 0.8) < 0.02 ? '4:5' : '9:16';
+    const next = cur === '9:16' ? '4:5' : cur === '4:5' ? '1:1' : '9:16';
+    return {
+      cur,
+      title: `当前画幅 ${cur}（${w}×${h}）— 点击切换为 ${next}（快捷键 R）\n快捷循环：9:16 竖屏 → 4:5 信息流 → 1:1 方形`,
+    };
+  })();
+
+  const renderLayoutGroup = (measure: boolean) => (
+    <>
+      <button
+        type="button"
+        className={`pvtb-btn${isGrid ? ' is-static' : ''}`}
+        tabIndex={measure ? -1 : undefined}
+        onClick={
+          measure
+            ? undefined
+            : () => {
+                if (!isGrid) onConvertCurrentToGrid();
+              }
+        }
+        style={btnStyle({ dim: isGrid })}
+        title={measure ? undefined : layoutTitle}
+      >
+        <LayoutGrid size={11} />
+        <span>{layoutName}</span>
+        {!isGrid && <Scissors size={9} style={{ opacity: 0.55, marginLeft: 1 }} />}
+      </button>
+      {onToggleCanvasRatio && (
+        <button
+          type="button"
+          className="pvtb-btn"
+          tabIndex={measure ? -1 : undefined}
+          onClick={measure ? undefined : onToggleCanvasRatio}
+          style={btnStyle({})}
+          title={measure ? undefined : ratio.title}
+        >
+          <span>{ratio.cur}</span>
+          <RefreshCw size={9} style={{ opacity: 0.55 }} />
+        </button>
+      )}
+    </>
+  );
+
+  /* ---------------------------- 编辑组 ---------------------------- */
+  const editItems: ToolItem[] = [];
+  if (!isSingle) {
+    editItems.push({
+      key: 'shuffle',
+      icon: <Shuffle size={11} />,
+      label: '换副',
+      menuLabel: '随机换副视频',
+      shortcut: 'S',
+      title: '一键随机换一遍本任务的所有副视频（自动保持同行各格不重复，快捷键 S）',
+      onClick: () => onQuickShuffleSubVideos(),
+    });
+  }
+  if (isGrid) {
+    editItems.push(
+      {
+        key: 'flipH',
+        icon: <ArrowLeftRight size={11} />,
+        label: '镜像',
+        menuLabel: '左右镜像多格',
+        title: '左右镜像翻转多格排版（右上主讲 ↔ 左上主讲、右下主讲 ↔ 左下主讲）',
+        onClick: () => onUpdateEffectiveGridTree(flipGridTreeH(effectiveGridTree)),
+      },
+      {
+        key: 'flipV',
+        icon: <ArrowUpDown size={11} />,
+        label: '翻转',
+        menuLabel: '上下翻转多格',
+        title: '上下翻转多格排版（右上主讲 ↔ 右下主讲、左上主讲 ↔ 左下主讲）',
+        onClick: () => onUpdateEffectiveGridTree(flipGridTreeV(effectiveGridTree)),
+      },
+      {
+        key: 'rowGrid',
+        icon: isRowCustomGrid ? <Pin size={11} /> : <Globe size={11} />,
+        label: isRowCustomGrid ? '独立' : '默认',
+        menuLabel: isRowCustomGrid ? '本任务独立切割' : '使用标签页默认切割',
+        toggle: true,
+        active: isRowCustomGrid,
+        title: isRowCustomGrid
+          ? '📌 本任务的多格切割已单独修改（只影响本任务）\n点击：恢复为标签页默认切割'
+          : '🌐 本任务使用标签页默认切割\n拖动分界线或拆分格子时会自动变为本任务独立，不影响其他任务',
+        onClick: () => onToggleRowCustomGrid(),
+      }
+    );
+  } else if (!isSingle) {
+    editItems.push({
+      key: 'swap',
+      icon: isDuet ? <ArrowLeftRight size={11} /> : <ArrowUpDown size={11} />,
+      label: '互换',
+      menuLabel: isPip ? '互换背景与小窗' : isDuet ? '左右互换主副' : '上下互换主副',
+      shortcut: 'W',
+      toggle: true,
+      active: isCurrentlySwapped,
+      title:
+        (isPip
+          ? '互换全屏背景与悬浮小窗视频位置（快捷键 W）'
+          : isDuet
+          ? '左右互换视频位置（含前置/后置与取景，快捷键 W）'
+          : '上下互换主副视频位置（含前置/后置与取景，快捷键 W）') +
+        (isCurrentlySwapped ? '\n当前：已互换' : ''),
+      onClick: (e) => onSwapPositions(e),
+    });
+  }
+  if (isSplit3) {
+    editItems.push({
+      key: 'swapSplit3',
+      icon: <ArrowLeftRight size={11} />,
+      label: '左右',
+      menuLabel: '副屏左右互换',
+      title: '左右互换三分屏的左副屏与右副屏视频',
+      onClick: (e) => onSwapSplit3LeftRight(e),
+    });
+  }
+
+  /* ---------------------------- 视图组 ---------------------------- */
+  const viewItems: ToolItem[] = [
+    {
+      key: 'lock',
+      icon: previewLocked ? <Lock size={12} /> : <Unlock size={12} />,
+      label: '锁定画布',
+      shortcut: 'L',
+      toggle: true,
+      active: previewLocked,
+      title: previewLocked
+        ? '画布已锁定：禁止拖动图层与分割线防误触（点击解锁自由移动，快捷键 L）'
+        : '自由移动模式：可拖拽画面与图层（点击锁定画布防误触，快捷键 L）',
+      onClick: () => onTogglePreviewLock(),
+    },
+    {
+      key: 'clamp',
+      icon: <Frame size={12} />,
+      label: '边界限制',
+      shortcut: 'B',
+      toggle: true,
+      active: layerClampToCanvas,
+      title: layerClampToCanvas
+        ? '边界限制：开启 — 图层拖动/缩放不会超出画面（点击允许超出边界，快捷键 B）\n\n缩放快捷键：Shift = 等比缩放 · Alt = 以中心缩放 · 移动时 Shift = 锁定水平/垂直'
+        : '边界限制：关闭 — 图层可自由拖出画面（点击限制在画面内，快捷键 B）\n\n缩放快捷键：Shift = 等比缩放 · Alt = 以中心缩放 · 移动时 Shift = 锁定水平/垂直',
+      onClick: () => onToggleLayerClamp(),
+    },
+    {
+      key: 'guides',
+      icon: <Grid size={12} />,
+      label: '参考线与控制器',
+      shortcut: 'H',
+      toggle: true,
+      active: showGuides,
+      title: showGuides
+        ? '参考线与控制器：显示中（点击切换纯净画面，快捷键 H）'
+        : '纯净画面：已隐藏参考线与控制器（点击恢复显示，快捷键 H）',
+      onClick: () => onToggleShowGuides(),
+    },
+    {
+      key: 'layers',
+      icon: showLayers ? <Eye size={12} /> : <EyeOff size={12} />,
+      label: '文字/贴纸图层',
+      toggle: true,
+      active: showLayers,
+      title: showLayers
+        ? '文字/贴纸图层：显示中（点击一键隐藏所有图层）'
+        : '文字/贴纸图层：已隐藏（点击恢复显示所有图层）',
+      onClick: () => onToggleShowLayers(),
+    },
+  ];
+  if (onCycleSafeZone) {
+    viewItems.push({
+      key: 'safeZone',
+      icon: <Smartphone size={12} />,
+      label: '平台安全区',
+      menuLabel: `平台安全区 · ${SAFE_ZONE_LABELS[safeZone]}`,
+      toggle: true,
+      active: safeZone !== 'off',
+      extra: safeZone !== 'off' ? (safeZone === 'reels' ? 'Reels' : 'TT') : undefined,
+      title: `平台安全区参考：${SAFE_ZONE_LABELS[safeZone]}（点击切换为 ${
+        SAFE_ZONE_LABELS[nextSafeZoneMode(safeZone)]
+      }）\n循环：关闭 → FB/Reels → TikTok → 关闭\n红色斜纹区域会被平台按钮/文案遮挡，仅预览显示，不会导出`,
+      onClick: () => onCycleSafeZone(),
+    });
+  }
+
+  const renderItemButton = (item: ToolItem, showLabel: boolean, measure: boolean) => {
+    const iconOnly = !showLabel && !item.extra;
+    return (
+      <button
+        key={item.key}
+        type="button"
+        className={`pvtb-btn${item.active ? ' is-on' : ''}`}
+        tabIndex={measure ? -1 : undefined}
+        aria-pressed={!measure && item.toggle ? Boolean(item.active) : undefined}
+        aria-label={measure ? undefined : item.menuLabel || item.label}
+        onClick={measure ? undefined : item.onClick}
+        style={btnStyle({ active: item.active, iconOnly })}
+        title={measure ? undefined : withShortcut(item.title, item.shortcut)}
+      >
+        {item.icon}
+        {showLabel && <span>{item.label}</span>}
+        {!showLabel && item.extra && <span style={{ fontSize: 10 }}>{item.extra}</span>}
+      </button>
+    );
+  };
+
+  /* ------------------------- 响应式折叠测量 ------------------------- */
+  const rootRef = useRef<HTMLDivElement>(null);
+  const mLayoutRef = useRef<HTMLDivElement>(null);
+  const mEditFullRef = useRef<HTMLDivElement>(null);
+  const mEditIconRef = useRef<HTMLDivElement>(null);
+  const mViewRef = useRef<HTMLDivElement>(null);
+  const mMoreRef = useRef<HTMLDivElement>(null);
+  const [containerW, setContainerW] = useState<number>(previewW);
+  const [widths, setWidths] = useState({ layout: 0, editFull: 0, editIcon: 0, view: 0, more: 0 });
+
+  useLayoutEffect(() => {
+    const next = {
+      layout: mLayoutRef.current?.offsetWidth || 0,
+      editFull: mEditFullRef.current?.offsetWidth || 0,
+      editIcon: mEditIconRef.current?.offsetWidth || 0,
+      view: mViewRef.current?.offsetWidth || 0,
+      more: mMoreRef.current?.offsetWidth || 0,
+    };
+    setWidths((prev) =>
+      prev.layout === next.layout &&
+      prev.editFull === next.editFull &&
+      prev.editIcon === next.editIcon &&
+      prev.view === next.view &&
+      prev.more === next.more
+        ? prev
+        : next
+    );
+  });
+
+  useLayoutEffect(() => {
+    const el = rootRef.current;
+    if (!el) return;
+    setContainerW(el.clientWidth);
+    if (typeof ResizeObserver === 'undefined') return;
+    const ro = new ResizeObserver((entries) => {
+      const w = entries[0]?.contentRect.width;
+      if (typeof w === 'number') setContainerW((prev) => (Math.abs(prev - w) < 0.5 ? prev : w));
+    });
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  const hasEdit = editItems.length > 0;
+  const total = (parts: number[]) => {
+    const present = parts.filter((p) => p > 0);
+    return present.reduce((a, b) => a + b, 0) + Math.max(0, present.length - 1) * SEP_W;
+  };
+  const level: Level = (() => {
+    if (!widths.layout) return 0; // 尚未测量
+    const avail = containerW - 1;
+    const e = hasEdit ? widths.editFull : 0;
+    const ei = hasEdit ? widths.editIcon : 0;
+    if (total([widths.layout, e, widths.view]) <= avail) return 0;
+    if (total([widths.layout, e, widths.more]) <= avail) return 1;
+    if (hasEdit && total([widths.layout, ei, widths.more]) <= avail) return 2;
+    return hasEdit ? 3 : 2;
+  })();
+
+  const viewInline = level === 0;
+  const editMode: 'full' | 'icon' | 'menu' = level <= 1 ? 'full' : level === 2 ? 'icon' : 'menu';
+  const menuEditItems = hasEdit && editMode === 'menu' ? editItems : [];
+  const menuViewItems = viewInline ? [] : viewItems;
+  const hasMenu = menuEditItems.length + menuViewItems.length > 0;
+
+  /* ---------------------------- 更多菜单 ---------------------------- */
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [menuPos, setMenuPos] = useState<{ top: number; right: number; maxH: number } | null>(null);
+  const moreBtnRef = useRef<HTMLButtonElement>(null);
+  const menuRef = useRef<HTMLDivElement>(null);
+
+  const closeMenu = useCallback(() => setMenuOpen(false), []);
+
+  const openMenu = () => {
+    const r = moreBtnRef.current?.getBoundingClientRect();
+    if (!r) return;
+    setMenuPos({
+      top: Math.round(r.bottom + 4),
+      right: Math.max(4, Math.round(window.innerWidth - r.right)),
+      maxH: Math.max(160, Math.round(window.innerHeight - r.bottom - 12)),
+    });
+    setMenuOpen(true);
+  };
+
+  useEffect(() => {
+    if (!hasMenu && menuOpen) setMenuOpen(false);
+  }, [hasMenu, menuOpen]);
+
+  useEffect(() => {
+    if (!menuOpen) return;
+    const inside = (t: EventTarget | null) =>
+      t instanceof Node &&
+      (Boolean(menuRef.current?.contains(t)) || Boolean(moreBtnRef.current?.contains(t)));
+    const onPointerDown = (e: PointerEvent) => {
+      if (!inside(e.target)) closeMenu();
+    };
+    const onKeyDown = (e: KeyboardEvent) => {
+      if (e.key === 'Escape') {
+        closeMenu();
+        moreBtnRef.current?.focus();
+      }
+    };
+    const onScroll = (e: Event) => {
+      if (!inside(e.target)) closeMenu();
+    };
+    document.addEventListener('pointerdown', onPointerDown, true);
+    window.addEventListener('keydown', onKeyDown, true);
+    window.addEventListener('scroll', onScroll, true);
+    window.addEventListener('resize', closeMenu);
+    window.addEventListener('blur', closeMenu);
+    return () => {
+      document.removeEventListener('pointerdown', onPointerDown, true);
+      window.removeEventListener('keydown', onKeyDown, true);
+      window.removeEventListener('scroll', onScroll, true);
+      window.removeEventListener('resize', closeMenu);
+      window.removeEventListener('blur', closeMenu);
+    };
+  }, [menuOpen, closeMenu]);
+
+  const renderMenuItem = (item: ToolItem) => (
+    <button
+      key={item.key}
+      type="button"
+      role={item.toggle ? 'menuitemcheckbox' : 'menuitem'}
+      aria-checked={item.toggle ? Boolean(item.active) : undefined}
+      className="pvtb-menu-item"
+      title={withShortcut(item.title, item.shortcut)}
+      onClick={(e) => {
+        item.onClick(e);
+        if (!item.toggle) closeMenu();
+      }}
       style={{
-        width: previewW,
+        width: '100%',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'space-between',
-        marginBottom: 8,
-        gap: 4,
+        gap: 12,
+        padding: '6px 10px',
+        border: 'none',
+        borderRadius: 5,
+        background: item.active ? 'rgba(56, 189, 248, 0.12)' : 'transparent',
+        color: item.active ? C.onText : C.text,
+        fontSize: 12,
+        fontWeight: 600,
+        cursor: 'pointer',
+        textAlign: 'left',
       }}
     >
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 7 }}>
+        <span style={{ display: 'inline-flex', width: 14, justifyContent: 'center' }}>{item.icon}</span>
+        <span>{item.menuLabel || item.label}</span>
+      </span>
+      <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+        {item.shortcut && (
+          <kbd
+            style={{
+              fontFamily: 'inherit',
+              fontSize: 11,
+              lineHeight: '14px',
+              padding: '0 4px',
+              borderRadius: 3,
+              border: `1px solid ${C.border}`,
+              color: C.muted,
+            }}
+          >
+            {item.shortcut}
+          </kbd>
+        )}
+        <span style={{ display: 'inline-flex', width: 12 }}>
+          {item.toggle && item.active && <Check size={12} />}
+        </span>
+      </span>
+    </button>
+  );
+
+  const menuSection = (caption: string, items: ToolItem[]) =>
+    items.length > 0 && (
+      <div key={caption} style={{ display: 'flex', flexDirection: 'column', gap: 1 }}>
+        <div style={{ fontSize: 11, color: C.muted, padding: '4px 10px 2px', userSelect: 'none' }}>
+          {caption}
+        </div>
+        {items.map(renderMenuItem)}
+      </div>
+    );
+
+  const renderMoreButton = (measure: boolean) => (
+    <button
+      ref={measure ? undefined : moreBtnRef}
+      type="button"
+      className={`pvtb-btn${!measure && menuOpen ? ' is-on' : ''}`}
+      tabIndex={measure ? -1 : undefined}
+      aria-haspopup={measure ? undefined : 'menu'}
+      aria-expanded={measure ? undefined : menuOpen}
+      onClick={measure ? undefined : () => (menuOpen ? closeMenu() : openMenu())}
+      style={btnStyle({ active: !measure && menuOpen })}
+      title={measure ? undefined : '更多工具（工具栏空间不足时收起的按钮）'}
+    >
+      <Ellipsis size={12} />
+      <span>更多</span>
+    </button>
+  );
+
+  const anyOn = menuViewItems.some((i) => i.active) || menuEditItems.some((i) => i.active);
+
+  return (
+    <div
+      ref={rootRef}
+      role="toolbar"
+      aria-label="预览工具栏"
+      style={{
+        width: previewW,
+        position: 'relative',
+        display: 'flex',
+        alignItems: 'flex-start',
+        justifyContent: 'flex-start',
+        marginBottom: 8,
+        gap: GROUP_GAP,
+        minWidth: 0,
+      }}
+    >
+      <style>{SCOPED_CSS}</style>
+
+      {/* 布局 */}
+      <ToolGroup caption="布局">{renderLayoutGroup(false)}</ToolGroup>
+
+      {/* 编辑 */}
+      {hasEdit && editMode !== 'menu' && (
+        <>
+          <Divider />
+          <ToolGroup caption="编辑">
+            {editItems.map((it) => renderItemButton(it, editMode === 'full', false))}
+          </ToolGroup>
+        </>
+      )}
+
+      {/* 视图 */}
+      {viewInline && (
+        <>
+          <Divider />
+          <ToolGroup caption="视图">{viewItems.map((it) => renderItemButton(it, false, false))}</ToolGroup>
+        </>
+      )}
+
+      {/* 更多 */}
+      {hasMenu && (
+        <>
+          <Divider />
+          <ToolGroup caption={menuEditItems.length ? '编辑 · 视图' : '视图'}>
+            <span style={{ position: 'relative', display: 'inline-flex' }}>
+              {renderMoreButton(false)}
+              {anyOn && !menuOpen && (
+                <span
+                  aria-hidden
+                  style={{
+                    position: 'absolute',
+                    top: -2,
+                    right: -2,
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: C.onBorder,
+                    pointerEvents: 'none',
+                  }}
+                />
+              )}
+            </span>
+          </ToolGroup>
+        </>
+      )}
+
+      {/* 隐藏测量层：始终渲染所有形态，用于计算折叠级别（不可见、不可交互） */}
       <div
+        aria-hidden
         style={{
+          position: 'absolute',
+          left: 0,
+          top: 0,
+          width: 0,
+          height: 0,
+          overflow: 'hidden',
+          visibility: 'hidden',
+          pointerEvents: 'none',
           display: 'flex',
-          alignItems: 'center',
-          gap: 3,
-          minWidth: 0,
-          overflowX: 'auto',
-          scrollbarWidth: 'none',
         }}
       >
-        <button
-          type="button"
-          onClick={() => {
-            if (!isGrid) {
-              onConvertCurrentToGrid();
-            }
-          }}
-          style={{
-            height: 21,
-            padding: '0 5px',
-            borderRadius: 4,
-            border: isGrid
-              ? '1px solid rgba(56, 189, 248, 0.45)'
-              : '1px solid rgba(56, 189, 248, 0.28)',
-            background: isGrid ? 'rgba(56, 189, 248, 0.16)' : 'rgba(255, 255, 255, 0.06)',
-            fontSize: 10.5,
-            fontWeight: 700,
-            color: '#f1f5f9',
-            whiteSpace: 'nowrap',
-            cursor: isGrid ? 'default' : 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            gap: 2,
-          }}
-          title={
-            isGrid
-              ? `当前排版：自由切割多格 (${spec.gridCells?.length || 5}格) — 可自由拖动裁切线或对任意格横/竖切割`
-              : `当前排版：${
-                  isSingle
-                    ? '极简单屏纯享 (不分屏)'
-                    : isPip
-                    ? '悬浮小窗'
-                    : isDuet
-                    ? '左右对播'
-                    : isSplit3
-                    ? 'T型三分屏 (1主+2副)'
-                    : '上下双分屏'
-                }\n点击可一键转为「✂️ 自由多格」模式（解锁自由裁切线与多格拆分）`
-          }
-        >
-          <span>
-            {isSingle
-              ? '◻单屏'
-              : isGrid
-              ? `✂️${spec.gridCells?.length || 5}格`
-              : isPip
-              ? '🖼️小窗'
-              : isDuet
-              ? '👥对播'
-              : isSplit3
-              ? '🔱三屏'
-              : '📱双屏'}
-          </span>
-          {!isGrid && <span style={{ fontSize: 9, color: '#38bdf8', marginLeft: 1 }}>✂️</span>}
-        </button>
-
-        {onToggleCanvasRatio && (() => {
-          const w = spec?.width || 1080;
-          const h = spec?.height || 1920;
-          const cur = w === h ? '1:1' : w > h ? '16:9' : Math.abs(w / h - 0.8) < 0.02 ? '4:5' : '9:16';
-          const next = cur === '9:16' ? '4:5' : cur === '4:5' ? '1:1' : '9:16';
-          const tone =
-            cur === '1:1'
-              ? { b: '1px solid #10b981', bg: 'rgba(16, 185, 129, 0.18)', c: '#34d399' }
-              : cur === '4:5'
-              ? { b: '1px solid #f59e0b', bg: 'rgba(245, 158, 11, 0.18)', c: '#fbbf24' }
-              : { b: '1px solid rgba(56, 189, 248, 0.3)', bg: 'rgba(56, 189, 248, 0.1)', c: '#38bdf8' };
-          return (
-          <button
-            type="button"
-            onClick={onToggleCanvasRatio}
-            style={{
-              height: 21,
-              padding: '0 5px',
-              borderRadius: 4,
-              border: tone.b,
-              background: tone.bg,
-              color: tone.c,
-              fontSize: 9.5,
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 2,
-              whiteSpace: 'nowrap',
-            }}
-            title={`当前画幅 ${cur}（${w}×${h}）— 点击切换为 ${next}（快捷键 R）\n快捷循环：9:16 竖屏 → 4:5 信息流 → 1:1 方形`}
-          >
-            <span>{cur}</span>
-          </button>
-          );
-        })()}
-
-        {!isSingle && (
-          <button
-            type="button"
-            onClick={onQuickShuffleSubVideos}
-            style={{
-              height: 21,
-              padding: '0 5px',
-              borderRadius: 4,
-              border: '1px solid rgba(192, 132, 252, 0.45)',
-              background: 'rgba(168, 85, 247, 0.16)',
-              color: '#e9d5ff',
-              fontSize: 9.5,
-              fontWeight: 700,
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              gap: 2,
-              whiteSpace: 'nowrap',
-            }}
-            title="一键随机换一遍本任务的所有副视频（自动保持同行各格不重复，快捷键 S）"
-          >
-            <Shuffle size={10} />
-            <span>换副</span>
-          </button>
-        )}
+        <ToolGroup groupRef={mLayoutRef} caption="布局">
+          {renderLayoutGroup(true)}
+        </ToolGroup>
+        <ToolGroup groupRef={mEditFullRef} caption="编辑">
+          {editItems.map((it) => renderItemButton(it, true, true))}
+        </ToolGroup>
+        <ToolGroup groupRef={mEditIconRef} caption="编辑">
+          {editItems.map((it) => renderItemButton(it, false, true))}
+        </ToolGroup>
+        <ToolGroup groupRef={mViewRef} caption="视图">
+          {viewItems.map((it) => renderItemButton(it, false, true))}
+        </ToolGroup>
+        <ToolGroup groupRef={mMoreRef} caption="编辑 · 视图">
+          {renderMoreButton(true)}
+        </ToolGroup>
       </div>
 
-      <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexShrink: 0 }}>
-        {isGrid ? (
-          <>
-            <button
-              type="button"
-              onClick={() => onUpdateEffectiveGridTree(flipGridTreeH(effectiveGridTree))}
-              className="ghost"
-              style={{
-                width: 22,
-                height: 22,
-                padding: 0,
-                borderRadius: 5,
-                border: '1px solid rgba(56, 189, 248, 0.45)',
-                background: 'rgba(56, 189, 248, 0.14)',
-                color: '#38bdf8',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              title="左右镜像翻转多格排版（右上主讲 ↔ 左上主讲、右下主讲 ↔ 左下主讲）"
-            >
-              <ArrowLeftRight size={12} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onUpdateEffectiveGridTree(flipGridTreeV(effectiveGridTree))}
-              className="ghost"
-              style={{
-                width: 22,
-                height: 22,
-                padding: 0,
-                borderRadius: 5,
-                border: '1px solid rgba(168, 85, 247, 0.45)',
-                background: 'rgba(168, 85, 247, 0.14)',
-                color: '#c084fc',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              title="上下翻转多格排版（右上主讲 ↔ 右下主讲、左上主讲 ↔ 左下主讲）"
-            >
-              <ArrowUpDown size={12} />
-            </button>
-            <button
-              type="button"
-              onClick={onToggleRowCustomGrid}
-              className="ghost"
-              style={{
-                width: 22,
-                height: 22,
-                padding: 0,
-                fontSize: 10,
-                borderRadius: 5,
-                border: isRowCustomGrid
-                  ? '1px solid #f59e0b'
-                  : '1px solid rgba(56, 189, 248, 0.45)',
-                background: isRowCustomGrid
-                  ? 'rgba(245, 158, 11, 0.22)'
-                  : 'rgba(56, 189, 248, 0.14)',
-                color: isRowCustomGrid ? '#fbbf24' : '#38bdf8',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              title={
-                isRowCustomGrid
-                  ? '📌 本任务的多格切割已单独修改（只影响本任务）\n点击：恢复为标签页默认切割'
-                  : '🌐 本任务使用标签页默认切割\n拖动分界线或拆分格子时会自动变为本任务独立，不影响其他任务'
-              }
-            >
-              {isRowCustomGrid ? '📌' : '🌐'}
-            </button>
-          </>
-        ) : isSingle ? null : (
-          <button
-            type="button"
-            onClick={onSwapPositions}
-            className="ghost"
+      {menuOpen &&
+        menuPos &&
+        hasMenu &&
+        typeof document !== 'undefined' &&
+        createPortal(
+          <div
+            ref={menuRef}
+            role="menu"
+            aria-label="更多工具"
             style={{
-              width: 22,
-              height: 22,
-              padding: 0,
-              borderRadius: 5,
-              border: isCurrentlySwapped
-                ? '1px solid #f59e0b'
-                : '1px solid rgba(56, 189, 248, 0.45)',
-              background: isCurrentlySwapped
-                ? 'rgba(245, 158, 11, 0.2)'
-                : 'rgba(56, 189, 248, 0.14)',
-              color: isCurrentlySwapped ? '#fbbf24' : '#38bdf8',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
+              position: 'fixed',
+              top: menuPos.top,
+              right: menuPos.right,
+              zIndex: 10000,
+              minWidth: 200,
+              maxHeight: menuPos.maxH,
+              overflowY: 'auto',
+              padding: 4,
+              borderRadius: 8,
+              border: `1px solid ${C.border}`,
+              background: C.bg,
+              boxShadow: '0 10px 30px rgba(0, 0, 0, 0.5)',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
             }}
-            title={
-              isPip
-                ? '互换全屏背景与悬浮小窗视频位置（快捷键 W）'
-                : isDuet
-                ? '左右互换视频位置（含前置/后置与取景，快捷键 W）'
-                : '上下互换主副视频位置（含前置/后置与取景，快捷键 W）'
-            }
           >
-            {isDuet ? <ArrowLeftRight size={12} /> : <ArrowUpDown size={12} />}
-          </button>
+            {menuSection('编辑', menuEditItems)}
+            {menuSection('视图', menuViewItems)}
+          </div>,
+          document.body
         )}
-
-        {isSplit3 && (
-          <button
-            type="button"
-            onClick={onSwapSplit3LeftRight}
-            className="ghost"
-            style={{
-              width: 22,
-              height: 22,
-              padding: 0,
-              borderRadius: 5,
-              border: '1px solid rgba(168, 85, 247, 0.45)',
-              background: 'rgba(168, 85, 247, 0.15)',
-              color: '#c084fc',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-            }}
-            title="左右互换三分屏的左副屏与右副屏视频"
-          >
-            <ArrowLeftRight size={12} />
-          </button>
-        )}
-
-        <button
-          type="button"
-          onClick={onTogglePreviewLock}
-          className="ghost"
-          style={{
-            width: 22,
-            height: 22,
-            padding: 0,
-            borderRadius: 5,
-            border: previewLocked
-              ? '1px solid rgba(239, 68, 68, 0.6)'
-              : '1px solid rgba(255, 255, 255, 0.15)',
-            background: previewLocked
-              ? 'rgba(239, 68, 68, 0.22)'
-              : 'rgba(255, 255, 255, 0.05)',
-            color: previewLocked ? '#f87171' : '#94a3b8',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          title={
-            previewLocked
-              ? '画布已锁定：禁止拖动图层与分割线防误触（点击解锁自由移动，快捷键 L）'
-              : '自由移动模式：可拖拽画面与图层（点击锁定画布防误触，快捷键 L）'
-          }
-        >
-          {previewLocked ? <Lock size={12} color="#f87171" /> : <Unlock size={12} color="#94a3b8" />}
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleLayerClamp}
-          className="ghost"
-          style={{
-            width: 22,
-            height: 22,
-            padding: 0,
-            borderRadius: 5,
-            border: layerClampToCanvas
-              ? '1px solid rgba(16, 185, 129, 0.55)'
-              : '1px solid rgba(245, 158, 11, 0.55)',
-            background: layerClampToCanvas
-              ? 'rgba(16, 185, 129, 0.16)'
-              : 'rgba(245, 158, 11, 0.16)',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          title={
-            layerClampToCanvas
-              ? '边界限制：开启 — 图层拖动/缩放不会超出画面（点击允许超出边界，快捷键 B）\n\n缩放快捷键：Shift = 等比缩放 · Alt = 以中心缩放 · 移动时 Shift = 锁定水平/垂直'
-              : '边界限制：关闭 — 图层可自由拖出画面（点击限制在画面内，快捷键 B）\n\n缩放快捷键：Shift = 等比缩放 · Alt = 以中心缩放 · 移动时 Shift = 锁定水平/垂直'
-          }
-        >
-          <Frame size={12} color={layerClampToCanvas ? '#34d399' : '#fbbf24'} />
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleShowGuides}
-          className="ghost"
-          style={{
-            width: 22,
-            height: 22,
-            padding: 0,
-            borderRadius: 5,
-            border: showGuides
-              ? '1px solid rgba(56, 189, 248, 0.45)'
-              : '1px solid rgba(255, 255, 255, 0.12)',
-            background: showGuides
-              ? 'rgba(56, 189, 248, 0.15)'
-              : 'rgba(255, 255, 255, 0.04)',
-            color: showGuides ? '#38bdf8' : '#94a3b8',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          title={
-            showGuides
-              ? '参考线与控制器：显示中（点击切换纯净画面，快捷键 H）'
-              : '纯净画面：已隐藏参考线与控制器（点击恢复显示，快捷键 H）'
-          }
-        >
-          <Grid size={12} color={showGuides ? '#38bdf8' : '#94a3b8'} />
-        </button>
-
-        <button
-          type="button"
-          onClick={onToggleShowLayers}
-          className="ghost"
-          style={{
-            width: 22,
-            height: 22,
-            padding: 0,
-            borderRadius: 5,
-            border: showLayers
-              ? '1px solid rgba(56, 189, 248, 0.45)'
-              : '1px solid rgba(255, 255, 255, 0.12)',
-            background: showLayers
-              ? 'rgba(56, 189, 248, 0.15)'
-              : 'rgba(255, 255, 255, 0.04)',
-            color: showLayers ? '#38bdf8' : '#94a3b8',
-            cursor: 'pointer',
-            display: 'inline-flex',
-            alignItems: 'center',
-            justifyContent: 'center',
-          }}
-          title={
-            showLayers
-              ? '覆层文字/组件：显示中（点击一键隐藏所有覆层）'
-              : '覆层文字/组件：已隐藏（点击恢复显示所有覆层）'
-          }
-        >
-          {showLayers ? <Eye size={12} color="#38bdf8" /> : <EyeOff size={12} color="#94a3b8" />}
-        </button>
-
-        {onCycleSafeZone && (
-          <button
-            type="button"
-            onClick={onCycleSafeZone}
-            className="ghost"
-            style={{
-              minWidth: 22,
-              height: 22,
-              padding: safeZone === 'off' ? 0 : '0 5px',
-              borderRadius: 5,
-              border:
-                safeZone !== 'off'
-                  ? '1px solid rgba(239, 68, 68, 0.6)'
-                  : '1px solid rgba(255, 255, 255, 0.12)',
-              background: safeZone !== 'off' ? 'rgba(239, 68, 68, 0.18)' : 'rgba(255, 255, 255, 0.04)',
-              color: safeZone !== 'off' ? '#fca5a5' : '#94a3b8',
-              cursor: 'pointer',
-              display: 'inline-flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              gap: 3,
-              fontSize: 9.5,
-              fontWeight: 700,
-              whiteSpace: 'nowrap',
-            }}
-            title={`平台安全区参考：${SAFE_ZONE_LABELS[safeZone]}（点击切换为 ${
-              SAFE_ZONE_LABELS[nextSafeZoneMode(safeZone)]
-            }）\n循环：关闭 → FB/Reels → TikTok → 关闭\n红色斜纹区域会被平台按钮/文案遮挡，仅预览显示，不会导出`}
-          >
-            <Smartphone size={12} color={safeZone !== 'off' ? '#f87171' : '#94a3b8'} />
-            {safeZone !== 'off' && <span>{safeZone === 'reels' ? 'Reels' : 'TT'}</span>}
-          </button>
-        )}
-      </div>
     </div>
   );
 };

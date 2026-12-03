@@ -1,31 +1,39 @@
-import React, { useState, useMemo, useRef } from 'react';
+import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { getRowLayers } from '../../../shared/row-layers.js';
 import { useStore } from '../../store/index.js';
-import { Preset, TextCardLayer, WaCardLayer, Layer } from '../../../shared/types.js';
-import { isBuiltinPreset } from '../../../shared/defaults.js';
-import { resolveLayerY } from '../../../shared/layout.js';
+import { Preset, PresetStyleGroupId, TextCardLayer, WaCardLayer, Layer } from '../../../shared/types.js';
 import {
+  isBuiltinPreset,
+  BUILTIN_STYLE_GROUPS,
+  getPresetStyleGroupMeta,
+} from '../../../shared/defaults.js';
+import {
+  BUILTIN_TEXT_STYLES,
+  TextStyleTemplate,
+  applyTextStyle,
+  extractTextStyle,
   getPresetCategory,
+  getPresetStyleGroup,
   buildTemplateFile,
   getPresetLayoutTag,
   getPresetLayoutMeta,
   PRESET_LAYOUT_TAGS,
-  LayoutTagMeta,
   matchesPresetFilter,
-  extractPresetTokens,
 } from '../../../shared/templates.js';
-import { compileRichTextToHtml } from '../../../remotion/components/TextCard.js';
-import { WA_PILL_THEMES, splitSandwichText } from '../../../shared/wa-card.js';
 import { savePreset, deletePreset } from '../../api/index.js';
 import { nanoid } from 'nanoid';
+import {
+  PresetStagePreview,
+  StyleTemplateStagePreview,
+  PRESET_TIMELINE_MAX,
+  STANDARD_2_3_LINE_SAMPLE,
+} from './PresetStagePreview.js';
 import {
   X,
   Sparkles,
   Check,
   Star,
   Copy,
-  Sliders,
-  Layers,
   CheckCircle2,
   Trash2,
   Edit2,
@@ -35,17 +43,47 @@ import {
   Tag,
   Settings,
   Phone,
-  LayoutGrid,
+  Clock,
+  Palette,
+  Layers,
+  Heart,
+  ChevronDown,
+  ChevronRight,
+  FolderOpen,
 } from 'lucide-react';
+
+const FAVORITES_STORAGE_KEY = 'split-studio:favorite-preset-ids';
+
+function loadFavoritePresetIds(): string[] {
+  try {
+    const raw = localStorage.getItem(FAVORITES_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x) => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function saveFavoritePresetIds(ids: string[]): void {
+  try {
+    localStorage.setItem(FAVORITES_STORAGE_KEY, JSON.stringify(ids));
+  } catch {
+    // ignore storage quota errors
+  }
+}
 
 interface PresetGalleryModalProps {
   onClose?: () => void;
 }
 
+function formatClock(sec: number): string {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
 
-/**
- * 提取预设内的 WhatsApp 号码与文案信息
- */
 function extractPresetPhoneInfo(preset: Preset): { hasWa: boolean; phones: string; defaultText: string } {
   const wa = preset.layers.find((l) => l.type === 'waCard') as WaCardLayer | undefined;
   if (wa) {
@@ -68,15 +106,12 @@ function extractPresetPhoneInfo(preset: Preset): { hasWa: boolean; phones: strin
   return { hasWa: false, phones: '', defaultText: '' };
 }
 
-/**
- * 将新的号码和文案同步回预设的图层列表
- */
 function applyPhoneInfoToLayers(layers: Layer[], phones: string, defaultText: string): Layer[] {
   return layers.map((layer) => {
     if (layer.type === 'waCard') {
       return {
         ...layer,
-        phones: phones,
+        phones,
         defaultText: defaultText !== undefined ? defaultText : (layer as WaCardLayer).defaultText,
       };
     }
@@ -90,6 +125,15 @@ function applyPhoneInfoToLayers(layers: Layer[], phones: string, defaultText: st
   });
 }
 
+const FEATURED_IDS = [
+  'royal-blue-qa',
+  'orange-default',
+  'obsidian-gold-vip',
+  'frosted-glass-modern',
+  'cinema-feather-band',
+  'inline-white-black-editorial',
+];
+
 export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose }) => {
   const {
     dialogs,
@@ -100,6 +144,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     project,
     activeTabId,
     activeRowId,
+    selectedLayerId,
     updateRow,
     batchApplyToSelected,
     updateProjectDefaults,
@@ -107,15 +152,40 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     showPrompt,
     importTemplates,
     textStyles,
+    saveTextStyle,
+    deleteTextStyle,
   } = useStore();
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
+  const gridScrollRef = useRef<HTMLDivElement | null>(null);
+  const [galleryTab, setGalleryTab] = useState<'presets' | 'styles'>('presets');
   const [filterQuery, setFilterQuery] = useState('');
   const [categoryFilter, setCategoryFilter] = useState<string>('all');
+  const [styleGroupFilter, setStyleGroupFilter] = useState<string>('all');
   const [layoutFilter, setLayoutFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<'updated' | 'category' | 'layout' | 'name'>('updated');
+  const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavoritePresetIds());
+  const [treeOpen, setTreeOpen] = useState<{ system: boolean; custom: boolean; styleGroups: boolean }>({
+    system: true,
+    custom: true,
+    styleGroups: true,
+  });
 
-  // 快速克隆与团队换号 / 编辑弹窗状态
+  const favoriteSet = useMemo(() => new Set(favoriteIds), [favoriteIds]);
+  const toggleFavoritePreset = (presetId: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setFavoriteIds((prev) => {
+      const next = prev.includes(presetId) ? prev.filter((id) => id !== presetId) : [presetId, ...prev];
+      saveFavoritePresetIds(next);
+      return next;
+    });
+  };
+
+  // 与多卡审核一致的统一时间线进度条状态（默认 2s 显示 0~8s 开头封面，拖到 10s+ 实时预览邀约卡片）
+  const [reviewTime, setReviewTime] = useState<number>(2);
+  const [sampleMode, setSampleMode] = useState<'example23' | 'currentRow'>('example23');
+  const [gridCols, setGridCols] = useState<3 | 4 | 5>(4);
+
   const [cloneModalState, setCloneModalState] = useState<{
     isOpen: boolean;
     mode: 'clone' | 'edit';
@@ -127,37 +197,39 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     defaultText: string;
     hasWa: boolean;
   } | null>(null);
-  const [previewModes, setPreviewModes] = useState<Record<string, 'title' | 'invite'>>({});
   const [copiedId, setCopiedId] = useState<string | null>(null);
+  const [styleToast, setStyleToast] = useState<string>('');
 
-  const FEATURED_IDS = [
-    'orange-default',
-    'royal-blue-qa',
-    'white-navy-amber-glow',
-    'obsidian-gold-vip',
-    'navy-gold-text-first',
-    'sandwich-navy-banner',
-  ];
-  const featuredPresets = useMemo(
-    () => presets.filter((p) => FEATURED_IDS.includes(p.id)),
-    [presets]
-  );
+  // 切换页签或目录节点时自动回到顶部，避免保留上一分类的滚动位置
+  useEffect(() => {
+    if (gridScrollRef.current) {
+      gridScrollRef.current.scrollTop = 0;
+    }
+  }, [galleryTab, categoryFilter, styleGroupFilter]);
 
-  const contactPresets = useMemo(
-    () =>
-      presets.filter((p) =>
-        p.layers.some(
-          (l) =>
-            l.type === 'media' ||
-            l.type === 'waCard'
-        )
-      ),
-    [presets]
-  );
+  // 允许右侧「文字样式模板」一键直达本画廊的「文字样式」页签
+  useEffect(() => {
+    const onOpenStyles = () => setGalleryTab('styles');
+    window.addEventListener('split-studio-open-style-gallery', onOpenStyles);
+    return () => window.removeEventListener('split-studio-open-style-gallery', onOpenStyles);
+  }, []);
+
   const customPresets = useMemo(() => presets.filter((p) => !isBuiltinPreset(p)), [presets]);
   const systemPresets = useMemo(() => presets.filter((p) => isBuiltinPreset(p)), [presets]);
+  const favoritePresets = useMemo(
+    () => presets.filter((p) => favoriteSet.has(p.id)),
+    [presets, favoriteSet]
+  );
 
-  // 动态提取全部用户自定义分类（例如：文文、李阳、小夏、齐心、郝娜等）
+  const systemCountsByGroup = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const p of systemPresets) {
+      const g = getPresetStyleGroup(p);
+      if (g) counts[g] = (counts[g] || 0) + 1;
+    }
+    return counts;
+  }, [systemPresets]);
+
   const userCategories = useMemo(() => {
     const cats = new Set<string>();
     for (const p of presets) {
@@ -174,55 +246,50 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     [presets]
   );
 
-  const handleClose = () => {
-    closeDialog('presetGallery');
-    if (onClose) onClose();
-  };
-
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const activeRow = currentTab?.rows.find((r) => r.id === activeRowId) || currentTab?.rows[0];
   const activeRowIdx = currentTab?.rows.findIndex((r) => r.id === activeRow?.id) ?? 0;
   const currentDefaultPresetId = project.defaults.presetId;
+  const currentRowTitle = activeRow?.texts?.title?.trim() || '';
 
-  const filteredPresets = presets.filter((p) => {
-    const isContact = p.layers.some(
-      (l) =>
-        l.type === 'waCard'
-    );
-    const isCustom = !isBuiltinPreset(p);
-    const isFeatured = FEATURED_IDS.includes(p.id);
-    const pCat = getPresetCategory(p);
+  const filteredPresets = useMemo(() => {
+    return presets.filter((p) => {
+      const isCustom = !isBuiltinPreset(p);
+      const isFeatured = FEATURED_IDS.includes(p.id);
+      const pCat = getPresetCategory(p);
+      const pGroup = getPresetStyleGroup(p);
 
-    if (categoryFilter === 'featured' && !isFeatured) return false;
-    if (categoryFilter === 'contact' && !isContact) return false;
-    if (categoryFilter === 'custom' && !isCustom) return false;
-    if (categoryFilter === 'system' && isCustom) return false;
-    if (categoryFilter.startsWith('preset:')) {
-      if (p.id !== categoryFilter.slice('preset:'.length)) return false;
-    } else if (
-      categoryFilter !== 'all' &&
-      categoryFilter !== 'featured' &&
-      categoryFilter !== 'contact' &&
-      categoryFilter !== 'custom' &&
-      categoryFilter !== 'system'
-    ) {
-      if (!isCustom || pCat !== categoryFilter) return false;
-    }
+      if (categoryFilter === 'favorites' && !favoriteSet.has(p.id)) return false;
+      if (categoryFilter === 'featured' && !isFeatured) return false;
+      if (categoryFilter === 'custom' && !isCustom) return false;
+      if (categoryFilter === 'system' && isCustom) return false;
+      if (categoryFilter.startsWith('style:')) {
+        const targetGroup = categoryFilter.slice('style:'.length);
+        if (isCustom || pGroup !== targetGroup) return false;
+      } else if (categoryFilter.startsWith('preset:')) {
+        if (p.id !== categoryFilter.slice('preset:'.length)) return false;
+      } else if (
+        categoryFilter !== 'all' &&
+        categoryFilter !== 'favorites' &&
+        categoryFilter !== 'featured' &&
+        categoryFilter !== 'custom' &&
+        categoryFilter !== 'system'
+      ) {
+        if (!isCustom || pCat !== categoryFilter) return false;
+      }
 
-    if (layoutFilter !== 'all') {
-      const pLayout = getPresetLayoutTag(p);
-      if (pLayout !== layoutFilter) return false;
-    }
+      if (layoutFilter !== 'all') {
+        const pLayout = getPresetLayoutTag(p);
+        if (pLayout !== layoutFilter) return false;
+      }
 
-    const tokens = extractPresetTokens(filterQuery);
+      if (filterQuery && !matchesPresetFilter(p, filterQuery)) {
+        return false;
+      }
 
-    // 1. 空格多词项综合模糊与属性匹配（名称、作者标签、适用布局、图层电话与文案等全部支持）
-    if (filterQuery && !matchesPresetFilter(p, filterQuery)) {
-      return false;
-    }
-
-    return true;
-  });
+      return true;
+    });
+  }, [presets, categoryFilter, layoutFilter, filterQuery, favoriteSet]);
 
   const sortedPresets = useMemo(() => {
     const list = [...filteredPresets];
@@ -238,15 +305,50 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
         const bCustom = !isBuiltinPreset(b);
         if (aCustom && !bCustom) return -1;
         if (!aCustom && bCustom) return 1;
+        if (!aCustom && !bCustom) return 0; // 官方预设保持策划顺序
         return (b.updatedAt || '').localeCompare(a.updatedAt || '');
       });
     }
     return list;
   }, [filteredPresets, sortBy]);
 
+  const combinedTextStyles = useMemo<TextStyleTemplate[]>(
+    () => [...textStyles, ...BUILTIN_TEXT_STYLES],
+    [textStyles]
+  );
+
+  const styleCountsByGroup = useMemo(() => {
+    const counts: Record<string, number> = {};
+    for (const s of BUILTIN_TEXT_STYLES) {
+      if (s.styleGroup) counts[s.styleGroup] = (counts[s.styleGroup] || 0) + 1;
+    }
+    return counts;
+  }, []);
+
+  const allTextStyles = useMemo<TextStyleTemplate[]>(() => {
+    const q = filterQuery.trim().toLowerCase();
+    return combinedTextStyles.filter((s) => {
+      if (styleGroupFilter === 'custom' && s.isBuiltin) return false;
+      if (styleGroupFilter.startsWith('style:')) {
+        const target = styleGroupFilter.slice('style:'.length);
+        if (!s.isBuiltin || s.styleGroup !== target) return false;
+      }
+      if (q) {
+        const sgMeta = getPresetStyleGroupMeta(s.styleGroup);
+        const hay = `${s.name} ${s.tags?.join(' ') || ''} ${sgMeta?.label || ''} ${sgMeta?.shortLabel || ''}`.toLowerCase();
+        if (!hay.includes(q)) return false;
+      }
+      return true;
+    });
+  }, [combinedTextStyles, styleGroupFilter, filterQuery]);
+
   if (!dialogs.presetGallery) return null;
 
-  // 打开快速克隆并同步团队号码弹窗
+  const handleClose = () => {
+    closeDialog('presetGallery');
+    if (onClose) onClose();
+  };
+
   const handleOpenCloneModal = (preset: Preset, e: React.MouseEvent) => {
     e.stopPropagation();
     const info = extractPresetPhoneInfo(preset);
@@ -258,14 +360,13 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       preset,
       name: `${preset.name} (副本)`,
       category: cat !== '官方精选' ? cat : '未分类',
-      layoutTag: layoutTag,
+      layoutTag,
       phones: info.phones,
       defaultText: info.defaultText,
       hasWa: info.hasWa,
     });
   };
 
-  // 打开编辑现有预设属性弹窗
   const handleOpenEditModal = (preset: Preset, e: React.MouseEvent) => {
     e.stopPropagation();
     const info = extractPresetPhoneInfo(preset);
@@ -277,7 +378,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       preset,
       name: preset.name,
       category: cat !== '官方精选' ? cat : '未分类',
-      layoutTag: layoutTag,
+      layoutTag,
       phones: info.phones,
       defaultText: info.defaultText,
       hasWa: info.hasWa,
@@ -312,7 +413,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
         await reloadPresets();
         setCategoryFilter(cleanCategory !== '未分类' ? cleanCategory : 'custom');
       } else {
-        // mode === 'edit'
         const updatedLayers = hasWa
           ? applyPhoneInfoToLayers(preset.layers, phones, defaultText)
           : preset.layers;
@@ -333,7 +433,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     }
   };
 
-    // 导出全部自定义模板
   const handleExportAllPresets = () => {
     const customList = presets.filter((p) => !isBuiltinPreset(p));
     const targetList = customList.length > 0 ? customList : presets;
@@ -348,7 +447,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  // 导出单套模板
   const handleExportSinglePreset = (preset: Preset, e: React.MouseEvent) => {
     e.stopPropagation();
     const fileData = buildTemplateFile([preset], []);
@@ -361,7 +459,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
-  // 导入本地模板文件
   const handleImportFile = async (e: React.ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
     e.target.value = '';
@@ -371,19 +468,15 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       const json = JSON.parse(text);
       const r = await importTemplates(json);
       await reloadPresets();
-      alert(`🎉 成功导入 ${r.presets} 套模板！${r.skipped ? `（跳过 ${r.skipped} 个无效项）` : ''}`);
+      alert(`成功导入 ${r.presets} 套预设、${r.textStyles} 个文字样式！${r.skipped ? `（跳过 ${r.skipped} 个无效项）` : ''}`);
     } catch (err: any) {
       alert(`导入模板失败: ${err?.message || '文件格式不正确'}`);
     }
   };
 
-  // 修改模板分类
   const handleChangePresetCategory = async (preset: Preset, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (isBuiltinPreset(preset)) {
-      alert('官方系统模板受保护，不可修改分类！');
-      return;
-    }
+    if (isBuiltinPreset(preset)) return;
     const currentCat = getPresetCategory(preset);
     const newCat = await showPrompt({
       title: '修改模板分组/作者归类',
@@ -401,16 +494,14 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     }
   };
 
-  // 将当前画布正在编辑的覆层另存为新模板
   const handleSaveCurrentCanvasAsPreset = async () => {
     const activePresetId = activeRow?.presetId || currentDefaultPresetId || presets[0]?.id;
     const basePreset = presets.find((p) => p.id === activePresetId) || presets[0];
-    const currentLayers =
-      getRowLayers(activeRow, basePreset?.layers);
+    const currentLayers = getRowLayers(activeRow, basePreset?.layers);
 
     const name = await showPrompt({
       title: '将当前画布另存为新模板 (1/2 命名)',
-      message: '保存当前画布上的所有图层、蒙版、WhatsApp卡片与样式，加入「✨ 个人自定义」模板库。',
+      message: '保存当前画布上的所有图层、蒙版、WhatsApp 卡片与样式，加入个人自定义预设库。',
       defaultValue: `${basePreset?.name || '新模板'} (我的)`,
       placeholder: '请输入新模板名称...',
       confirmText: '下一步：指定分类',
@@ -445,33 +536,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     }
   };
 
-  // 将任意模板另存为一个新的个人自定义模板
-  const handleDuplicatePreset = async (preset: Preset, e: React.MouseEvent) => {
-    e.stopPropagation();
-    const newName = await showPrompt({
-      title: '另存为新自定义模板',
-      message: `基于「${preset.name}」复制并创建一个属于您的自定义模板：`,
-      defaultValue: `${preset.name} (副本)`,
-      placeholder: '请输入新模板名称...',
-      confirmText: '另存为新模板',
-    });
-    if (!newName || !newName.trim()) return;
-    try {
-      const newId = `preset-${nanoid(6)}`;
-      const cat = getPresetCategory(preset);
-      await saveCurrentPreset({
-        id: newId,
-        name: newName.trim(),
-        category: cat !== '官方精选' ? cat : '未分类',
-        layers: structuredClone(preset.layers),
-        updatedAt: new Date().toISOString(),
-      });
-      setCategoryFilter('custom');
-    } catch (err: any) {
-      alert(`另存为失败: ${err?.message || '未知错误'}`);
-    }
-  };
-
   const handleRenamePreset = async (preset: Preset, e: React.MouseEvent) => {
     e.stopPropagation();
     const newName = await showPrompt({
@@ -491,10 +555,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
 
   const handleDeletePreset = async (preset: Preset, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (isBuiltinPreset(preset)) {
-      alert('官方系统预设受保护，不可删除！');
-      return;
-    }
+    if (isBuiltinPreset(preset)) return;
     if (!confirm(`确认永久删除个人自定义预设「${preset.name}」？此操作无法撤销。`)) return;
     try {
       await deletePreset(preset.id);
@@ -504,18 +565,16 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     }
   };
 
-  // 应用到当前任务
   const handleApplyToCurrent = (preset: Preset) => {
     if (!activeRow) return;
     updateRow(activeRow.id, {
       presetId: preset.id,
-      customLayers: undefined, // 恢复跟随此预设
+      customLayers: undefined,
     });
     setCopiedId(preset.id);
     setTimeout(() => setCopiedId(null), 1500);
   };
 
-  // 应用到勾选任务
   const handleApplyToSelection = (preset: Preset) => {
     if (selectedRowIds.length === 0) {
       alert('请先勾选要批量应用的行！');
@@ -528,7 +587,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     alert(`已将「${preset.name}」应用到选中的 ${selectedRowIds.length} 行任务！`);
   };
 
-  // 应用到全部任务
   const handleApplyToAll = (preset: Preset) => {
     if (!confirm(`确认将预设「${preset.name}」应用到当前批次的全部 ${currentTab.rows.length} 行任务？`)) return;
     currentTab.rows.forEach((r) => {
@@ -540,11 +598,133 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     alert(`已将「${preset.name}」应用覆盖到全部 ${currentTab.rows.length} 行任务！`);
   };
 
-  // 设为默认
   const handleSetDefault = (preset: Preset) => {
     updateProjectDefaults({ presetId: preset.id });
-    alert(`已将「${preset.name}」设为当前工程的默认预设！`);
+    setStyleToast(`已将「${preset.name}」设为工程默认预设`);
+    setTimeout(() => setStyleToast(''), 2000);
   };
+
+  // 套用单层文字样式模板到当前任务的选中文字图层（或首个标题图层）
+  const handleApplyTextStyleTemplate = (tpl: TextStyleTemplate) => {
+    if (!activeRow) return;
+    const basePresetId = activeRow.presetId || currentDefaultPresetId || presets[0]?.id;
+    const basePreset = presets.find((p) => p.id === basePresetId) || presets[0];
+    const currentLayers = getRowLayers(activeRow, basePreset?.layers);
+    const targetIdx = (() => {
+      if (selectedLayerId) {
+        const idx = currentLayers.findIndex((l) => l.id === selectedLayerId && l.type === 'textCard');
+        if (idx >= 0) return idx;
+      }
+      return currentLayers.findIndex((l) => l.type === 'textCard');
+    })();
+
+    if (targetIdx < 0) {
+      alert('当前任务没有文字图层，请先在画布添加一个文字图层再套用外观样式。');
+      return;
+    }
+
+    const updated = currentLayers.map((l, i) =>
+      i === targetIdx && l.type === 'textCard' ? applyTextStyle(l, tpl.style) : l
+    );
+    updateRow(activeRow.id, { customLayers: updated });
+    setCopiedId(tpl.id);
+    setStyleToast(`已将样式「${tpl.name}」套用到当前任务 #${activeRowIdx + 1}`);
+    setTimeout(() => {
+      setCopiedId(null);
+      setStyleToast('');
+    }, 2000);
+  };
+
+  const handleSaveCurrentTextStyle = async () => {
+    if (!activeRow) return;
+    const basePresetId = activeRow.presetId || currentDefaultPresetId || presets[0]?.id;
+    const basePreset = presets.find((p) => p.id === basePresetId) || presets[0];
+    const currentLayers = getRowLayers(activeRow, basePreset?.layers);
+    const target =
+      currentLayers.find((l) => l.id === selectedLayerId && l.type === 'textCard') ||
+      currentLayers.find((l) => l.type === 'textCard');
+    if (!target || target.type !== 'textCard') {
+      alert('当前任务没有可保存的文字图层。');
+      return;
+    }
+    const name = await showPrompt({
+      title: '保存当前文字图层为样式模板',
+      message: '仅保存渐变、边框、阴影、字体等外观参数，不含文案、位置与时间。',
+      defaultValue: target.name || '我的文字样式',
+      placeholder: '请输入样式名称...',
+      confirmText: '保存样式',
+    });
+    if (!name || !name.trim()) return;
+    await saveTextStyle({
+      id: `style-${nanoid(6)}`,
+      name: name.trim(),
+      style: extractTextStyle(target),
+      updatedAt: new Date().toISOString(),
+    });
+    setStyleToast(`已保存文字样式「${name.trim()}」`);
+    setTimeout(() => setStyleToast(''), 2000);
+  };
+
+  const maxStageW = gridCols === 3 ? 256 : gridCols === 5 ? 175 : 210;
+  const phaseLabel =
+    reviewTime <= 8 ? '开头封面期' : reviewTime < 10 ? '过渡留白' : '邀约卡片期';
+  const phaseColor =
+    reviewTime <= 8 ? '#38bdf8' : reviewTime < 10 ? '#94a3b8' : '#34d399';
+  const effectiveStyleSample =
+    sampleMode === 'currentRow' && currentRowTitle ? currentRowTitle : STANDARD_2_3_LINE_SAMPLE;
+
+  const activeCategoryMeta = (() => {
+    if (galleryTab === 'styles') {
+      if (styleGroupFilter === 'all') {
+        return { title: `全部文字样式 (${allTextStyles.length})`, desc: '点击卡片一键替换当前文字图层外观，不改位置与文案' };
+      }
+      if (styleGroupFilter === 'custom') {
+        return { title: `我的自定义样式 (${allTextStyles.length})`, desc: '个人保存的外观样式模板' };
+      }
+      if (styleGroupFilter.startsWith('style:')) {
+        const g = getPresetStyleGroupMeta(styleGroupFilter.slice('style:'.length) as PresetStyleGroupId);
+        if (g) return { title: `${g.icon} ${g.label} (${allTextStyles.length})`, desc: g.description };
+      }
+      return { title: `文字样式 (${allTextStyles.length})`, desc: '' };
+    }
+    if (categoryFilter === 'all') {
+      return { title: `全部预设 (${sortedPresets.length})`, desc: '个人自定义置顶展示，下方按 6 大风格系列排列' };
+    }
+    if (categoryFilter === 'favorites') {
+      return { title: `❤️ 我的常用收藏 (${sortedPresets.length})`, desc: '点击卡片右上角爱心即可收藏或取消常用预设' };
+    }
+    if (categoryFilter === 'system') {
+      return { title: `📦 官方预设库 (${sortedPresets.length})`, desc: '涵盖纯色边框、流光渐变、无框羽化、杂志高奢、毛玻璃与连体条 6 大系列' };
+    }
+    if (categoryFilter === 'custom') {
+      return { title: `👤 我的自定义 (${sortedPresets.length})`, desc: '全部个人创建、克隆或导入的专属预设' };
+    }
+    if (categoryFilter.startsWith('style:')) {
+      const g = getPresetStyleGroupMeta(categoryFilter.slice('style:'.length) as PresetStyleGroupId);
+      if (g) return { title: `${g.icon} ${g.label} (${sortedPresets.length})`, desc: g.description };
+    }
+    return { title: `🏷️ ${categoryFilter} (${sortedPresets.length})`, desc: '按人员/项目分组筛选的自定义预设' };
+  })();
+
+  const treeItemStyle = (active: boolean, indent = 0): React.CSSProperties => ({
+    width: '100%',
+    minHeight: 28,
+    padding: `4px 8px 4px ${10 + indent}px`,
+    borderRadius: 6,
+    border: active ? '1px solid rgba(56, 189, 248, 0.45)' : '1px solid transparent',
+    background: active ? 'rgba(56, 189, 248, 0.16)' : 'transparent',
+    color: active ? '#e0f2fe' : '#cbd5e1',
+    fontSize: indent > 0 ? 11.5 : 12,
+    fontWeight: active ? 700 : indent > 0 ? 500 : 600,
+    cursor: 'pointer',
+    display: 'flex',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 6,
+    textAlign: 'left',
+    boxSizing: 'border-box',
+    transition: 'background 0.12s ease',
+  });
 
   return (
     <div
@@ -552,8 +732,8 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
         position: 'fixed',
         inset: 0,
         zIndex: 99999,
-        background: 'rgba(5, 5, 16, 0.82)',
-        backdropFilter: 'blur(6px)',
+        background: 'rgba(4, 6, 16, 0.84)',
+        backdropFilter: 'blur(8px)',
         display: 'flex',
         alignItems: 'center',
         justifyContent: 'center',
@@ -565,46 +745,117 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     >
       <div
         style={{
-          width: 1260,
+          width: 1360,
           maxWidth: '96vw',
-          maxHeight: '92vh',
-          background: '#121226',
-          border: '1px solid #2d2d50',
+          height: '92vh',
+          background: '#0f1224',
+          border: '1px solid #262c50',
           borderRadius: 14,
-          boxShadow: '0 24px 60px rgba(0, 0, 0, 0.85)',
+          boxShadow: '0 26px 70px rgba(0, 0, 0, 0.88)',
           display: 'flex',
           flexDirection: 'column',
           overflow: 'hidden',
           color: '#e2e8f0',
         }}
       >
-        {/* 顶部标题栏 */}
+        {/* ══════════ 1. 顶部栏：画廊模式切换 + 搜索 + 导入导出（自适应换行，绝不重叠） ══════════ */}
         <div
           style={{
-            minHeight: 56,
-            background: '#181834',
-            borderBottom: '1px solid #272748',
+            minHeight: 52,
+            background: '#151932',
+            borderBottom: '1px solid #23294a',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '0 20px',
+            flexWrap: 'wrap',
+            padding: '8px 18px',
             flexShrink: 0,
-            gap: 12,
-            overflowX: 'auto',
+            gap: 10,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0, whiteSpace: 'nowrap' }}>
-            <Sparkles size={18} color="#fbbf24" style={{ flexShrink: 0 }} />
-            <span style={{ fontSize: 15, fontWeight: 800, color: '#f8fafc', whiteSpace: 'nowrap' }}>
-              🎨 覆层样式预设库 (VideoKit 视觉画廊)
-            </span>
-            <span style={{ fontSize: 11, color: '#94a3b8', background: '#25254a', padding: '2px 8px', borderRadius: 10, whiteSpace: 'nowrap', flexShrink: 0 }}>
-              共 {presets.length} 套
-            </span>
+          <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap', flexShrink: 0 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+              <Sparkles size={16} color="#fbbf24" />
+              <span style={{ fontSize: 14, fontWeight: 800, color: '#f8fafc' }}>
+                预设与模板画廊
+              </span>
+            </div>
+
+            {/* 整套预设 vs 文字样式模板 切换 */}
+            <div
+              style={{
+                display: 'inline-flex',
+                background: '#0b0e1e',
+                border: '1px solid #252c4e',
+                borderRadius: 7,
+                padding: 2,
+                gap: 2,
+                flexShrink: 0,
+              }}
+            >
+              <button
+                type="button"
+                onClick={() => setGalleryTab('presets')}
+                style={{
+                  height: 26,
+                  padding: '0 10px',
+                  borderRadius: 5,
+                  border: 'none',
+                  background: galleryTab === 'presets' ? '#2563eb' : 'transparent',
+                  color: galleryTab === 'presets' ? '#ffffff' : '#94a3b8',
+                  fontSize: 11.5,
+                  fontWeight: galleryTab === 'presets' ? 700 : 500,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+              >
+                <Layers size={12.5} />
+                <span>整套预设 ({presets.length})</span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setGalleryTab('styles')}
+                style={{
+                  height: 26,
+                  padding: '0 10px',
+                  borderRadius: 5,
+                  border: 'none',
+                  background: galleryTab === 'styles' ? '#2563eb' : 'transparent',
+                  color: galleryTab === 'styles' ? '#ffffff' : '#94a3b8',
+                  fontSize: 11.5,
+                  fontWeight: galleryTab === 'styles' ? 700 : 500,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 5,
+                }}
+              >
+                <Palette size={12.5} />
+                <span>文字样式 ({textStyles.length + BUILTIN_TEXT_STYLES.length})</span>
+              </button>
+            </div>
+
+            {styleToast && (
+              <span
+                style={{
+                  fontSize: 11,
+                  fontWeight: 600,
+                  color: '#34d399',
+                  background: 'rgba(16, 185, 129, 0.14)',
+                  border: '1px solid rgba(16, 185, 129, 0.35)',
+                  padding: '2px 8px',
+                  borderRadius: 999,
+                  whiteSpace: 'nowrap',
+                }}
+              >
+                ✔ {styleToast}
+              </span>
+            )}
           </div>
 
-          <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
-            {/* 隐藏的文件导入 input */}
+          <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0, marginLeft: 'auto' }}>
             <input
               ref={fileInputRef}
               type="file"
@@ -613,1168 +864,1250 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
               onChange={handleImportFile}
             />
 
-            {/* 导入模板按钮 */}
             <button
+              type="button"
               onClick={() => fileInputRef.current?.click()}
               style={{
-                height: 28,
-                padding: '0 9px',
-                borderRadius: 5,
-                background: '#1e293b',
-                border: '1px solid #38bdf8',
-                color: '#38bdf8',
-                fontSize: 11.5,
+                height: 27,
+                padding: '0 8px',
+                borderRadius: 6,
+                background: 'rgba(255,255,255,0.04)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                color: '#cbd5e1',
+                fontSize: 11,
                 fontWeight: 600,
                 cursor: 'pointer',
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
-                whiteSpace: 'nowrap',
               }}
-              title="从本地导入 .json 模板文件（支持单套模板或批量打包备份）"
+              title="导入 .json 预设或文字样式备份"
             >
               <Upload size={12} />
               <span>导入</span>
             </button>
 
-            {/* 导出全部模板按钮 */}
             <button
+              type="button"
               onClick={handleExportAllPresets}
               style={{
-                height: 28,
-                padding: '0 9px',
-                borderRadius: 5,
-                background: '#1e293b',
-                border: '1px solid #6366f1',
-                color: '#818cf8',
-                fontSize: 11.5,
+                height: 27,
+                padding: '0 8px',
+                borderRadius: 6,
+                background: 'rgba(255,255,255,0.04)',
+                border: '1px solid rgba(255,255,255,0.12)',
+                color: '#cbd5e1',
+                fontSize: 11,
                 fontWeight: 600,
                 cursor: 'pointer',
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
-                whiteSpace: 'nowrap',
               }}
-              title="将全部自定义模板导出备份为 .json 文件"
+              title="导出全部自定义模板为 .json 文件"
             >
               <Download size={12} />
-              <span>导出全部</span>
+              <span>导出</span>
             </button>
 
             <button
-              onClick={handleSaveCurrentCanvasAsPreset}
+              type="button"
+              onClick={galleryTab === 'presets' ? handleSaveCurrentCanvasAsPreset : handleSaveCurrentTextStyle}
               style={{
-                height: 28,
-                padding: '0 10px',
-                borderRadius: 5,
-                background: 'linear-gradient(135deg, #a855f7, #6366f1)',
-                border: '1px solid rgba(216, 180, 254, 0.45)',
-                color: '#ffffff',
-                fontSize: 11.5,
+                height: 27,
+                padding: '0 9px',
+                borderRadius: 6,
+                background: 'rgba(139, 92, 246, 0.22)',
+                border: '1px solid rgba(167, 139, 250, 0.45)',
+                color: '#e9d5ff',
+                fontSize: 11,
                 fontWeight: 700,
                 cursor: 'pointer',
-                display: 'flex',
+                display: 'inline-flex',
                 alignItems: 'center',
                 gap: 4,
-                boxShadow: '0 2px 8px rgba(168, 85, 247, 0.25)',
-                whiteSpace: 'nowrap',
               }}
-              title="将当前正在编辑的画面图层与样式另存为一个新的个人自定义模板"
             >
-              <Plus size={13} />
-              <span>另存当前画布</span>
+              <Plus size={12.5} />
+              <span>{galleryTab === 'presets' ? '另存当前画布' : '存当前样式'}</span>
             </button>
 
             <input
               type="text"
               value={filterQuery}
               onChange={(e) => setFilterQuery(e.target.value)}
-              placeholder="🔍 空格多词筛选..."
+              placeholder="搜名称/纯色/毛玻璃/号码…"
               style={{
-                width: 140,
-                height: 28,
-                fontSize: 11.5,
+                width: 158,
+                height: 27,
+                fontSize: 11,
                 padding: '0 8px',
-                background: '#0e0e20',
-                border: '1px solid #36365e',
-                borderRadius: 5,
+                background: '#0b0e1e',
+                border: '1px solid #2b3358',
+                borderRadius: 6,
                 color: '#fff',
                 outline: 'none',
               }}
             />
 
-            <select
-              value={sortBy}
-              onChange={(e) => setSortBy(e.target.value as any)}
-              style={{
-                height: 28,
-                fontSize: 11,
-                padding: '0 6px',
-                background: '#0e0e20',
-                border: '1px solid #36365e',
-                borderRadius: 5,
-                color: '#cbd5e1',
-                outline: 'none',
-                cursor: 'pointer',
-                whiteSpace: 'nowrap',
-              }}
-              title="模板排序方式"
+            <button
+              type="button"
+              onClick={handleClose}
+              className="ghost"
+              style={{ padding: 5, color: '#94a3b8', cursor: 'pointer' }}
             >
-              <option value="updated">⏱️ 最新修改</option>
-              <option value="category">🏷️ 团队人员</option>
-              <option value="layout">📐 适用布局</option>
-              <option value="name">🔤 名称字母</option>
-            </select>
-
-            <button onClick={handleClose} className="ghost" style={{ padding: 4, color: '#94a3b8', cursor: 'pointer' }}>
               <X size={18} />
             </button>
           </div>
         </div>
 
-        {/* 分类切换 Tab 栏：全部 / 全部自定义 / 自定义下拉选单 / 官方精选 / 爆款 / 引流 */}
-        <div
-          style={{
-            height: 44,
-            background: '#14142b',
-            borderBottom: '1px solid #232345',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 8,
-            padding: '0 20px',
-            flexShrink: 0,
-            overflowX: 'auto',
-          }}
-        >
-          <button
-            onClick={() => setCategoryFilter('all')}
-            style={{
-              padding: '4px 12px',
-              fontSize: 12,
-              fontWeight: 600,
-              borderRadius: 6,
-              border: 'none',
-              background: categoryFilter === 'all' ? '#2563eb' : 'transparent',
-              color: categoryFilter === 'all' ? '#fff' : '#94a3b8',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            全部 ({presets.length})
-          </button>
-          <button
-            onClick={() => setCategoryFilter('custom')}
-            style={{
-              padding: '4px 12px',
-              fontSize: 12,
-              fontWeight: 700,
-              borderRadius: 6,
-              border: categoryFilter === 'custom' ? '1px solid #a855f7' : '1px solid rgba(168, 85, 247, 0.25)',
-              background: categoryFilter === 'custom' ? 'rgba(168, 85, 247, 0.22)' : 'transparent',
-              color: categoryFilter === 'custom' ? '#d8b4fe' : '#c084fc',
-              cursor: 'pointer',
-              display: 'flex',
-              alignItems: 'center',
-              gap: 4,
-              whiteSpace: 'nowrap',
-            }}
-          >
-            <span>⭐ 全部自定义 ({customPresets.length})</span>
-          </button>
-
-          {/* 自定义模板分组与单套直达下拉选单 */}
-          {customPresets.length > 0 && (() => {
-            const isCustomFilterActive =
-              categoryFilter === 'custom' ||
-              categoryFilter === '未分类' ||
-              userCategories.includes(categoryFilter) ||
-              categoryFilter.startsWith('preset:');
-            return (
-              <select
-                value={isCustomFilterActive ? categoryFilter : ''}
-                onChange={(e) => {
-                  const v = e.target.value;
-                  if (v) setCategoryFilter(v);
-                }}
-                style={{
-                  height: 28,
-                  maxWidth: 230,
-                  fontSize: 12,
-                  fontWeight: isCustomFilterActive && categoryFilter !== 'custom' ? 700 : 600,
-                  padding: '0 8px',
-                  borderRadius: 6,
-                  border:
-                    isCustomFilterActive && categoryFilter !== 'custom'
-                      ? '1px solid #38bdf8'
-                      : '1px solid rgba(168, 85, 247, 0.35)',
-                  background:
-                    isCustomFilterActive && categoryFilter !== 'custom'
-                      ? 'rgba(56, 189, 248, 0.16)'
-                      : '#0e0e20',
-                  color:
-                    isCustomFilterActive && categoryFilter !== 'custom'
-                      ? '#38bdf8'
-                      : '#e2e8f0',
-                  outline: 'none',
-                  cursor: 'pointer',
-                }}
-                title="选择自定义模板分组或指定单套自定义模板"
-              >
-                <option value="">📂 自定义模板筛选 ({customPresets.length}套)…</option>
-                <option value="custom">⭐ 全部自定义 ({customPresets.length})</option>
-                {(userCategories.length > 0 || uncategorizedCustomCount > 0) && (
-                  <optgroup label="🏷️ 按人员 / 分组筛选">
-                    {userCategories.map((cat) => {
-                      const count = customPresets.filter((p) => getPresetCategory(p) === cat).length;
-                      return (
-                        <option key={cat} value={cat}>
-                          🏷️ {cat} ({count})
-                        </option>
-                      );
-                    })}
-                    {uncategorizedCustomCount > 0 && (
-                      <option value="未分类">🏷️ 未分类 ({uncategorizedCustomCount})</option>
-                    )}
-                  </optgroup>
-                )}
-                <optgroup label="⭐ 单套自定义模板直达">
-                  {customPresets.map((p) => (
-                    <option key={p.id} value={`preset:${p.id}`}>
-                      {p.name}
-                    </option>
-                  ))}
-                </optgroup>
-              </select>
-            );
-          })()}
-
-          <button
-            onClick={() => setCategoryFilter('system')}
-            style={{
-              padding: '4px 12px',
-              fontSize: 12,
-              fontWeight: 600,
-              borderRadius: 6,
-              border: categoryFilter === 'system' ? '1px solid #38bdf8' : 'none',
-              background: categoryFilter === 'system' ? '#334155' : 'transparent',
-              color: categoryFilter === 'system' ? '#38bdf8' : '#94a3b8',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            🏛️ 官方精选 ({systemPresets.length})
-          </button>
-
-          <div style={{ width: 1, height: 18, background: '#2d2d50', margin: '0 4px', flexShrink: 0 }} />
-
-          <button
-            onClick={() => setCategoryFilter('featured')}
-            style={{
-              padding: '4px 10px',
-              fontSize: 11.5,
-              fontWeight: 700,
-              borderRadius: 6,
-              border: categoryFilter === 'featured' ? '1px solid #f59e0b' : 'transparent',
-              background: categoryFilter === 'featured' ? 'rgba(245, 158, 11, 0.18)' : 'transparent',
-              color: categoryFilter === 'featured' ? '#fbbf24' : '#94a3b8',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            🔥 爆款 ({featuredPresets.length})
-          </button>
-          <button
-            onClick={() => setCategoryFilter('contact')}
-            style={{
-              padding: '4px 10px',
-              fontSize: 11.5,
-              fontWeight: 700,
-              borderRadius: 6,
-              border: categoryFilter === 'contact' ? '1px solid #10b981' : 'transparent',
-              background: categoryFilter === 'contact' ? 'rgba(16, 185, 129, 0.18)' : 'transparent',
-              color: categoryFilter === 'contact' ? '#34d399' : '#94a3b8',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            💬 引流 ({contactPresets.length})
-          </button>
-        </div>
-
-        {/* 适用布局快捷筛选行 */}
-        <div
-          style={{
-            height: 36,
-            background: '#0e101c',
-            borderBottom: '1px solid #1c1d32',
-            display: 'flex',
-            alignItems: 'center',
-            gap: 6,
-            padding: '0 20px',
-            flexShrink: 0,
-            overflowX: 'auto',
-          }}
-        >
-          <span style={{ fontSize: 11, color: '#64748b', fontWeight: 600, display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-            <LayoutGrid size={12} color="#38bdf8" />
-            <span>适用布局：</span>
-          </span>
-          <button
-            type="button"
-            onClick={() => setLayoutFilter('all')}
-            style={{
-              padding: '2px 9px',
-              fontSize: 11,
-              fontWeight: layoutFilter === 'all' ? 700 : 500,
-              borderRadius: 4,
-              border: layoutFilter === 'all' ? '1px solid #38bdf8' : '1px solid rgba(255,255,255,0.06)',
-              background: layoutFilter === 'all' ? 'rgba(56, 189, 248, 0.2)' : 'transparent',
-              color: layoutFilter === 'all' ? '#38bdf8' : '#94a3b8',
-              cursor: 'pointer',
-              whiteSpace: 'nowrap',
-            }}
-          >
-            全部 ({presets.length})
-          </button>
-          {Object.entries(PRESET_LAYOUT_TAGS).filter(([k]) => k !== 'all').map(([key, meta]) => {
-            const count = presets.filter((p) => getPresetLayoutTag(p) === key).length;
-            const isSelected = layoutFilter === key;
-            return (
-              <button
-                key={key}
-                type="button"
-                onClick={() => setLayoutFilter(key)}
-                style={{
-                  padding: '2px 9px',
-                  fontSize: 11,
-                  fontWeight: isSelected ? 700 : 500,
-                  borderRadius: 4,
-                  border: isSelected ? `1px solid ${meta.badgeColor}` : `1px solid ${meta.badgeBorder}`,
-                  background: isSelected ? meta.badgeBg : 'transparent',
-                  color: isSelected ? meta.badgeColor : '#94a3b8',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  whiteSpace: 'nowrap',
-                }}
-              >
-                <span>{meta.icon}</span>
-                <span>{meta.label} ({count})</span>
-              </button>
-            );
-          })}
-        </div>
-
-        {/* 预设卡片列表网格 (9:16 微缩手机屏幕 + 0-8s与30s交互切换) */}
+        {/* ══════════ 2. 主体双栏区：左侧二级树形目录 + 右侧筛选/时间线/卡片网格 ══════════ */}
         <div
           style={{
             flex: 1,
-            overflowY: 'auto',
-            padding: '20px 24px',
-            display: 'grid',
-            gridTemplateColumns: 'repeat(auto-fill, minmax(330px, 1fr))',
-            gap: 20,
+            minHeight: 0,
+            display: 'flex',
+            overflow: 'hidden',
           }}
         >
-          {sortedPresets.map((preset, idx) => {
-            const lMeta = getPresetLayoutMeta(preset);
-            const isCurrentRowPreset = activeRow?.presetId === preset.id || (!activeRow?.presetId && currentDefaultPresetId === preset.id);
-            const isDefault = currentDefaultPresetId === preset.id;
-            const isCustom = !isBuiltinPreset(preset);
-            const isFeatured = FEATURED_IDS.includes(preset.id);
-            const pCat = getPresetCategory(preset);
-            const titleLayer = preset.layers.find((l) => l.type === 'textCard' && (l.slot === 'title' || l.name.includes('标题'))) as TextCardLayer | undefined;
-            const waInvite = preset.layers.find((l) => l.type === 'waCard') as WaCardLayer | undefined;
-            const inviteLayer = waInvite as any;
-            const mediaLayer = preset.layers.find((l) => l.type === 'media') as any;
-
-            const hasBoth = Boolean(titleLayer && (inviteLayer || mediaLayer));
-            const inviteStartSec = inviteLayer?.start ?? mediaLayer?.start ?? 10;
-            const currentMode = previewModes[preset.id] ?? (titleLayer ? 'title' : 'invite');
-
-            return (
-              <div
-                key={preset.id}
-                style={{
-                  background: '#181832',
-                  border: isCurrentRowPreset ? '2px solid #38bdf8' : isCustom ? '1px solid rgba(168, 85, 247, 0.4)' : isFeatured ? '1px solid rgba(56, 189, 248, 0.35)' : '1px solid #28284c',
-                  borderRadius: 10,
-                  padding: 14,
-                  display: 'flex',
-                  flexDirection: 'column',
-                  gap: 10,
-                  boxShadow: isCurrentRowPreset ? '0 0 16px rgba(56, 189, 248, 0.25)' : 'none',
-                  transition: 'all 0.15s ease',
-                  position: 'relative',
-                  ...(idx >= 6
-                    ? {
-                        contentVisibility: 'auto' as const,
-                        containIntrinsicSize: 'auto none auto 380px',
-                      }
-                    : {}),
-                }}
-              >
-                {/* 顶栏：标题 + 另存为/编辑 (拆为上下两行，彻底解决挤压与重叠) */}
-                {/* 第 1 行：预设名称 + 快捷操作栏 */}
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, minHeight: 26 }}>
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, minWidth: 0, flex: 1 }}>
-                    <span
-                      style={{
-                        fontSize: 14,
-                        fontWeight: 700,
-                        color: isCurrentRowPreset ? '#38bdf8' : '#f1f5f9',
-                        overflow: 'hidden',
-                        textOverflow: 'ellipsis',
-                        whiteSpace: 'nowrap',
-                      }}
-                      title={preset.name}
-                    >
-                      {preset.name}
+          {/* ─── 左侧二级层级导航树 ─── */}
+          <aside
+            style={{
+              width: 214,
+              flexShrink: 0,
+              background: '#0c1022',
+              borderRight: '1px solid #1e2544',
+              overflowY: 'auto',
+              padding: '10px 8px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 3,
+              boxSizing: 'border-box',
+            }}
+          >
+            {galleryTab === 'presets' ? (
+              <>
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter('all')}
+                  style={treeItemStyle(categoryFilter === 'all')}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <Layers size={13} color="#38bdf8" style={{ flexShrink: 0 }} />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      全部预设
                     </span>
-                  </div>
+                  </span>
+                  <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>{presets.length}</span>
+                </button>
 
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
-                    <button
-                      onClick={(e) => handleOpenCloneModal(preset, e)}
-                      className="ghost"
-                      style={{
-                        padding: '2px 7px',
-                        fontSize: 10.5,
-                        fontWeight: 600,
-                        color: '#d8b4fe',
-                        border: '1px solid rgba(168, 85, 247, 0.35)',
-                        background: 'rgba(168, 85, 247, 0.12)',
-                        borderRadius: 4,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 3,
-                        cursor: 'pointer',
-                      }}
-                      title="将此模板另存为一个新的个人自定义模板"
-                    >
-                      <Copy size={11} />
-                      <span>克隆</span>
-                    </button>
-                    <button
-                      onClick={(e) => handleExportSinglePreset(preset, e)}
-                      className="ghost"
-                      style={{
-                        padding: '2px 6px',
-                        fontSize: 10.5,
-                        fontWeight: 600,
-                        color: '#38bdf8',
-                        border: '1px solid rgba(56, 189, 248, 0.35)',
-                        background: 'rgba(56, 189, 248, 0.1)',
-                        borderRadius: 4,
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 3,
-                        cursor: 'pointer',
-                      }}
-                      title="导出此套模板为 .json 文件"
-                    >
-                      <Download size={11} />
-                      <span>导出</span>
-                    </button>
-                    {isCustom && (
-                      <>
-                        <button
-                          onClick={(e) => handleOpenEditModal(preset, e)}
-                          className="ghost"
-                          style={{ padding: '3px 5px', color: '#a78bfa', borderRadius: 4, cursor: 'pointer' }}
-                          title="设置此预设：修改人员/布局归类或号码"
-                        >
-                          <Settings size={12} />
-                        </button>
-                        <button
-                          onClick={(e) => handleRenamePreset(preset, e)}
-                          className="ghost"
-                          style={{ padding: '3px 5px', color: '#94a3b8', borderRadius: 4, cursor: 'pointer' }}
-                          title="重命名此预设"
-                        >
-                          <Edit2 size={12} />
-                        </button>
-                        <button
-                          onClick={(e) => handleDeletePreset(preset, e)}
-                          className="ghost"
-                          style={{ padding: '3px 5px', color: '#f87171', borderRadius: 4, cursor: 'pointer' }}
-                          title="删除此预设"
-                        >
-                          <Trash2 size={12} />
-                        </button>
-                      </>
-                    )}
-                  </div>
-                </div>
-
-                {/* 第 2 行：人员分类徽标 + 适用布局徽标 + 爆款/默认标签 (自适应换行，间距宽适) */}
-                <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6, minHeight: 22 }}>
-                  {/* 分类/作者标签 */}
+                <button
+                  type="button"
+                  onClick={() => setCategoryFilter('favorites')}
+                  style={treeItemStyle(categoryFilter === 'favorites')}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <Heart
+                      size={13}
+                      color="#f43f5e"
+                      fill={favoritePresets.length > 0 ? '#f43f5e' : 'none'}
+                      style={{ flexShrink: 0 }}
+                    />
+                    <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                      常用收藏
+                    </span>
+                  </span>
                   <span
-                    onClick={(e) => (isCustom ? handleChangePresetCategory(preset, e) : null)}
                     style={{
-                      fontSize: 10,
-                      color: isCustom ? '#c084fc' : '#38bdf8',
-                      background: isCustom ? 'rgba(168, 85, 247, 0.16)' : 'rgba(56, 189, 248, 0.12)',
-                      border: isCustom ? '1px solid rgba(168, 85, 247, 0.35)' : '1px solid rgba(56, 189, 248, 0.3)',
-                      padding: '2px 7px',
-                      borderRadius: 4,
-                      whiteSpace: 'nowrap',
-                      cursor: isCustom ? 'pointer' : 'default',
+                      fontSize: 10.5,
+                      color: favoritePresets.length > 0 ? '#fda4af' : '#64748b',
+                      flexShrink: 0,
+                    }}
+                  >
+                    {favoritePresets.length}
+                  </span>
+                </button>
+
+                <div style={{ height: 1, background: '#1a2040', margin: '6px 4px' }} />
+
+                {/* 一级目录：官方预设库（含 6 大风格二级子节点） */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() => setTreeOpen((prev) => ({ ...prev, system: !prev.system }))}
+                    style={{
+                      width: 20,
+                      height: 26,
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#64748b',
+                      cursor: 'pointer',
                       display: 'inline-flex',
                       alignItems: 'center',
-                      gap: 3,
+                      justifyContent: 'center',
+                      padding: 0,
+                      flexShrink: 0,
                     }}
-                    title={isCustom ? `分类: ${pCat}（点击修改归类）` : `官方预设: ${pCat}`}
+                    title={treeOpen.system ? '收起官方风格分类' : '展开官方风格分类'}
                   >
-                    <Tag size={9.5} />
-                    <span>{pCat}</span>
-                  </span>
-
-                  {/* 适用布局标签徽标 */}
-                  <span
-                    onClick={(e) => (isCustom ? handleOpenEditModal(preset, e) : null)}
-                    style={{
-                      fontSize: 10,
-                      color: lMeta.badgeColor,
-                      background: lMeta.badgeBg,
-                      border: `1px solid ${lMeta.badgeBorder}`,
-                      padding: '2px 7px',
-                      borderRadius: 4,
-                      whiteSpace: 'nowrap',
-                      cursor: isCustom ? 'pointer' : 'default',
-                      display: 'inline-flex',
-                      alignItems: 'center',
-                      gap: 3,
-                    }}
-                    title={isCustom ? `适用布局: ${lMeta.label}（点击修改设置）` : `适用布局: ${lMeta.label}`}
+                    {treeOpen.system ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('system')}
+                    style={{ ...treeItemStyle(categoryFilter === 'system'), flex: 1, paddingLeft: 6 }}
                   >
-                    <span>{lMeta.icon}</span>
-                    <span>{lMeta.label}</span>
-                  </span>
-
-                  {isFeatured && (
-                    <span style={{ fontSize: 10, fontWeight: 600, color: '#38bdf8', background: 'rgba(56, 189, 248, 0.12)', border: '1px solid rgba(56, 189, 248, 0.3)', padding: '2px 6px', borderRadius: 4, whiteSpace: 'nowrap' }}>
-                      🔥 爆款
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                      <Sparkles size={12.5} color="#fbbf24" style={{ flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        官方预设库
+                      </span>
                     </span>
-                  )}
-                  {isDefault && (
-                    <span style={{ fontSize: 10, fontWeight: 600, color: '#fbbf24', background: 'rgba(251, 191, 36, 0.15)', border: '1px solid rgba(251, 191, 36, 0.3)', padding: '2px 6px', borderRadius: 4, whiteSpace: 'nowrap' }}>
-                      ✨ 默认
+                    <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>
+                      {systemPresets.length}
                     </span>
-                  )}
-                  {isCurrentRowPreset && (
-                    <span style={{ fontSize: 10, fontWeight: 600, color: '#34d399', background: 'rgba(52, 211, 153, 0.15)', border: '1px solid rgba(52, 211, 153, 0.3)', padding: '2px 6px', borderRadius: 4, whiteSpace: 'nowrap' }}>
-                      当前使用
-                    </span>
-                  )}
+                  </button>
                 </div>
 
-                {/* 时序预览切换药丸按钮（避免标题卡和30s邀约卡同时渲染堆叠撞车） */}
-                {hasBoth ? (
-                  <div style={{ display: 'flex', background: '#0e0e22', borderRadius: 5, padding: 2, border: '1px solid #232345' }}>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewModes((prev) => ({ ...prev, [preset.id]: 'title' }))}
-                      style={{
-                        flex: 1,
-                        padding: '2px 6px',
-                        fontSize: 10,
-                        fontWeight: currentMode === 'title' ? 700 : 500,
-                        borderRadius: 4,
-                        background: currentMode === 'title' ? '#2563eb' : 'transparent',
-                        color: currentMode === 'title' ? '#ffffff' : '#94a3b8',
-                        border: 'none',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      🎬 0~8s 标题卡
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setPreviewModes((prev) => ({ ...prev, [preset.id]: 'invite' }))}
-                      style={{
-                        flex: 1,
-                        padding: '2px 6px',
-                        fontSize: 10,
-                        fontWeight: currentMode === 'invite' ? 700 : 500,
-                        borderRadius: 4,
-                        background: currentMode === 'invite' ? '#059669' : 'transparent',
-                        color: currentMode === 'invite' ? '#ffffff' : '#94a3b8',
-                        border: 'none',
-                        cursor: 'pointer',
-                        transition: 'all 0.15s ease',
-                      }}
-                    >
-                      📱 {inviteStartSec}s+ 互动邀约
-                    </button>
-                  </div>
-                ) : (
-                  <div style={{ fontSize: 10, color: '#94a3b8', textAlign: 'center', background: '#0e0e22', padding: '2px 6px', borderRadius: 4, border: '1px solid #232345' }}>
-                    {titleLayer ? '🎬 开头标题展示 (0~8s)' : `📱 ${inviteStartSec}s+ 互动引流展示`}
+                {treeOpen.system && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 1 }}>
+                    {BUILTIN_STYLE_GROUPS.map((grp) => {
+                      const key = `style:${grp.id}`;
+                      const active = categoryFilter === key;
+                      const cnt = systemCountsByGroup[grp.id] || 0;
+                      return (
+                        <button
+                          key={grp.id}
+                          type="button"
+                          onClick={() => setCategoryFilter(key)}
+                          style={treeItemStyle(active, 16)}
+                          title={grp.description}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span style={{ fontSize: 11.5, flexShrink: 0 }}>{grp.icon}</span>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {grp.label}
+                            </span>
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              color: active ? '#7dd3fc' : '#64748b',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {cnt}
+                          </span>
+                        </button>
+                      );
+                    })}
                   </div>
                 )}
 
-                {/* 真实 9:16 手机微缩屏幕预览 */}
-                <div
-                  style={{
-                    display: 'flex',
-                    justifyContent: 'center',
-                    alignItems: 'center',
-                    background: '#090918',
-                    borderRadius: 8,
-                    padding: '8px 0',
-                    border: '1px solid #1c1c36',
-                  }}
-                >
-                  <div
+                <div style={{ height: 1, background: '#1a2040', margin: '6px 4px' }} />
+
+                {/* 一级目录：我的自定义（按人员/项目二级分类） */}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() => setTreeOpen((prev) => ({ ...prev, custom: !prev.custom }))}
                     style={{
-                      width: 120,
-                      height: 213, // 120 * 16 / 9 = 213.33 (严谨 9:16 竖屏比例)
-                      background: '#04040d',
-                      borderRadius: 10,
-                      overflow: 'hidden',
-                      position: 'relative',
-                      border: '2px solid #282848',
-                      boxShadow: '0 4px 20px rgba(0,0,0,0.8)',
-                      display: 'flex',
-                      flexDirection: 'column',
+                      width: 20,
+                      height: 26,
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#64748b',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: 0,
+                      flexShrink: 0,
                     }}
+                    title={treeOpen.custom ? '收起我的分组' : '展开我的分组'}
                   >
-                    {/* 上半部模拟分屏 (视频 1) */}
-                    <div
-                      style={{
-                        flex: 1,
-                        background: 'linear-gradient(180deg, #161632 0%, #101026 100%)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#555577',
-                        fontSize: 9,
-                        fontWeight: 600,
-                        borderBottom: '1px dashed rgba(56, 189, 248, 0.4)',
-                        position: 'relative',
-                      }}
-                    >
-                      <span>🎬 上屏视频</span>
-                    </div>
-
-                    {/* 下半部模拟分屏 (视频 2) */}
-                    <div
-                      style={{
-                        flex: 1,
-                        background: 'linear-gradient(180deg, #0e0e22 0%, #080816 100%)',
-                        display: 'flex',
-                        alignItems: 'center',
-                        justifyContent: 'center',
-                        color: '#444466',
-                        fontSize: 9,
-                        fontWeight: 600,
-                        position: 'relative',
-                      }}
-                    >
-                      <span>🎥 下屏视频</span>
-                    </div>
-
-                    {/* 画面中央分界线指示 */}
-                    <div
-                      style={{
-                        position: 'absolute',
-                        top: '50%',
-                        left: 0,
-                        right: 0,
-                        height: 1,
-                        background: 'rgba(56, 189, 248, 0.45)',
-                        transform: 'translateY(-50%)',
-                        pointerEvents: 'none',
-                        zIndex: 5,
-                      }}
-                    />
-
-                    {/* 标题卡片微缩预览 (当前为 title 模式时呈现) */}
-                    {currentMode === 'title' && titleLayer && (() => {
-                      const isInlineBar =
-                        titleLayer.boxEnabled === false &&
-                        (titleLayer.textBg?.mode === 'inline' || titleLayer.textBg?.mode === 'inline-joined');
-                      const grad = titleLayer.bgGradient;
-                      const titleBg = isInlineBar
-                        ? 'transparent'
-                        : grad && Array.isArray(grad.colors) && grad.colors.length >= 2
-                        ? grad.type === 'radial'
-                          ? `radial-gradient(circle, ${grad.colors.join(', ')})`
-                          : `linear-gradient(${grad.angle ?? 90}deg, ${grad.colors.join(', ')})`
-                        : titleLayer.bgColor || '#161887';
-                      const inlineBarBg = titleLayer.textBg?.color || titleLayer.bgColor || '#FFFFFF';
-                      const titleShadow = isInlineBar
-                        ? 'none'
-                        : titleLayer.boxShadows?.length
-                        ? titleLayer.boxShadows.map((s) => `${Math.round(s.x * 0.15)}px ${Math.round(s.y * 0.15)}px ${Math.max(3, Math.round(s.blur * 0.25))}px ${s.color}`).join(', ')
-                        : '0 2px 10px rgba(0,0,0,0.65)';
-                      return (
-                        <div
-                          style={{
-                            position: 'absolute',
-                            left: `${(titleLayer.x / 1080) * 100}%`,
-                            top: `${(resolveLayerY(titleLayer, 960, 960, 1920) / 1920) * 100}%`,
-                            width: `${(titleLayer.w / 1080) * 100}%`,
-                            background: titleBg,
-                            opacity: isInlineBar ? 1 : (titleLayer.bgOpacity ?? 1),
-                            borderRadius: isInlineBar ? 0 : `${Math.max(0, Math.round(titleLayer.radius * 0.111))}px`,
-                            padding: isInlineBar ? '2px 4px' : '4px 6px',
-                            boxSizing: 'border-box',
-                            textAlign: titleLayer.font?.align || 'center',
-                            color: titleLayer.font?.color || '#FFFFFF',
-                            fontSize: 7.5,
-                            lineHeight: isInlineBar ? 1.48 : 1.25,
-                            fontWeight: titleLayer.font?.weight || 700,
-                            fontFamily: titleLayer.font?.family || 'Roboto, sans-serif',
-                            boxShadow: titleShadow,
-                            border: !isInlineBar && titleLayer.stroke?.width ? `${Math.max(1, Math.round(titleLayer.stroke.width * 0.11))}px solid ${titleLayer.stroke.color}` : 'none',
-                            zIndex: 10,
-                            display: 'flex',
-                            flexDirection: 'column',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            wordBreak: 'break-word',
-                          }}
-                        >
-                          <div style={{ maxHeight: isInlineBar ? undefined : 44, overflow: isInlineBar ? 'visible' : 'hidden', textOverflow: 'ellipsis' }}>
-                            <span
-                              style={
-                                isInlineBar
-                                  ? {
-                                      background: inlineBarBg,
-                                      padding: '1px 5px',
-                                      borderRadius: 3,
-                                      WebkitBoxDecorationBreak: 'clone',
-                                      boxDecorationBreak: 'clone',
-                                    }
-                                  : undefined
-                              }
-                              dangerouslySetInnerHTML={{
-                                __html: compileRichTextToHtml(titleLayer.defaultText || '标题文案展示区').replace(/\n/g, '<br/>'),
-                              }}
-                            />
-                          </div>
-                        </div>
-                      );
-                    })()}
-
-                    {/* 互动邀约卡片微缩预览 (当前为 invite 模式时呈现) */}
-                    {currentMode === 'invite' && (
-                      inviteLayer ? (() => {
-                        const variant = waInvite?.variant || 'phones-first';
-                        const pillThemeObj = WA_PILL_THEMES.find((t) => t.id === waInvite?.pillTheme);
-                        const resolvedPillBg = waInvite?.pillColor || pillThemeObj?.color || '#1d4ed8';
-                        const resolvedPillPhoneColor = waInvite?.phoneColor || pillThemeObj?.phoneColor || '#FFFFFF';
-                        const phonesList = (waInvite?.phones || '').split('\n').map((s) => s.trim()).filter(Boolean);
-                        const firstPhone = phonesList[0] || '+00 0000 000 000';
-                        const rawBody = (waInvite?.defaultText || '').trim();
-                        const firstBodyLine = rawBody.split('\n')[0] || '💬 WhatsApp 邀约卡';
-                        const isFull = waInvite?.sizing === 'fullWidth' || variant === 'sandwich';
-                        const cardLeft = isFull ? '0%' : `${(inviteLayer.x / 1080) * 100}%`;
-                        const cardWidth = isFull ? '100%' : `${(inviteLayer.w / 1080) * 100}%`;
-                        const cardTop = `${(resolveLayerY(inviteLayer, 960, 960, 1920) / 1920) * 100}%`;
-                        const cardRadiusPx = isFull ? 0 : Math.max(0, Math.round((waInvite?.cardRadius ?? 18) * 0.111));
-                        const miniShadow = waInvite?.cardShadow && waInvite.cardShadow.includes('249, 115, 22')
-                          ? '0 0 6px rgba(249, 115, 22, 0.92), 0 1px 10px rgba(234, 88, 12, 0.72)'
-                          : '0 2px 10px rgba(0,0,0,0.65)';
-
-                        if (variant === 'dual-pill') {
-                          const secondPhone = phonesList[1] || '';
-                          const pillId = waInvite?.pillTheme || 'royal-blue';
-                          const pillTopBgMap: Record<string, string> = {
-                            'minimal-white': 'linear-gradient(180deg, #FFFFFF 0%, #E2E8F0 100%)',
-                            'white-royal': 'linear-gradient(180deg, #FFFFFF 0%, #DBEAFE 100%)',
-                            'white-emerald': 'linear-gradient(180deg, #FFFFFF 0%, #D1FAE5 100%)',
-                            'white-gold': 'linear-gradient(180deg, #FFFFFF 0%, #FEF3C7 100%)',
-                          };
-                          const pillRimMap: Record<string, string> = {
-                            'minimal-white': '#94A3B8',
-                            'white-royal': '#3B82F6',
-                            'white-emerald': '#10B981',
-                            'white-gold': '#F59E0B',
-                          };
-                          const miniTopBg =
-                            !waInvite?.pillColor && pillTopBgMap[pillId]
-                              ? pillTopBgMap[pillId]
-                              : `linear-gradient(180deg, ${resolvedPillBg} 0%, #091e42 140%)`;
-                          const miniBorderColor = !waInvite?.pillColor && pillRimMap[pillId] ? pillRimMap[pillId] : resolvedPillBg;
-                          return (
-                            <div
-                              style={{
-                                position: 'absolute',
-                                left: cardLeft,
-                                top: cardTop,
-                                width: cardWidth,
-                                zIndex: 10,
-                                display: 'flex',
-                                flexDirection: 'column',
-                                alignItems: 'center',
-                                fontFamily: waInvite?.fontFamily || 'Roboto, sans-serif',
-                              }}
-                            >
-                              <div
-                                style={{
-                                  position: 'relative',
-                                  width: '86%',
-                                  background: miniTopBg,
-                                  color: resolvedPillPhoneColor,
-                                  borderRadius: 9999,
-                                  padding: '2.5px 6px',
-                                  fontSize: 5.8,
-                                  fontWeight: 900,
-                                  lineHeight: 1.08,
-                                  whiteSpace: 'nowrap',
-                                  border: `1px solid ${!waInvite?.pillColor && pillRimMap[pillId] ? pillRimMap[pillId] : 'rgba(255,255,255,0.75)'}`,
-                                  boxShadow: '0 2px 6px rgba(0,0,0,0.45), inset 0 1px 2px rgba(255,255,255,0.6)',
-                                  marginBottom: rawBody ? -6 : 0,
-                                  zIndex: 2,
-                                  display: 'flex',
-                                  alignItems: 'center',
-                                  justifyContent: 'center',
-                                  gap: 3,
-                                  boxSizing: 'border-box',
-                                }}
-                              >
-                                <span
-                                  style={{
-                                    width: 11,
-                                    height: 11,
-                                    borderRadius: '50%',
-                                    background: '#25D366',
-                                    border: '1.2px solid #FFFFFF',
-                                    display: 'inline-flex',
-                                    alignItems: 'center',
-                                    justifyContent: 'center',
-                                    fontSize: 6,
-                                    color: '#FFFFFF',
-                                    flexShrink: 0,
-                                  }}
-                                >
-                                  ✆
-                                </span>
-                                <span style={{ display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                                  <span>{firstPhone}</span>
-                                  {secondPhone && <span>{secondPhone}</span>}
-                                </span>
-                              </div>
-                              {rawBody && (
-                                <div
-                                  style={{
-                                    width: '100%',
-                                    background: waInvite?.cardBg || '#FFFFFF',
-                                    color: waInvite?.textColor || '#0B1F65',
-                                    borderRadius: `${Math.max(4, cardRadiusPx)}px`,
-                                    padding: '7.5px 4px 3px',
-                                    boxSizing: 'border-box',
-                                    fontSize: 4.8,
-                                    fontWeight: 800,
-                                    lineHeight: 1.22,
-                                    textAlign: 'center',
-                                    border: `1.2px solid ${miniBorderColor}`,
-                                    boxShadow: `0 0 6px ${miniBorderColor}66, ${miniShadow}`,
-                                  }}
-                                  dangerouslySetInnerHTML={{
-                                    __html: compileRichTextToHtml(rawBody).replace(/\n/g, '<br/>'),
-                                  }}
-                                />
-                              )}
-                            </div>
-                          );
-                        }
-
-                        if (variant === 'sandwich') {
-                          const { topText, bottomText } = splitSandwichText(rawBody);
-                          return (
-                            <div
-                              style={{
-                                position: 'absolute',
-                                left: cardLeft,
-                                top: cardTop,
-                                width: cardWidth,
-                                background: waInvite?.cardBg || '#082142',
-                                borderRadius: 0,
-                                padding: '3px 4px',
-                                boxSizing: 'border-box',
-                                textAlign: 'center',
-                                fontFamily: waInvite?.fontFamily || 'Roboto, sans-serif',
-                                boxShadow: miniShadow,
-                                zIndex: 10,
-                                display: 'flex',
-                                flexDirection: 'column',
-                                alignItems: 'center',
-                                gap: 1.5,
-                              }}
-                            >
-                              {topText && (
-                                <div style={{ fontSize: 5.2, fontWeight: 700, color: waInvite?.textColor || '#FFFFFF', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
-                                  {topText}
-                                </div>
-                              )}
-                              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, flexWrap: 'wrap' }}>
-                                {(phonesList.length > 0 ? phonesList.slice(0, 2) : [firstPhone]).map((num, idx) => (
-                                  <span key={idx} style={{ fontSize: 5.2, fontWeight: 800, color: waInvite?.phoneColor || '#FACC15', whiteSpace: 'nowrap' }}>
-                                    {num}
-                                  </span>
-                                ))}
-                              </div>
-                              {bottomText && (
-                                <div style={{ fontSize: 5, fontWeight: 600, color: waInvite?.textColor || '#FFFFFF', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
-                                  {bottomText.split('\n')[0]}
-                                </div>
-                              )}
-                            </div>
-                          );
-                        }
-
-                        return (
-                          <div
-                            style={{
-                              position: 'absolute',
-                              left: cardLeft,
-                              top: cardTop,
-                              width: cardWidth,
-                              background: waInvite?.cardBg || '#FFFFFF',
-                              borderRadius: `${cardRadiusPx}px`,
-                              padding: '4px 6px',
-                              boxSizing: 'border-box',
-                              textAlign: 'center',
-                              color: waInvite?.textColor || '#161887',
-                              fontSize: 7,
-                              lineHeight: 1.25,
-                              fontWeight: 700,
-                              fontFamily: waInvite?.fontFamily || 'Roboto, sans-serif',
-                              boxShadow: miniShadow,
-                              border: waInvite?.cardBorderWidth ? `0.5px solid ${waInvite.cardBorderColor || 'rgba(255,255,255,0.25)'}` : 'none',
-                              zIndex: 10,
-                              display: 'flex',
-                              flexDirection: 'column',
-                              alignItems: 'center',
-                              justifyContent: 'center',
-                              gap: 1.5,
-                            }}
-                          >
-                            {variant === 'text-first' && (
-                              <div style={{ fontSize: 5.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
-                                {firstBodyLine}
-                              </div>
-                            )}
-                            <div style={{ fontSize: 6, color: waInvite?.phoneColor || '#16a34a', fontWeight: 800, display: 'flex', alignItems: 'center', gap: 2, whiteSpace: 'nowrap' }}>
-                              <span>📱</span>
-                              <span>{firstPhone}</span>
-                            </div>
-                            {variant !== 'text-first' && (
-                              <div style={{ fontSize: 5.5, fontWeight: 700, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis', maxWidth: '100%' }}>
-                                {firstBodyLine}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })() : mediaLayer ? (
-                        <div
-                          style={{
-                            position: 'absolute',
-                            left: `${(mediaLayer.x / 1080) * 100}%`,
-                            top: `${(resolveLayerY(mediaLayer, 960, 960, 1920) / 1920) * 100}%`,
-                            width: `${(mediaLayer.w / 1080) * 100}%`,
-                            height: `${(mediaLayer.h / 1920) * 100}%`,
-                            zIndex: 10,
-                            display: 'flex',
-                            alignItems: 'center',
-                            justifyContent: 'center',
-                            background: 'transparent',
-                            borderRadius: 4,
-                            overflow: 'hidden',
-                          }}
-                        >
-                          <img
-                            src={mediaLayer.src.startsWith('http') || mediaLayer.src.startsWith('data:') ? mediaLayer.src : `/media?path=${encodeURIComponent(mediaLayer.src)}`}
-                            alt="media"
-                            style={{ maxWidth: '100%', maxHeight: '100%', objectFit: 'contain' }}
-                            onError={(e) => {
-                              (e.target as HTMLElement).style.display = 'none';
-                            }}
-                          />
-                        </div>
-                      ) : null
-                    )}
-
-                    {/* 手机底部时序标签 */}
-                    <div
-                      style={{
-                        position: 'absolute',
-                        bottom: 4,
-                        left: '50%',
-                        transform: 'translateX(-50%)',
-                        fontSize: 7.5,
-                        color: currentMode === 'title' ? '#38bdf8' : '#34d399',
-                        background: currentMode === 'title' ? 'rgba(56, 189, 248, 0.18)' : 'rgba(16, 185, 129, 0.18)',
-                        border: currentMode === 'title' ? '1px solid rgba(56, 189, 248, 0.4)' : '1px solid rgba(16, 185, 129, 0.4)',
-                        padding: '1px 6px',
-                        borderRadius: 10,
-                        whiteSpace: 'nowrap',
-                        zIndex: 20,
-                      }}
-                    >
-                      {currentMode === 'title' ? '⏱ 0s~8s 开头标题' : `⏱ ${inviteStartSec}s~片尾 渐入邀约`}
-                    </div>
-                  </div>
+                    {treeOpen.custom ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setCategoryFilter('custom')}
+                    style={{ ...treeItemStyle(categoryFilter === 'custom'), flex: 1, paddingLeft: 6 }}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                      <FolderOpen size={12.5} color="#c084fc" style={{ flexShrink: 0 }} />
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        我的自定义
+                      </span>
+                    </span>
+                    <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>
+                      {customPresets.length}
+                    </span>
+                  </button>
                 </div>
 
-                {/* 特征标签一览 (清晰明了标明宽度、吸附点、引流类型) */}
-                <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4 }}>
-                  {preset.layers.some((l) => (l as any).anchor === 'split') ? (
-                    <span style={{ fontSize: 9.5, padding: '1px 5px', borderRadius: 4, background: 'rgba(56, 189, 248, 0.12)', color: '#38bdf8', border: '1px solid rgba(56, 189, 248, 0.3)' }}>
-                      📍 跟随分界线居中
-                    </span>
-                  ) : (
-                    <span style={{ fontSize: 9.5, padding: '1px 5px', borderRadius: 4, background: '#1c1c38', color: '#94a3b8', border: '1px solid #2a2a50' }}>
-                      📌 固定位置
-                    </span>
-                  )}
+                {treeOpen.custom && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 1 }}>
+                    {userCategories.map((cat) => {
+                      const active = categoryFilter === cat;
+                      const cnt = customPresets.filter((p) => getPresetCategory(p) === cat).length;
+                      return (
+                        <button
+                          key={cat}
+                          type="button"
+                          onClick={() => setCategoryFilter(cat)}
+                          style={treeItemStyle(active, 16)}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <Tag size={10.5} color="#c084fc" style={{ flexShrink: 0 }} />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {cat}
+                            </span>
+                          </span>
+                          <span style={{ fontSize: 10, color: active ? '#e9d5ff' : '#64748b', flexShrink: 0 }}>
+                            {cnt}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {uncategorizedCustomCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setCategoryFilter('未分类')}
+                        style={treeItemStyle(categoryFilter === '未分类', 16)}
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                          <Tag size={10.5} color="#64748b" style={{ flexShrink: 0 }} />
+                          <span>未分类</span>
+                        </span>
+                        <span style={{ fontSize: 10, color: '#64748b', flexShrink: 0 }}>
+                          {uncategorizedCustomCount}
+                        </span>
+                      </button>
+                    )}
+                    {customPresets.length === 0 && (
+                      <div style={{ padding: '4px 10px 4px 26px', fontSize: 10.5, color: '#475569' }}>
+                        暂无自定义预设
+                      </div>
+                    )}
+                  </div>
+                )}
+              </>
+            ) : (
+              /* 文字样式页签的左侧树 */
+              <>
+                <button
+                  type="button"
+                  onClick={() => setStyleGroupFilter('all')}
+                  style={treeItemStyle(styleGroupFilter === 'all')}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <Palette size={13} color="#38bdf8" style={{ flexShrink: 0 }} />
+                    <span>全部文字样式</span>
+                  </span>
+                  <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>
+                    {combinedTextStyles.length}
+                  </span>
+                </button>
 
+                <div style={{ height: 1, background: '#1a2040', margin: '6px 4px' }} />
 
-                  {titleLayer && (
-                    <span style={{ fontSize: 9.5, padding: '1px 5px', borderRadius: 4, background: 'rgba(168, 85, 247, 0.12)', color: '#d8b4fe', border: '1px solid rgba(168, 85, 247, 0.3)' }}>
-                      {titleLayer.w >= 1070 && (titleLayer.radius ?? 0) === 0 ? '🎬 通栏封面' : '🎬 圆角封面'}
-                    </span>
-                  )}
-
-                  {waInvite && (
-                    <span style={{ fontSize: 9.5, padding: '1px 5px', borderRadius: 4, background: 'rgba(34, 197, 94, 0.12)', color: '#4ade80', border: '1px solid rgba(34, 197, 94, 0.3)' }}>
-                      {waInvite.variant === 'dual-pill'
-                        ? '💊 胶囊双号'
-                        : waInvite.variant === 'text-first'
-                        ? '💬 上文下号'
-                        : waInvite.variant === 'sandwich'
-                        ? '🥪 通栏并排双号'
-                        : '📱 上号下文'}
-                    </span>
-                  )}
-
-                  <span style={{ fontSize: 9.5, padding: '1px 5px', borderRadius: 4, background: '#181832', color: '#8b8bb0' }}>
-                    ⏱ {hasBoth ? `0-8s标题 · ${inviteStartSec}s渐入` : `${inviteStartSec}s渐入至结尾`}
+                <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
+                  <button
+                    type="button"
+                    onClick={() => setTreeOpen((prev) => ({ ...prev, styleGroups: !prev.styleGroups }))}
+                    style={{
+                      width: 20,
+                      height: 26,
+                      border: 'none',
+                      background: 'transparent',
+                      color: '#64748b',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      padding: 0,
+                      flexShrink: 0,
+                    }}
+                  >
+                    {treeOpen.styleGroups ? <ChevronDown size={13} /> : <ChevronRight size={13} />}
+                  </button>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: '#94a3b8', paddingLeft: 4 }}>
+                    官方风格系列
                   </span>
                 </div>
 
-                {/* 操作按钮组 */}
-                <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 6, marginTop: 'auto', paddingTop: 4 }}>
-                  <button
-                    onClick={() => handleApplyToCurrent(preset)}
+                {treeOpen.styleGroups && (
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 1 }}>
+                    {BUILTIN_STYLE_GROUPS.map((grp) => {
+                      const key = `style:${grp.id}`;
+                      const active = styleGroupFilter === key;
+                      const cnt = styleCountsByGroup[grp.id] || 0;
+                      return (
+                        <button
+                          key={grp.id}
+                          type="button"
+                          onClick={() => setStyleGroupFilter(key)}
+                          style={treeItemStyle(active, 16)}
+                          title={grp.description}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                            <span style={{ fontSize: 11.5, flexShrink: 0 }}>{grp.icon}</span>
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {grp.label}
+                            </span>
+                          </span>
+                          <span style={{ fontSize: 10, color: active ? '#7dd3fc' : '#64748b', flexShrink: 0 }}>
+                            {cnt}
+                          </span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                )}
+
+                <div style={{ height: 1, background: '#1a2040', margin: '6px 4px' }} />
+
+                <button
+                  type="button"
+                  onClick={() => setStyleGroupFilter('custom')}
+                  style={treeItemStyle(styleGroupFilter === 'custom')}
+                >
+                  <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                    <FolderOpen size={12.5} color="#c084fc" style={{ flexShrink: 0 }} />
+                    <span>我的自定义样式</span>
+                  </span>
+                  <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>{textStyles.length}</span>
+                </button>
+              </>
+            )}
+          </aside>
+
+          {/* ─── 右侧主工作区（当前目录信息 + 辅助筛选 + 统一时间线 + 卡片网格） ─── */}
+          <div style={{ flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' }}>
+            {/* 子工具栏：当前层级标题 + 布局/排序 + 示例切换 + 列数 */}
+            <div
+              style={{
+                minHeight: 42,
+                background: '#12162b',
+                borderBottom: '1px solid #1f2544',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '6px 16px',
+                flexShrink: 0,
+                flexWrap: 'wrap',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, minWidth: 0, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: 12.5, fontWeight: 700, color: '#f1f5f9', whiteSpace: 'nowrap' }}>
+                  {activeCategoryMeta.title}
+                </span>
+                {activeCategoryMeta.desc && (
+                  <span
                     style={{
-                      height: 28,
-                      padding: '0 8px',
+                      fontSize: 11,
+                      color: '#64748b',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                      whiteSpace: 'nowrap',
+                      maxWidth: 340,
+                    }}
+                    title={activeCategoryMeta.desc}
+                  >
+                    {activeCategoryMeta.desc}
+                  </span>
+                )}
+              </div>
+
+              <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                {galleryTab === 'presets' && (
+                  <>
+                    <select
+                      value={layoutFilter}
+                      onChange={(e) => setLayoutFilter(e.target.value)}
+                      style={{
+                        height: 24,
+                        fontSize: 11,
+                        padding: '0 6px',
+                        borderRadius: 5,
+                        border: '1px solid #262e52',
+                        background: '#0b0e1e',
+                        color: '#cbd5e1',
+                        cursor: 'pointer',
+                      }}
+                      title="按适用布局筛选"
+                    >
+                      <option value="all">全部布局</option>
+                      {Object.entries(PRESET_LAYOUT_TAGS)
+                        .filter(([k]) => k !== 'all')
+                        .map(([key, meta]) => (
+                          <option key={key} value={key}>
+                            {meta.label} ({presets.filter((p) => getPresetLayoutTag(p) === key).length})
+                          </option>
+                        ))}
+                    </select>
+
+                    <select
+                      value={sortBy}
+                      onChange={(e) => setSortBy(e.target.value as any)}
+                      style={{
+                        height: 24,
+                        fontSize: 11,
+                        padding: '0 6px',
+                        borderRadius: 5,
+                        border: '1px solid #262e52',
+                        background: '#0b0e1e',
+                        color: '#94a3b8',
+                        cursor: 'pointer',
+                      }}
+                      title="排序方式"
+                    >
+                      <option value="updated">推荐排序</option>
+                      <option value="category">按分组</option>
+                      <option value="layout">按布局</option>
+                      <option value="name">按名称</option>
+                    </select>
+                  </>
+                )}
+
+                <div
+                  style={{
+                    display: 'inline-flex',
+                    background: '#0b0e1e',
+                    border: '1px solid #252c4e',
+                    borderRadius: 6,
+                    padding: 2,
+                    gap: 2,
+                  }}
+                  title="切换预览卡片中标题文字的示例来源"
+                >
+                  <button
+                    type="button"
+                    onClick={() => setSampleMode('example23')}
+                    style={{
+                      height: 20,
+                      padding: '0 7px',
                       borderRadius: 4,
-                      background: isCurrentRowPreset ? '#0284c7' : '#2563eb',
                       border: 'none',
-                      color: '#ffffff',
-                      fontSize: 11,
-                      fontWeight: 600,
+                      background: sampleMode === 'example23' ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
+                      color: sampleMode === 'example23' ? '#7dd3fc' : '#94a3b8',
+                      fontSize: 10.5,
+                      fontWeight: sampleMode === 'example23' ? 700 : 500,
                       cursor: 'pointer',
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 4,
                     }}
-                    title={`应用到当前任务 #${activeRowIdx + 1}`}
                   >
-                    {copiedId === preset.id ? <Check size={12} /> : <CheckCircle2 size={12} />}
-                    <span>应用到当前</span>
+                    2~3行示例
                   </button>
-
                   <button
-                    onClick={() => handleApplyToSelection(preset)}
-                    className="ghost"
+                    type="button"
+                    disabled={!currentRowTitle}
+                    onClick={() => setSampleMode('currentRow')}
                     style={{
-                      height: 28,
-                      padding: '0 6px',
-                      fontSize: 11,
-                      color: '#38bdf8',
-                      border: '1px solid rgba(56, 189, 248, 0.3)',
+                      height: 20,
+                      padding: '0 7px',
                       borderRadius: 4,
+                      border: 'none',
+                      background: sampleMode === 'currentRow' ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
+                      color: !currentRowTitle ? '#475569' : sampleMode === 'currentRow' ? '#7dd3fc' : '#94a3b8',
+                      fontSize: 10.5,
+                      fontWeight: sampleMode === 'currentRow' ? 700 : 500,
+                      cursor: currentRowTitle ? 'pointer' : 'not-allowed',
                     }}
-                    title="应用到当前在批量表格勾选的所有行"
+                    title={currentRowTitle ? `使用当前任务标题：${currentRowTitle}` : '当前任务暂无标题文案'}
                   >
-                    应用到勾选 ({selectedRowIds.length})
-                  </button>
-
-                  <button
-                    onClick={() => handleApplyToAll(preset)}
-                    className="ghost"
-                    style={{
-                      height: 26,
-                      padding: '0 6px',
-                      fontSize: 10,
-                      color: '#c4b5fd',
-                      border: '1px solid rgba(196, 181, 253, 0.25)',
-                      borderRadius: 4,
-                    }}
-                    title="覆盖批次全部任务行"
-                  >
-                    应用到全部 ({currentTab.rows.length})
-                  </button>
-
-                  <button
-                    onClick={() => handleSetDefault(preset)}
-                    className="ghost"
-                    style={{
-                      height: 26,
-                      padding: '0 6px',
-                      fontSize: 10,
-                      color: isDefault ? '#fbbf24' : '#94a3b8',
-                      border: isDefault ? '1px solid rgba(251, 191, 36, 0.4)' : '1px solid rgba(255, 255, 255, 0.1)',
-                      borderRadius: 4,
-                      display: 'flex',
-                      alignItems: 'center',
-                      justifyContent: 'center',
-                      gap: 3,
-                    }}
-                    title="设为工程新建任务时的默认预设"
-                  >
-                    <Star size={11} fill={isDefault ? '#fbbf24' : 'none'} />
-                    <span>设为默认</span>
+                    当前任务标题
                   </button>
                 </div>
+
+                {galleryTab === 'presets' && (
+                  <div
+                    style={{
+                      display: 'inline-flex',
+                      background: '#0b0e1e',
+                      border: '1px solid #252c4e',
+                      borderRadius: 6,
+                      padding: 2,
+                      gap: 2,
+                    }}
+                  >
+                    {([3, 4, 5] as const).map((cols) => (
+                      <button
+                        key={cols}
+                        type="button"
+                        onClick={() => setGridCols(cols)}
+                        style={{
+                          height: 20,
+                          padding: '0 6px',
+                          borderRadius: 4,
+                          border: 'none',
+                          background: gridCols === cols ? 'rgba(245, 158, 11, 0.24)' : 'transparent',
+                          color: gridCols === cols ? '#fcd34d' : '#94a3b8',
+                          fontSize: 10.5,
+                          fontWeight: gridCols === cols ? 700 : 500,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {cols}列
+                      </button>
+                    ))}
+                  </div>
+                )}
               </div>
-            );
-          })}
+            </div>
+
+            {/* 统一时间线进度条（仅整套预设页签显示） */}
+            {galleryTab === 'presets' && (
+              <div
+                style={{
+                  height: 38,
+                  background: '#0c1021',
+                  borderBottom: '1px solid #1e2544',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 10,
+                  padding: '0 16px',
+                  flexShrink: 0,
+                }}
+              >
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                  <Clock size={13} color={phaseColor} />
+                  <span
+                    style={{
+                      fontSize: 11,
+                      fontFamily: 'ui-monospace, Consolas, monospace',
+                      fontWeight: 700,
+                      color: phaseColor,
+                      background: 'rgba(56, 189, 248, 0.1)',
+                      border: '1px solid rgba(56, 189, 248, 0.28)',
+                      borderRadius: 4,
+                      padding: '1px 7px',
+                      minWidth: 46,
+                      textAlign: 'center',
+                    }}
+                  >
+                    {formatClock(reviewTime)}
+                  </span>
+                  <span style={{ fontSize: 11, fontWeight: 600, color: phaseColor, minWidth: 64 }}>
+                    {phaseLabel}
+                  </span>
+                </div>
+
+                <input
+                  type="range"
+                  min={0}
+                  max={PRESET_TIMELINE_MAX}
+                  step={0.2}
+                  value={reviewTime}
+                  onChange={(e) => setReviewTime(Number(e.target.value))}
+                  style={{ flex: 1, minWidth: 120, accentColor: phaseColor, cursor: 'pointer' }}
+                  title="左右拖拽统一时间线，所有预设卡片同步预览 0~8s 开头封面与 10s+ 邀约卡片"
+                />
+
+                <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                  {[
+                    { label: '0s 开头', val: 0 },
+                    { label: '2s 封面', val: 2 },
+                    { label: '4s', val: 4 },
+                    { label: '10s 邀约', val: 10 },
+                    { label: '15s 邀约', val: 15 },
+                    { label: '30s 后段', val: 30 },
+                  ].map((chip) => {
+                    const active = Math.abs(reviewTime - chip.val) < 0.15;
+                    const isInviteChip = chip.val >= 10;
+                    return (
+                      <button
+                        key={chip.val}
+                        type="button"
+                        onClick={() => setReviewTime(chip.val)}
+                        style={{
+                          height: 22,
+                          padding: '0 7px',
+                          borderRadius: 4,
+                          fontSize: 10.5,
+                          fontWeight: active ? 700 : 500,
+                          color: active
+                            ? isInviteChip
+                              ? '#d1fae5'
+                              : '#e0f2fe'
+                            : '#94a3b8',
+                          background: active
+                            ? isInviteChip
+                              ? 'rgba(16, 185, 129, 0.24)'
+                              : 'rgba(56, 189, 248, 0.24)'
+                            : 'rgba(255, 255, 255, 0.04)',
+                          border: active
+                            ? isInviteChip
+                              ? '1px solid rgba(52, 211, 153, 0.55)'
+                              : '1px solid rgba(56, 189, 248, 0.5)'
+                            : '1px solid rgba(255, 255, 255, 0.08)',
+                          cursor: 'pointer',
+                        }}
+                      >
+                        {chip.label}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
+            {/* 卡片网格主体（独立滚动容器 + 内层 Grid） */}
+            {galleryTab === 'presets' ? (
+              <div
+                ref={gridScrollRef}
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  padding: '14px 16px',
+                }}
+              >
+                {sortedPresets.length === 0 ? (
+                  <div
+                    style={{
+                      padding: '64px 20px',
+                      textAlign: 'center',
+                      color: '#64748b',
+                      display: 'flex',
+                      flexDirection: 'column',
+                      alignItems: 'center',
+                      gap: 10,
+                    }}
+                  >
+                    <div style={{ fontSize: 13, color: '#94a3b8' }}>
+                      {categoryFilter === 'favorites'
+                        ? '还没有收藏常用预设，点击任意预设卡片上的爱心图标即可加入常用。'
+                        : '当前筛选条件下暂无匹配的预设。'}
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCategoryFilter('all');
+                        setLayoutFilter('all');
+                        setFilterQuery('');
+                      }}
+                      style={{
+                        height: 28,
+                        padding: '0 14px',
+                        borderRadius: 6,
+                        border: '1px solid rgba(56, 189, 248, 0.4)',
+                        background: 'rgba(56, 189, 248, 0.14)',
+                        color: '#7dd3fc',
+                        fontSize: 11.5,
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      查看全部预设
+                    </button>
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+                      gap: 12,
+                      alignItems: 'start',
+                    }}
+                  >
+                    {sortedPresets.map((preset) => {
+                      const lMeta = getPresetLayoutMeta(preset);
+                      const sgMeta = getPresetStyleGroupMeta(getPresetStyleGroup(preset));
+                      const isCurrentRowPreset =
+                        activeRow?.presetId === preset.id ||
+                        (!activeRow?.presetId && currentDefaultPresetId === preset.id);
+                      const isDefault = currentDefaultPresetId === preset.id;
+                      const isCustom = !isBuiltinPreset(preset);
+                      const isFav = favoriteSet.has(preset.id);
+                      const pCat = getPresetCategory(preset);
+
+                      return (
+                        <div
+                          key={preset.id}
+                          style={{
+                            background: isCurrentRowPreset ? '#141d38' : '#13172b',
+                            border: isCurrentRowPreset
+                              ? '1.5px solid #38bdf8'
+                              : isCustom
+                              ? '1px solid rgba(168, 85, 247, 0.35)'
+                              : '1px solid #232a4c',
+                            borderRadius: 11,
+                            padding: 9,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 7,
+                            boxShadow: isCurrentRowPreset
+                              ? '0 0 0 1px rgba(56, 189, 248, 0.25), 0 10px 26px rgba(2, 132, 199, 0.18)'
+                              : '0 6px 18px rgba(0, 0, 0, 0.28)',
+                            minWidth: 0,
+                          }}
+                        >
+                          {/* 真实 9:16 自适应舞台预览 */}
+                          <div
+                            style={{
+                              width: '100%',
+                              padding: 5,
+                              boxSizing: 'border-box',
+                              background: '#090c18',
+                              borderRadius: 9,
+                              border: '1px solid #1b2240',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <PresetStagePreview
+                              layers={preset.layers}
+                              reviewTime={reviewTime}
+                              maxStageW={maxStageW}
+                              sampleMode={sampleMode}
+                              currentRowTitle={currentRowTitle}
+                              onSeekTime={setReviewTime}
+                            />
+                          </div>
+
+                          {/* 第 1 行：完整标题 */}
+                          <div
+                            style={{
+                              fontSize: 12,
+                              fontWeight: 700,
+                              color: isCurrentRowPreset ? '#7dd3fc' : '#f1f5f9',
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                              minWidth: 0,
+                            }}
+                            title={preset.name}
+                          >
+                            {preset.name}
+                          </div>
+
+                          {/* 第 2 行：风格/分类徽标 + 收藏/克隆/导出/编辑操作 */}
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, minHeight: 20 }}>
+                            <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
+                              {!isCustom && sgMeta ? (
+                                <span
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    setCategoryFilter(`style:${sgMeta.id}`);
+                                  }}
+                                  style={{
+                                    fontSize: 10,
+                                    color: sgMeta.accent,
+                                    background: 'rgba(255,255,255,0.05)',
+                                    border: '1px solid rgba(255,255,255,0.1)',
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                  }}
+                                  title={`筛选「${sgMeta.label}」系列`}
+                                >
+                                  <span>{sgMeta.icon}</span>
+                                  <span>{sgMeta.shortLabel}</span>
+                                </span>
+                              ) : (
+                                <span
+                                  onClick={(e) => (isCustom ? handleChangePresetCategory(preset, e) : null)}
+                                  style={{
+                                    fontSize: 10,
+                                    color: isCustom ? '#d8b4fe' : '#94a3b8',
+                                    background: isCustom ? 'rgba(168, 85, 247, 0.14)' : 'rgba(255,255,255,0.05)',
+                                    border: isCustom
+                                      ? '1px solid rgba(168, 85, 247, 0.32)'
+                                      : '1px solid rgba(255,255,255,0.08)',
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                    cursor: isCustom ? 'pointer' : 'default',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                  }}
+                                >
+                                  <Tag size={8.5} />
+                                  <span>{pCat}</span>
+                                </span>
+                              )}
+
+                              {getPresetLayoutTag(preset) !== 'all' && (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    color: lMeta.badgeColor,
+                                    background: lMeta.badgeBg,
+                                    border: `1px solid ${lMeta.badgeBorder}`,
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                  }}
+                                >
+                                  {lMeta.short}
+                                </span>
+                              )}
+                              {isDefault && (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: 600,
+                                    color: '#fbbf24',
+                                    background: 'rgba(251, 191, 36, 0.14)',
+                                    border: '1px solid rgba(251, 191, 36, 0.3)',
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                  }}
+                                >
+                                  默认
+                                </span>
+                              )}
+                              {isCurrentRowPreset && (
+                                <span
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: 600,
+                                    color: '#34d399',
+                                    background: 'rgba(52, 211, 153, 0.14)',
+                                    border: '1px solid rgba(52, 211, 153, 0.3)',
+                                    padding: '1px 5px',
+                                    borderRadius: 4,
+                                  }}
+                                >
+                                  当前
+                                </span>
+                              )}
+                            </div>
+
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 1, flexShrink: 0 }}>
+                              <button
+                                type="button"
+                                onClick={(e) => toggleFavoritePreset(preset.id, e)}
+                                className="ghost"
+                                style={{
+                                  padding: '2px 4px',
+                                  color: isFav ? '#f43f5e' : '#64748b',
+                                  borderRadius: 4,
+                                  cursor: 'pointer',
+                                }}
+                                title={isFav ? '取消常用收藏' : '加入常用收藏'}
+                              >
+                                <Heart size={11.5} fill={isFav ? '#f43f5e' : 'none'} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleOpenCloneModal(preset, e)}
+                                className="ghost"
+                                style={{ padding: '2px 4px', color: '#c084fc', borderRadius: 4, cursor: 'pointer' }}
+                                title="克隆为新模板（可快速换号/归类）"
+                              >
+                                <Copy size={11.5} />
+                              </button>
+                              <button
+                                type="button"
+                                onClick={(e) => handleExportSinglePreset(preset, e)}
+                                className="ghost"
+                                style={{ padding: '2px 4px', color: '#38bdf8', borderRadius: 4, cursor: 'pointer' }}
+                                title="导出单套模板 (.json)"
+                              >
+                                <Download size={11.5} />
+                              </button>
+                              {isCustom && (
+                                <>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleOpenEditModal(preset, e)}
+                                    className="ghost"
+                                    style={{ padding: '2px 4px', color: '#94a3b8', borderRadius: 4, cursor: 'pointer' }}
+                                    title="编辑标签、布局与号码"
+                                  >
+                                    <Settings size={11.5} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleRenamePreset(preset, e)}
+                                    className="ghost"
+                                    style={{ padding: '2px 4px', color: '#94a3b8', borderRadius: 4, cursor: 'pointer' }}
+                                    title="重命名"
+                                  >
+                                    <Edit2 size={11.5} />
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={(e) => handleDeletePreset(preset, e)}
+                                    className="ghost"
+                                    style={{ padding: '2px 4px', color: '#f87171', borderRadius: 4, cursor: 'pointer' }}
+                                    title="删除此预设"
+                                  >
+                                    <Trash2 size={11.5} />
+                                  </button>
+                                </>
+                              )}
+                            </div>
+                          </div>
+
+                          {/* 底部操作行 */}
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 5, marginTop: 'auto' }}>
+                            <button
+                              type="button"
+                              onClick={() => handleApplyToCurrent(preset)}
+                              style={{
+                                flex: 1,
+                                height: 27,
+                                borderRadius: 6,
+                                background: isCurrentRowPreset ? '#0284c7' : '#2563eb',
+                                border: 'none',
+                                color: '#ffffff',
+                                fontSize: 11,
+                                fontWeight: 600,
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                gap: 4,
+                              }}
+                              title={`应用到当前任务 #${activeRowIdx + 1}`}
+                            >
+                              {copiedId === preset.id ? <Check size={12} /> : <CheckCircle2 size={12} />}
+                              <span>{copiedId === preset.id ? '已应用' : '应用到当前'}</span>
+                            </button>
+
+                            {selectedRowIds.length > 0 && (
+                              <button
+                                type="button"
+                                onClick={() => handleApplyToSelection(preset)}
+                                style={{
+                                  height: 27,
+                                  padding: '0 7px',
+                                  borderRadius: 6,
+                                  background: 'rgba(56, 189, 248, 0.12)',
+                                  border: '1px solid rgba(56, 189, 248, 0.32)',
+                                  color: '#7dd3fc',
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                                title={`批量应用到已勾选的 ${selectedRowIds.length} 条任务`}
+                              >
+                                勾选({selectedRowIds.length})
+                              </button>
+                            )}
+
+                            <button
+                              type="button"
+                              onClick={() => handleApplyToAll(preset)}
+                              style={{
+                                height: 27,
+                                padding: '0 7px',
+                                borderRadius: 6,
+                                background: 'rgba(255,255,255,0.04)',
+                                border: '1px solid rgba(255,255,255,0.12)',
+                                color: '#cbd5e1',
+                                fontSize: 10.5,
+                                cursor: 'pointer',
+                              }}
+                              title={`覆盖应用到本批次全部 ${currentTab.rows.length} 条任务`}
+                            >
+                              全部
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => handleSetDefault(preset)}
+                              style={{
+                                width: 27,
+                                height: 27,
+                                padding: 0,
+                                borderRadius: 6,
+                                background: isDefault ? 'rgba(251, 191, 36, 0.18)' : 'rgba(255,255,255,0.04)',
+                                border: isDefault
+                                  ? '1px solid rgba(251, 191, 36, 0.45)'
+                                  : '1px solid rgba(255,255,255,0.12)',
+                                color: isDefault ? '#fbbf24' : '#94a3b8',
+                                cursor: 'pointer',
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                                flexShrink: 0,
+                              }}
+                              title="设为本工程默认预设"
+                            >
+                              <Star size={12} fill={isDefault ? '#fbbf24' : 'none'} />
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            ) : (
+              /* 文字样式模板网格（按左侧风格系列筛选） */
+              <div
+                ref={gridScrollRef}
+                style={{
+                  flex: 1,
+                  minHeight: 0,
+                  overflowY: 'auto',
+                  padding: '14px 16px',
+                }}
+              >
+                {allTextStyles.length === 0 ? (
+                  <div
+                    style={{
+                      padding: '64px 20px',
+                      textAlign: 'center',
+                      color: '#64748b',
+                      fontSize: 13,
+                    }}
+                  >
+                    当前分类下暂无匹配的文字样式模板。
+                  </div>
+                ) : (
+                  <div
+                    style={{
+                      display: 'grid',
+                      gridTemplateColumns: 'repeat(auto-fill, minmax(290px, 1fr))',
+                      gap: 12,
+                      alignItems: 'start',
+                    }}
+                  >
+                    {allTextStyles.map((tpl) => {
+                      const isCustomStyle = !tpl.isBuiltin;
+                      const isJustApplied = copiedId === tpl.id;
+                      const sgMeta = getPresetStyleGroupMeta(tpl.styleGroup);
+                      return (
+                        <div
+                          key={tpl.id}
+                          onClick={() => handleApplyTextStyleTemplate(tpl)}
+                          style={{
+                            background: '#13172b',
+                            border: isJustApplied
+                              ? '1.5px solid #34d399'
+                              : isCustomStyle
+                              ? '1px solid rgba(168, 85, 247, 0.38)'
+                              : '1px solid #232a4c',
+                            borderRadius: 11,
+                            padding: 10,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 8,
+                            cursor: 'pointer',
+                            minWidth: 0,
+                            transition: 'border-color 0.14s ease',
+                          }}
+                        >
+                          <StyleTemplateStagePreview
+                            template={tpl}
+                            sampleText={effectiveStyleSample}
+                          />
+                          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 6 }}>
+                            <div style={{ minWidth: 0, flex: 1 }}>
+                              <div
+                                style={{
+                                  fontSize: 12,
+                                  fontWeight: 700,
+                                  color: '#f1f5f9',
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                                title={tpl.name}
+                              >
+                                {tpl.name}
+                              </div>
+                              {sgMeta && (
+                                <div style={{ fontSize: 10, color: sgMeta.accent, marginTop: 2 }}>
+                                  {sgMeta.icon} {sgMeta.label}
+                                </div>
+                              )}
+                            </div>
+                            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
+                              {isCustomStyle && (
+                                <button
+                                  type="button"
+                                  onClick={(e) => {
+                                    e.stopPropagation();
+                                    if (confirm(`确认删除自定义文字样式「${tpl.name}」？`)) {
+                                      deleteTextStyle(tpl.id);
+                                    }
+                                  }}
+                                  className="ghost"
+                                  style={{ padding: '3px 5px', color: '#f87171', borderRadius: 4 }}
+                                  title="删除自定义样式"
+                                >
+                                  <Trash2 size={12} />
+                                </button>
+                              )}
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  handleApplyTextStyleTemplate(tpl);
+                                }}
+                                style={{
+                                  height: 25,
+                                  padding: '0 10px',
+                                  borderRadius: 5,
+                                  border: 'none',
+                                  background: isJustApplied ? '#059669' : '#2563eb',
+                                  color: '#fff',
+                                  fontSize: 11,
+                                  fontWeight: 600,
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                {isJustApplied ? '✔ 已套用' : '套用外观'}
+                              </button>
+                            </div>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+          </div>
         </div>
 
-        {/* 底部信息与快速关闭 */}
+        {/* ══════════ 底部状态栏 ══════════ */}
         <div
           style={{
-            height: 44,
-            background: '#16162e',
-            borderTop: '1px solid #232345',
+            height: 40,
+            background: '#13172b',
+            borderTop: '1px solid #212748',
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'space-between',
-            padding: '0 20px',
-            fontSize: 12,
-            color: '#8b8bb0',
+            padding: '0 18px',
+            fontSize: 11.5,
+            color: '#94a3b8',
             flexShrink: 0,
           }}
         >
-          <span>💡 提示：在右侧覆层检查器修改参数时，默认仅针对当前选中的任务单独生效，不会误改其他任务。</span>
+          <span>
+            {galleryTab === 'presets'
+              ? '💡 拖动上方时间线可同步查看所有预设在 0~8s 的开头封面与 10s+ 的邀约卡片；也可直接点击卡片底部的迷你进度条跳转。'
+              : '💡 点击任意文字样式卡片即可一键替换当前文字图层外观（渐变、磨砂、羽化、边框等），所有卡片均以 2~3 行真实自动适配高度渲染。'}
+          </span>
           <button
+            type="button"
             onClick={handleClose}
             style={{
-              padding: '5px 16px',
-              borderRadius: 5,
-              background: '#334155',
+              height: 26,
+              padding: '0 14px',
+              borderRadius: 6,
+              background: '#2a3358',
               border: 'none',
-              color: '#fff',
-              fontSize: 12,
+              color: '#f8fafc',
+              fontSize: 11.5,
+              fontWeight: 600,
               cursor: 'pointer',
             }}
           >
-            完成并关闭
+            关闭
           </button>
         </div>
-      </div>
+      </div>
+
       {/* 快速克隆模板并同步团队号码 / 修改预设属性弹窗 */}
       {cloneModalState && cloneModalState.isOpen && (
         <div
@@ -1804,7 +2137,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
             }}
             onClick={(e) => e.stopPropagation()}
           >
-            {/* 弹窗头部 */}
             <div
               style={{
                 padding: '12px 18px',
@@ -1821,7 +2153,10 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                     width: 26,
                     height: 26,
                     borderRadius: 6,
-                    background: cloneModalState.mode === 'clone' ? 'linear-gradient(135deg, #a855f7, #38bdf8)' : '#38bdf8',
+                    background:
+                      cloneModalState.mode === 'clone'
+                        ? 'linear-gradient(135deg, #a855f7, #38bdf8)'
+                        : '#38bdf8',
                     display: 'flex',
                     alignItems: 'center',
                     justifyContent: 'center',
@@ -1836,7 +2171,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                   </div>
                   <div style={{ fontSize: 10.5, color: '#94a3b8' }}>
                     {cloneModalState.mode === 'clone'
-                      ? `基于标准模板「${cloneModalState.preset.name}」一键生成新团队成员的专属预设`
+                      ? `基于「${cloneModalState.preset.name}」一键生成专属预设`
                       : `修改「${cloneModalState.preset.name}」的标签、布局及号码`}
                   </div>
                 </div>
@@ -1851,9 +2186,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
               </button>
             </div>
 
-            {/* 表单内容 */}
             <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-              {/* 1. 预设名称 */}
               <div>
                 <label style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1', marginBottom: 4, display: 'block' }}>
                   预设名称：
@@ -1878,7 +2211,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                 />
               </div>
 
-              {/* 2. 所属人员 / 分类标签 */}
               <div>
                 <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
                   <label style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1' }}>
@@ -1887,14 +2219,22 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                   <span style={{ fontSize: 10, color: '#94a3b8' }}>可点下方快捷标签或手动输入</span>
                 </div>
                 <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
-                  {['小夏', '文文', '李阳', '齐心', '郝娜', ...userCategories.filter((cat) => !['小夏', '文文', '李阳', '齐心', '郝娜'].includes(cat))].map((cat) => (
+                  {[
+                    '小夏',
+                    '文文',
+                    '李阳',
+                    '齐心',
+                    '郝娜',
+                    ...userCategories.filter((cat) => !['小夏', '文文', '李阳', '齐心', '郝娜'].includes(cat)),
+                  ].map((cat) => (
                     <button
                       key={cat}
                       type="button"
                       onClick={() => {
-                        const newName = cloneModalState.mode === 'clone'
-                          ? cloneModalState.name.replace(/^小夏|文文|李阳|齐心|郝娜/, cat)
-                          : cloneModalState.name;
+                        const newName =
+                          cloneModalState.mode === 'clone'
+                            ? cloneModalState.name.replace(/^小夏|文文|李阳|齐心|郝娜/, cat)
+                            : cloneModalState.name;
                         setCloneModalState({
                           ...cloneModalState,
                           category: cat,
@@ -1906,12 +2246,15 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                         fontSize: 10.5,
                         borderRadius: 4,
                         border: cloneModalState.category === cat ? '1px solid #c084fc' : '1px solid #242940',
-                        background: cloneModalState.category === cat ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255, 255, 255, 0.03)',
+                        background:
+                          cloneModalState.category === cat
+                            ? 'rgba(168, 85, 247, 0.25)'
+                            : 'rgba(255, 255, 255, 0.03)',
                         color: cloneModalState.category === cat ? '#f3e8ff' : '#94a3b8',
                         cursor: 'pointer',
                       }}
                     >
-                      🏷️ {cat}
+                      {cat}
                     </button>
                   ))}
                 </div>
@@ -1935,12 +2278,11 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                 />
               </div>
 
-              {/* 3. 适用布局标签 */}
               <div>
                 <label style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1', marginBottom: 4, display: 'block' }}>
                   适用布局标签：
                 </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6 }}>
+                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
                   {Object.entries(PRESET_LAYOUT_TAGS).map(([k, meta]) => {
                     const isSel = cloneModalState.layoutTag === k;
                     return (
@@ -1971,7 +2313,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                 </div>
               </div>
 
-              {/* 4. 号码快捷更换 */}
               {cloneModalState.hasWa && (
                 <div style={{ background: '#0d0f1b', border: '1px solid #21253b', borderRadius: 6, padding: '10px 12px' }}>
                   <div style={{ fontSize: 11, fontWeight: 600, color: '#34d399', display: 'flex', alignItems: 'center', gap: 4, marginBottom: 6 }}>
@@ -1996,14 +2337,10 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                       outline: 'none',
                     }}
                   />
-                  <div style={{ fontSize: 9.5, color: '#64748b', marginTop: 4 }}>
-                    💡 提示：克隆或保存后，新模板中的号码卡片将自动替换为上述号码，无需去画布逐一修改。
-                  </div>
                 </div>
               )}
             </div>
 
-            {/* 弹窗底部操作 */}
             <div
               style={{
                 padding: '10px 18px',
@@ -2032,9 +2369,10 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                   fontWeight: 700,
                   borderRadius: 5,
                   border: 'none',
-                  background: cloneModalState.mode === 'clone'
-                    ? 'linear-gradient(135deg, #a855f7, #38bdf8)'
-                    : '#38bdf8',
+                  background:
+                    cloneModalState.mode === 'clone'
+                      ? 'linear-gradient(135deg, #a855f7, #38bdf8)'
+                      : '#38bdf8',
                   color: '#fff',
                   cursor: 'pointer',
                   display: 'flex',
@@ -2049,7 +2387,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
           </div>
         </div>
       )}
-
     </div>
   );
 };

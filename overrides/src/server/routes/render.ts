@@ -9,7 +9,7 @@ import {
   getSettings,
   isDevHardcodedPath,
 } from '../services/storage.js';
-import { safeJsonPath } from '../security.js';
+import { isUnsafePathInput, safeJsonPath } from '../security.js';
 import { Project, Preset } from '../../shared/types.js';
 import { BUILTIN_PRESETS } from '../../shared/defaults.js';
 import { sanitizeAndMigrateProject } from '../../shared/migrate.js';
@@ -106,8 +106,16 @@ export const renderRoutes: FastifyPluginAsync = async (fastify) => {
       }
     } catch {}
 
-    if (outputDir && typeof outputDir === 'string') {
-      project.outputDir = outputDir;
+    let safeOutputDir: string | undefined;
+    if (outputDir !== undefined && outputDir !== null && String(outputDir).trim() !== '') {
+      if (isUnsafePathInput(outputDir)) {
+        return reply.status(400).send({ error: 'Invalid or network UNC outputDir' });
+      }
+      safeOutputDir = path.resolve(String(outputDir).trim());
+      if (/^(\\\\|\/\/)/.test(safeOutputDir)) {
+        return reply.status(400).send({ error: 'Network UNC outputDir is not allowed' });
+      }
+      project.outputDir = safeOutputDir;
     }
 
     const presetsDir = path.join(dataDir, 'presets');
@@ -129,7 +137,7 @@ export const renderRoutes: FastifyPluginAsync = async (fastify) => {
     const state = renderQueue.enqueue(project, tabId, rowIds, presets, {
       overwrite,
       concurrency,
-      outputDir,
+      outputDir: safeOutputDir,
       includeIndex,
       indexFormat,
       performanceMode,
@@ -139,9 +147,12 @@ export const renderRoutes: FastifyPluginAsync = async (fastify) => {
     return { ok: true, state };
   });
 
-  fastify.get<{ Querystring: { baseDir?: string } }>('/api/render/next-folder', async (req) => {
+  fastify.get<{ Querystring: { baseDir?: string } }>('/api/render/next-folder', async (req, reply) => {
     const settings = getSettings();
-    const baseDir = req.query.baseDir || settings.outputDir;
+    if (req.query.baseDir && isUnsafePathInput(req.query.baseDir)) {
+      return reply.status(400).send({ error: 'Invalid or network UNC baseDir' });
+    }
+    const baseDir = req.query.baseDir ? path.resolve(req.query.baseDir.trim()) : settings.outputDir;
     const allocated = allocateDateOutputDir(baseDir, false);
     return allocated;
   });

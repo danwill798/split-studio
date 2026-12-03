@@ -28,6 +28,11 @@ export interface DuetStageProps {
   videoTopRef: React.RefObject<HTMLVideoElement | null>;
   videoBottomRef: React.RefObject<HTMLVideoElement | null>;
   videoBgRef: React.RefObject<HTMLVideoElement | null>;
+  renderLongVideoStack: (
+    longVidRef: React.RefObject<HTMLVideoElement | null>,
+    placeholderText?: string,
+    placeholderStyle?: React.CSSProperties
+  ) => React.ReactNode;
   renderShortVideoStack: (
     shortVidRef: React.RefObject<HTMLVideoElement | null>,
     placeholderText: string,
@@ -67,6 +72,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
   videoTopRef,
   videoBottomRef,
   videoBgRef,
+  renderLongVideoStack,
   renderShortVideoStack,
   onUpdateRow,
   onProbePaths,
@@ -629,28 +635,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
                 }
               )
             ) : activeRow.longVideo ? (
-              <MediaSlot
-                src={activeRow.longVideo}
-                probe={probeMap[activeRow.longVideo]}
-                transform={spec.long.transform}
-                previewScale={previewScale}
-                videoRef={leftRef}
-                muted={muted}
-                volume={spec.long.volume ?? 1}
-                loop
-                isPlaying={isPlaying}
-                onProbe={(info) => onUpdateProbeInfo(activeRow.longVideo, info)}
-                onMetadata={onVideoMetadata(activeRow.longVideo)}
-                getStartTime={(el) => {
-                  const ls = getLongVideoState(spec, previewTimeRef.current);
-                  return Math.min(ls?.currentTime ?? 0.001, el.duration || 0.001);
-                }}
-                shouldPlay={() => {
-                  const ls = getLongVideoState(spec, previewTimeRef.current);
-                  return Boolean(isPlaying && ls && !ls.paused);
-                }}
-                style={longEnhanceCss ? { filter: longEnhanceCss } : undefined}
-              />
+              renderLongVideoStack(leftRef)
             ) : (
               <div style={{ color: '#64748b', fontSize: 10, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 4 }}>
                 待选择左侧视频({Math.round(canvasW * duetSplitRatio)}宽)
@@ -846,28 +831,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
 
             {duetSwap ? (
               activeRow.longVideo ? (
-                <MediaSlot
-                  src={activeRow.longVideo}
-                  probe={probeMap[activeRow.longVideo]}
-                  transform={spec.long.transform}
-                  previewScale={previewScale}
-                  videoRef={rightRef}
-                  muted={muted}
-                  volume={spec.long.volume ?? 1}
-                  loop
-                  isPlaying={isPlaying}
-                  onProbe={(info) => onUpdateProbeInfo(activeRow.longVideo, info)}
-                  onMetadata={onVideoMetadata(activeRow.longVideo)}
-                  getStartTime={(el) => {
-                    const ls = getLongVideoState(spec, previewTimeRef.current);
-                    return Math.min(ls?.currentTime ?? 0.001, el.duration || 0.001);
-                  }}
-                  shouldPlay={() => {
-                    const ls = getLongVideoState(spec, previewTimeRef.current);
-                    return Boolean(isPlaying && ls && !ls.paused);
-                  }}
-                  style={longEnhanceCss ? { filter: longEnhanceCss } : undefined}
-                />
+                renderLongVideoStack(rightRef)
               ) : (
                 <div style={{ color: '#64748b', fontSize: 10, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 4 }}>
                   待选择右侧视频({canvasW - Math.round(canvasW * duetSplitRatio)}宽)

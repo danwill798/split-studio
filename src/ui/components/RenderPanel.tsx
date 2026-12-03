@@ -1,9 +1,14 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useRef } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
 import * as api from '../api/index.js';
 import { parseRangeString } from '../../shared/range.js';
-import { applyIndexPrefix, IndexFormat } from '../../shared/naming.js';
+import { resolveBaseName, dedupeNames, ExportNameSource, IndexFormat } from '../../shared/naming.js';
+import {
+  ExportNamingControl,
+  loadExportNamingPrefs,
+  persistExportNamingPrefsToLocalStorage,
+} from './ExportNamingControl.js';
 import {
   X,
   Play,
@@ -18,7 +23,6 @@ import {
   Folder,
   Zap,
   Leaf,
-  Hash,
   Gauge,
   Calendar,
   Settings,
@@ -30,6 +34,8 @@ export const RenderPanel: React.FC = () => {
     openDialog,
     closeDialog,
     project,
+    settings,
+    presets,
     activeTabId,
     selectedRowIds,
     queueState,
@@ -40,6 +46,8 @@ export const RenderPanel: React.FC = () => {
       openDialog: s.openDialog,
       closeDialog: s.closeDialog,
       project: s.project,
+      settings: s.settings,
+      presets: s.presets,
       activeTabId: s.activeTabId,
       selectedRowIds: s.selectedRowIds,
       queueState: s.queueState,
@@ -56,15 +64,13 @@ export const RenderPanel: React.FC = () => {
   const [isStarting, setIsStarting] = useState(false);
   const [rangeInput, setRangeInput] = useState('');
 
-  // 序号设置（默认开启，彻底解决导出无顺序问题）
-  const [includeIndex, setIncludeIndex] = useState<boolean>(() => {
-    const saved = localStorage.getItem('split_studio_include_index');
-    return saved !== null ? saved === 'true' : true;
-  });
-  const [indexFormat, setIndexFormat] = useState<IndexFormat>(() => {
-    const saved = localStorage.getItem('split_studio_index_format');
-    return (saved as IndexFormat) || 'pad3';
-  });
+  // 导出文件命名设置（默认使用标题文案 + 序号前缀，彻底避免被旧表 exportName 覆盖）
+  const initialNaming = loadExportNamingPrefs(settings || undefined);
+  const [nameSource, setNameSource] = useState<ExportNameSource>(initialNaming.nameSource);
+  const [includeIndex, setIncludeIndex] = useState<boolean>(initialNaming.includeIndex);
+  const [indexFormat, setIndexFormat] = useState<IndexFormat>(initialNaming.indexFormat);
+  const [customPrefix, setCustomPrefix] = useState<string>(initialNaming.customPrefix);
+  const [includeLayoutTag, setIncludeLayoutTag] = useState<boolean>(initialNaming.includeLayoutTag);
 
   // 资源控制模式：'silent' (后台静默低占用，不卡顿电脑) vs 'full' (全力极速渲染)
   const [performanceMode, setPerformanceMode] = useState<'silent' | 'full'>(() => {
@@ -96,10 +102,12 @@ export const RenderPanel: React.FC = () => {
       if (savedQual === 'ultra' || savedQual === 'high' || savedQual === 'fast') setVideoQuality(savedQual);
       const savedDate = localStorage.getItem('split_studio_auto_date_folder');
       if (savedDate !== null) setAutoDateFolder(savedDate === 'true');
-      const savedIdx = localStorage.getItem('split_studio_include_index');
-      if (savedIdx !== null) setIncludeIndex(savedIdx === 'true');
-      const savedFmt = localStorage.getItem('split_studio_index_format') as IndexFormat | null;
-      if (savedFmt) setIndexFormat(savedFmt);
+      const namingPrefs = loadExportNamingPrefs(useStore.getState().settings || undefined);
+      setNameSource(namingPrefs.nameSource);
+      setIncludeIndex(namingPrefs.includeIndex);
+      setIndexFormat(namingPrefs.indexFormat);
+      setCustomPrefix(namingPrefs.customPrefix);
+      setIncludeLayoutTag(namingPrefs.includeLayoutTag);
     };
     if (dialogs.render) {
       syncFromLocalStorage();
@@ -126,21 +134,109 @@ export const RenderPanel: React.FC = () => {
   const currentTab = project?.tabs?.find((t) => t.id === activeTabId) || project?.tabs?.[0];
   const rows = currentTab?.rows || [];
 
-  // 实时计算前 2 个任务的导出文件名预览（所有 Hook 必须无条件在最顶层调用）
+  const namingSyncTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingNamingPatchRef = useRef<Record<string, any>>({});
+
+  React.useEffect(() => {
+    return () => {
+      if (namingSyncTimerRef.current) {
+        clearTimeout(namingSyncTimerRef.current);
+      }
+    };
+  }, []);
+
+  const updateNamingOpt = (
+    patch: Partial<{
+      nameSource: ExportNameSource;
+      includeIndex: boolean;
+      indexFormat: 'pad3' | 'pad2' | 'num' | 'dot';
+      customPrefix: string;
+      includeLayoutTag: boolean;
+    }>,
+    debounceSync = false
+  ) => {
+    if (patch.nameSource !== undefined) setNameSource(patch.nameSource);
+    if (patch.includeIndex !== undefined) setIncludeIndex(patch.includeIndex);
+    if (patch.indexFormat !== undefined) setIndexFormat(patch.indexFormat);
+    if (patch.customPrefix !== undefined) setCustomPrefix(patch.customPrefix);
+    if (patch.includeLayoutTag !== undefined) setIncludeLayoutTag(patch.includeLayoutTag);
+    persistExportNamingPrefsToLocalStorage(patch);
+
+    const serverPatch: Record<string, any> = {
+      ...(patch.nameSource !== undefined ? { exportNameSource: patch.nameSource } : {}),
+      ...(patch.includeIndex !== undefined ? { includeIndex: patch.includeIndex } : {}),
+      ...(patch.indexFormat !== undefined ? { indexFormat: patch.indexFormat } : {}),
+      ...(patch.customPrefix !== undefined ? { exportNamePrefix: patch.customPrefix } : {}),
+      ...(patch.includeLayoutTag !== undefined ? { exportIncludeLayoutTag: patch.includeLayoutTag } : {}),
+    };
+    pendingNamingPatchRef.current = { ...pendingNamingPatchRef.current, ...serverPatch };
+
+    const flushSave = () => {
+      const payload = pendingNamingPatchRef.current;
+      pendingNamingPatchRef.current = {};
+      if (Object.keys(payload).length === 0) return;
+      api
+        .saveSettings(payload)
+        .then((updated) => useStore.setState({ settings: updated }))
+        .catch(() => {});
+    };
+
+    if (namingSyncTimerRef.current) {
+      clearTimeout(namingSyncTimerRef.current);
+      namingSyncTimerRef.current = null;
+    }
+    if (debounceSync) {
+      namingSyncTimerRef.current = setTimeout(flushSave, 300);
+    } else {
+      flushSave();
+    }
+  };
+
+  // 实时计算前 2 个任务的导出文件名预览（与后端 resolveBaseName + dedupeNames 100% 同源）
   const previewNames = useMemo(() => {
     if (!rows || rows.length === 0) return [];
-    return rows.slice(0, 2).map((r, i) => {
+    const defaultPresetId = project?.defaults?.presetId;
+    const defaultPattern = project?.defaults?.exportNamePattern || '{index}_{title}';
+    const rawBases = rows.slice(0, 2).map((r, i) => {
       const idx = i + 1;
-      const rawName =
-        r?.exportName ||
-        r?.texts?.title ||
-        (typeof r?.longVideo === 'string' && r.longVideo
-          ? r.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '')
-          : `视频_${idx}`);
-      const base = includeIndex ? applyIndexPrefix(rawName || `视频_${idx}`, idx, indexFormat) : rawName;
-      return `${base}.mp4`;
+      const presetName =
+        presets.find((p) => p.id === (r?.presetId || defaultPresetId))?.name || '默认';
+      const layout = r?.layout || currentTab?.layout || 'split2';
+      return resolveBaseName(
+        r?.exportName || '',
+        project?.naming,
+        defaultPattern,
+        {
+          index: idx,
+          id: r?.id || `row_${idx}`,
+          title: r?.texts?.title || '',
+          longVideoPath: r?.longVideo || '',
+          presetName,
+          layout,
+        },
+        {
+          nameSource,
+          customPrefix,
+          includeLayoutTag,
+          includeIndex,
+          indexFormat,
+        }
+      );
     });
-  }, [rows, includeIndex, indexFormat]);
+    return dedupeNames(rawBases).map((base) => `${base}.mp4`);
+  }, [
+    rows,
+    presets,
+    project?.defaults?.presetId,
+    project?.defaults?.exportNamePattern,
+    project?.naming,
+    currentTab?.layout,
+    nameSource,
+    customPrefix,
+    includeLayoutTag,
+    includeIndex,
+    indexFormat,
+  ]);
 
   if (!dialogs.render) return null;
 
@@ -215,6 +311,9 @@ export const RenderPanel: React.FC = () => {
         outputDir: outputDir || project.outputDir,
         includeIndex,
         indexFormat,
+        nameSource,
+        customPrefix,
+        includeLayoutTag,
         performanceMode,
         videoQuality,
         autoDateFolder,
@@ -270,7 +369,32 @@ export const RenderPanel: React.FC = () => {
         >
           <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 700, fontSize: 15 }}>
             <FileVideo size={18} color="#3b82f6" />
-            <span>渲染与导出队列监控 (NVENC 硬件加速)</span>
+            <span>渲染与导出队列监控</span>
+            {(() => {
+              const forceCpu = settings?.encoder === 'libx264';
+              const probed = Boolean(settings?.hardware?.probed);
+              const useGpu = !forceCpu && (!probed || Boolean(settings?.hardware?.nvencAvailable));
+              return (
+                <span
+                  style={{
+                    fontSize: 11,
+                    fontWeight: 600,
+                    padding: '2px 8px',
+                    borderRadius: 10,
+                    background: useGpu ? 'rgba(16, 185, 129, 0.14)' : 'rgba(56, 189, 248, 0.14)',
+                    border: useGpu ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(56, 189, 248, 0.35)',
+                    color: useGpu ? '#34d399' : '#7dd3fc',
+                  }}
+                  title={
+                    useGpu
+                      ? '将优先使用 NVIDIA NVENC 显卡硬件加速（异常时自动回退 CPU）'
+                      : '本机无可用 NVIDIA 独显或已设为 CPU 编码，使用 libx264 稳定兼容导出'
+                  }
+                >
+                  {useGpu ? '⚡ NVENC 显卡加速' : '🖥️ CPU 兼容模式 (libx264)'}
+                </span>
+              );
+            })()}
           </div>
           <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
             <button
@@ -435,94 +559,22 @@ export const RenderPanel: React.FC = () => {
             </div>
           </div>
 
-          {/* 2. 导出序号设置 (带序号选项，保证导出后按顺序排列) */}
-          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
-            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
-              <span style={{ color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6, minWidth: 90, fontWeight: 600 }}>
-                <Hash size={14} color="#a78bfa" />
-                <span>任务序号:</span>
-              </span>
-
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  cursor: isRunning ? 'not-allowed' : 'pointer',
-                  fontWeight: 600,
-                  color: includeIndex ? '#c4b5fd' : 'var(--text-muted)',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={includeIndex}
-                  disabled={isRunning || isStarting}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setIncludeIndex(checked);
-                    localStorage.setItem('split_studio_include_index', String(checked));
-                  }}
-                />
-                <span>文件名添加序号前缀 (导出后按顺序排列)</span>
-              </label>
-
-              {includeIndex && (
-                <div style={{ display: 'flex', alignItems: 'center', gap: 4, marginLeft: 8 }}>
-                  <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>格式:</span>
-                  {(
-                    [
-                      { key: 'pad3', label: '001_' },
-                      { key: 'pad2', label: '01_' },
-                      { key: 'num', label: '1_' },
-                      { key: 'dot', label: '1. ' },
-                    ] as const
-                  ).map((fmt) => {
-                    const isSel = indexFormat === fmt.key;
-                    return (
-                      <button
-                        key={fmt.key}
-                        onClick={() => {
-                          setIndexFormat(fmt.key);
-                          localStorage.setItem('split_studio_index_format', fmt.key);
-                        }}
-                        disabled={isRunning || isStarting}
-                        style={{
-                          padding: '2px 8px',
-                          fontSize: 11,
-                          fontWeight: isSel ? 700 : 500,
-                          borderRadius: 3,
-                          cursor: isRunning ? 'not-allowed' : 'pointer',
-                          border: isSel ? '1px solid #a78bfa' : '1px solid var(--border-subtle)',
-                          background: isSel ? 'rgba(167, 139, 250, 0.25)' : 'rgba(255, 255, 255, 0.04)',
-                          color: isSel ? '#c4b5fd' : 'var(--text-muted)',
-                        }}
-                      >
-                        {fmt.label}
-                      </button>
-                    );
-                  })}
-                </div>
-              )}
-            </div>
-
-            {/* 实时预览前 2 个文件名 */}
-            {previewNames.length > 0 && (
-              <span
-                style={{
-                  fontSize: 11,
-                  color: '#94a3b8',
-                  maxWidth: 360,
-                  overflow: 'hidden',
-                  textOverflow: 'ellipsis',
-                  whiteSpace: 'nowrap',
-                }}
-                title={previewNames.join(' | ')}
-              >
-                👀 预览: <code style={{ color: '#38bdf8' }}>{previewNames[0]}</code>
-                {previewNames[1] ? `, ${previewNames[1]}` : ''}
-              </span>
-            )}
-          </div>
+          {/* 2. 导出文件命名规则（来源 + 序号前缀 + 可选自定义前缀/布局后缀 + 实时预览） */}
+          <ExportNamingControl
+            nameSource={nameSource}
+            onChangeNameSource={(v) => updateNamingOpt({ nameSource: v })}
+            includeIndex={includeIndex}
+            onChangeIncludeIndex={(v) => updateNamingOpt({ includeIndex: v })}
+            indexFormat={indexFormat}
+            onChangeIndexFormat={(v) => updateNamingOpt({ indexFormat: v })}
+            customPrefix={customPrefix}
+            onChangeCustomPrefix={(v) => updateNamingOpt({ customPrefix: v }, true)}
+            includeLayoutTag={includeLayoutTag}
+            onChangeIncludeLayoutTag={(v) => updateNamingOpt({ includeLayoutTag: v })}
+            previewNames={previewNames}
+            disabled={isRunning || isStarting}
+            compact
+          />
 
           {/* 3. 渲染性能与资源占用控制 (全力渲染 vs 后台静默低占用渲染) */}
           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
@@ -899,17 +951,29 @@ export const RenderPanel: React.FC = () => {
                         <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>#{item.index}</span>
                         <span>
                           {(() => {
-                            const rawTitle =
-                              item?.row?.exportName ||
-                              item?.row?.texts?.title ||
-                              (typeof item?.row?.longVideo === 'string' && item.row.longVideo
-                                ? item.row.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '')
-                                : `任务_${item?.index || item?.id || '1'}`);
-                            return item?.outputPath
-                              ? item.outputPath.split(/[\\/]/).pop()?.replace(/\.mp4$/i, '')
-                              : includeIndex
-                              ? applyIndexPrefix(rawTitle, item?.index || 1, indexFormat)
-                              : rawTitle;
+                            if (item?.outputPath) {
+                              return item.outputPath.split(/[\\/]/).pop()?.replace(/\.mp4$/i, '');
+                            }
+                            return resolveBaseName(
+                              item?.row?.exportName || '',
+                              project?.naming,
+                              project?.defaults?.exportNamePattern || '{index}_{title}',
+                              {
+                                index: item?.index || 1,
+                                id: item?.row?.id || item?.id || '1',
+                                title: item?.row?.texts?.title || '',
+                                longVideoPath: item?.row?.longVideo || '',
+                                presetName: '默认',
+                                layout: item?.row?.layout || item?.tabLayout || currentTab?.layout || 'split2',
+                              },
+                              {
+                                nameSource,
+                                customPrefix,
+                                includeLayoutTag,
+                                includeIndex,
+                                indexFormat,
+                              }
+                            );
                           })()}
                         </span>
                       </div>
@@ -944,7 +1008,9 @@ export const RenderPanel: React.FC = () => {
 
                     {item.status === 'done' && (
                       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
-                        耗时: {item.elapsedMs != null ? (item.elapsedMs / 1000).toFixed(1) : 0}s | 产物: {item.outputPath || ''}
+                        耗时: {item.elapsedMs != null ? (item.elapsedMs / 1000).toFixed(1) : 0}s
+                        {item.encoderUsed ? ` | 编码: ${item.encoderUsed === 'h264_nvenc' ? 'NVENC' : 'CPU'}` : ''}
+                        {' '}| 产物: {item.outputPath || ''}
                       </div>
                     )}
                   </div>

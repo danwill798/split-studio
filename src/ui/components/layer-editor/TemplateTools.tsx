@@ -193,12 +193,13 @@ export const TextStylePicker: React.FC<{
   layer: TextCardLayer;
   onChange: (next: TextCardLayer) => void;
 }> = ({ layer, onChange }) => {
-  const { textStyles, saveTextStyle, deleteTextStyle, showPrompt } = useStore(
+  const { textStyles, saveTextStyle, deleteTextStyle, showPrompt, openDialog } = useStore(
     useShallow((s) => ({
       textStyles: s.textStyles,
       saveTextStyle: s.saveTextStyle,
       deleteTextStyle: s.deleteTextStyle,
       showPrompt: s.showPrompt,
+      openDialog: s.openDialog,
     }))
   );
   const [selectedId, setSelectedId] = useState('');
@@ -270,7 +271,18 @@ export const TextStylePicker: React.FC<{
         </select>
       </div>
       <div style={{ display: 'flex', gap: 4 }}>
-        <button style={{ ...btn('blue'), flex: 1 }} onClick={handleSave} title="把当前图层的外观存为新样式">
+        <button
+          type="button"
+          style={{ ...btn('blue'), flex: 1 }}
+          onClick={() => {
+            openDialog('presetGallery');
+            setTimeout(() => window.dispatchEvent(new Event('split-studio-open-style-gallery')), 0);
+          }}
+          title="打开可视化样式画廊，按 2~3 行真实示例挑选外观"
+        >
+          🎨 视觉挑选
+        </button>
+        <button type="button" style={{ ...btn('gray'), flex: 1 }} onClick={handleSave} title="把当前图层的外观存为新样式">
           💾 存为样式
         </button>
         {selected && !selected.isBuiltin && (

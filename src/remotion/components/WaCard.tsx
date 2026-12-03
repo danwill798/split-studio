@@ -45,10 +45,14 @@ export const WhatsAppInlineIcon: React.FC<{
   if (iconStyle === 'none') return null;
 
   if (iconStyle === 'custom' && customIconSrc) {
+    const isLocalHttp = /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?\//i.test(customIconSrc);
+    const isBlockedRemote = /^https?:\/\//i.test(customIconSrc) && !isLocalHttp;
+    if (isBlockedRemote) return null;
     const imgUrl =
-      customIconSrc.startsWith('http') ||
-      customIconSrc.startsWith('data:') ||
-      customIconSrc.startsWith('/stickers/')
+      isLocalHttp ||
+      customIconSrc.startsWith('data:image/') ||
+      customIconSrc.startsWith('/stickers/') ||
+      customIconSrc.startsWith('/api/stickers/')
         ? customIconSrc
         : customIconSrc.startsWith('public/stickers/')
         ? customIconSrc.slice('public'.length)
@@ -170,27 +174,183 @@ interface PillTheme {
 
 const PILL_THEMES: Record<string, PillTheme> = {
   'royal-blue': {
-    topBg: 'linear-gradient(180deg, #3B82F6 0%, #1D4ED8 54%, #0F2E8A 100%)',
-    topRim: '#BFDBFE',
+    topBg: 'linear-gradient(135deg, #2563EB 0%, #0EA5E9 56%, #06B6D4 100%)',
+    topRim: '#E0F2FE',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(15, 23, 42, 0.36), 0 4px 12px rgba(37, 99, 235, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.52), inset 0 -3px 6px rgba(3, 18, 58, 0.42)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F4F9FF 70%, #E6F0FF 100%)',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(14, 165, 233, 0.44), 0 4px 12px rgba(37, 99, 235, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -2px 5px rgba(29, 78, 216, 0.26)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F0F9FF 72%, #E0F2FE 100%)',
+    botBorder: '#0EA5E9',
+    botShadow:
+      '0 12px 30px rgba(14, 165, 233, 0.24), 0 0 16px rgba(6, 182, 212, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#BAE6FD',
+    isLight: false,
+  },
+  'electric-cobalt': {
+    topBg: 'linear-gradient(135deg, #2563EB 0%, #1D4ED8 52%, #3B82F6 100%)',
+    topRim: '#DBEAFE',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(37, 99, 235, 0.44), 0 4px 12px rgba(29, 78, 216, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -2px 5px rgba(30, 58, 138, 0.28)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFF 74%, #EFF6FF 100%)',
     botBorder: '#2563EB',
     botShadow:
-      '0 12px 30px rgba(15, 23, 42, 0.32), 0 0 14px rgba(37, 99, 235, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#93C5FD',
+      '0 14px 32px rgba(29, 78, 216, 0.24), 0 0 16px rgba(59, 130, 246, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#BFDBFE',
+    isLight: false,
+  },
+  'sunset-flame': {
+    topBg: 'linear-gradient(135deg, #FF8A00 0%, #EA580C 52%, #F59E0B 100%)',
+    topRim: '#FEF3C7',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(234, 88, 12, 0.44), 0 4px 12px rgba(249, 115, 22, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(154, 52, 18, 0.28)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFBF5 70%, #FFEDD5 100%)',
+    botBorder: '#F97316',
+    botShadow:
+      '0 12px 30px rgba(234, 88, 12, 0.24), 0 0 16px rgba(251, 146, 60, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FEF3C7',
+    isLight: false,
+  },
+  'amber-gold': {
+    topBg: 'linear-gradient(180deg, #F59E0B 0%, #D97706 46%, #B5651D 100%)',
+    topRim: '#FEF3C7',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(181, 101, 29, 0.44), 0 4px 12px rgba(217, 119, 6, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(124, 45, 18, 0.28)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFDF7 72%, #FEF3C7 100%)',
+    botBorder: '#D97706',
+    botShadow:
+      '0 12px 28px rgba(181, 101, 29, 0.24), 0 0 14px rgba(245, 158, 11, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FEF3C7',
+    isLight: false,
+  },
+  'vivid-coral': {
+    topBg: 'linear-gradient(135deg, #FF6B4A 0%, #EA4C2B 52%, #C94A29 100%)',
+    topRim: '#FFEDD5',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(234, 76, 43, 0.44), 0 4px 12px rgba(201, 74, 41, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.52), inset 0 -2px 5px rgba(154, 52, 18, 0.26)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF7F5 72%, #FFE4DE 100%)',
+    botBorder: '#EA4C2B',
+    botShadow:
+      '0 12px 28px rgba(201, 74, 41, 0.24), 0 0 14px rgba(255, 107, 74, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FFEDD5',
+    isLight: false,
+  },
+  'crimson-red': {
+    topBg: 'linear-gradient(135deg, #FF4D4D 0%, #F43F5E 52%, #E11D48 100%)',
+    topRim: '#FFE4E6',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(244, 63, 94, 0.44), 0 4px 12px rgba(225, 29, 72, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(159, 18, 57, 0.26)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF5F6 72%, #FFE4E6 100%)',
+    botBorder: '#F43F5E',
+    botShadow:
+      '0 12px 30px rgba(225, 29, 72, 0.24), 0 0 16px rgba(244, 63, 94, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FFE4E6',
     isLight: false,
   },
   'emerald-green': {
-    topBg: 'linear-gradient(180deg, #10B981 0%, #059669 54%, #065F46 100%)',
-    topRim: '#A7F3D0',
+    topBg: 'linear-gradient(135deg, #059669 0%, #10B981 52%, #2DD4BF 100%)',
+    topRim: '#D1FAE5',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(15, 23, 42, 0.34), 0 4px 12px rgba(5, 150, 105, 0.30), inset 0 1.5px 2px rgba(255, 255, 255, 0.5), inset 0 -3px 6px rgba(2, 44, 34, 0.42)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F2FDF7 72%, #E2FAEE 100%)',
-    botBorder: '#059669',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(16, 185, 129, 0.44), 0 4px 12px rgba(5, 150, 105, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(4, 120, 87, 0.25)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #ECFDF5 72%, #D1FAE5 100%)',
+    botBorder: '#10B981',
     botShadow:
-      '0 12px 30px rgba(15, 23, 42, 0.30), 0 0 14px rgba(16, 185, 129, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+      '0 12px 30px rgba(16, 185, 129, 0.22), 0 0 16px rgba(20, 184, 166, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
     chevronColor: '#A7F3D0',
+    isLight: false,
+  },
+  'fresh-whatsapp': {
+    topBg: 'linear-gradient(135deg, #22C55E 0%, #10B981 52%, #06B6D4 100%)',
+    topRim: '#ECFEFF',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(16, 185, 129, 0.42), 0 4px 12px rgba(6, 182, 212, 0.30), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -2px 5px rgba(5, 150, 105, 0.24)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 76%, #ECFDF5 100%)',
+    botBorder: '#10B981',
+    botShadow:
+      '0 14px 32px rgba(15, 23, 42, 0.26), 0 0 16px rgba(16, 185, 129, 0.24), inset 0 2px 5px rgba(255, 255, 255, 0.98)',
+    chevronColor: '#D1FAE5',
+    isLight: false,
+  },
+  'amethyst-purple': {
+    topBg: 'linear-gradient(135deg, #7C3AED 0%, #A855F7 50%, #EC4899 100%)',
+    topRim: '#F5D0FE',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(168, 85, 247, 0.45), 0 4px 12px rgba(236, 72, 153, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(107, 33, 168, 0.28)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FDF4FF 72%, #F3E8FF 100%)',
+    botBorder: '#A855F7',
+    botShadow:
+      '0 12px 30px rgba(147, 51, 234, 0.24), 0 0 16px rgba(236, 72, 153, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#F5D0FE',
+    isLight: false,
+  },
+  'hot-pink': {
+    topBg: 'linear-gradient(135deg, #F43F5E 0%, #EC4899 52%, #FB923C 100%)',
+    topRim: '#FFE4E6',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(244, 63, 94, 0.44), 0 4px 12px rgba(236, 72, 153, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(157, 23, 77, 0.24)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF5F7 72%, #FFE4E6 100%)',
+    botBorder: '#EC4899',
+    botShadow:
+      '0 12px 30px rgba(236, 72, 153, 0.24), 0 0 16px rgba(251, 146, 60, 0.24), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FBCFE8',
+    isLight: false,
+  },
+  'vivid-yellow-dark': {
+    topBg: 'linear-gradient(180deg, #FEF08A 0%, #FACC15 55%, #EAB308 100%)',
+    topRim: '#FFFFFF',
+    topShadow:
+      '0 0 0 2.5px rgba(9, 9, 11, 0.95), 0 12px 26px rgba(250, 204, 21, 0.42), 0 4px 12px rgba(234, 179, 8, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.78), inset 0 -2px 4px rgba(161, 98, 7, 0.24)',
+    botBg: 'linear-gradient(180deg, #18181B 0%, #09090B 100%)',
+    botBorder: '#FACC15',
+    botShadow:
+      '0 14px 32px rgba(0, 0, 0, 0.54), 0 0 16px rgba(250, 204, 21, 0.32), inset 0 1px 0 rgba(254, 240, 138, 0.22)',
+    chevronColor: '#09090B',
+    isLight: true,
+  },
+  'champagne-gold': {
+    topBg: 'linear-gradient(135deg, #FCD34D 0%, #F59E0B 55%, #D97706 100%)',
+    topRim: '#FFFBEB',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 10px 24px rgba(217, 119, 6, 0.38), 0 4px 12px rgba(245, 158, 11, 0.30), inset 0 1.5px 2px rgba(255, 255, 255, 0.68), inset 0 -2px 5px rgba(146, 64, 14, 0.24)',
+    botBg: 'linear-gradient(180deg, #FFFDF7 0%, #FEF9E7 72%, #FEF3C7 100%)',
+    botBorder: '#D97706',
+    botShadow:
+      '0 12px 30px rgba(120, 53, 15, 0.22), 0 0 14px rgba(245, 158, 11, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FFFBEB',
+    isLight: false,
+  },
+  'obsidian-gold': {
+    topBg: 'linear-gradient(135deg, #1E293B 0%, #0F172A 55%, #020617 100%)',
+    topRim: '#FDE047',
+    topShadow:
+      '0 0 0 2.5px rgba(250, 204, 21, 0.92), 0 12px 26px rgba(2, 6, 23, 0.56), 0 4px 14px rgba(245, 158, 11, 0.36), inset 0 1.5px 2px rgba(254, 240, 138, 0.48), inset 0 -3px 6px rgba(0, 0, 0, 0.55)',
+    botBg: 'linear-gradient(180deg, #111827 0%, #030712 100%)',
+    botBorder: '#F59E0B',
+    botShadow:
+      '0 14px 34px rgba(2, 6, 23, 0.58), 0 0 18px rgba(245, 158, 11, 0.36), inset 0 1px 0 rgba(254, 240, 138, 0.24)',
+    chevronColor: '#FDE047',
+    isLight: false,
+  },
+  'burgundy-gold': {
+    topBg: 'linear-gradient(135deg, #BE123C 0%, #9F1239 52%, #7F1D1D 100%)',
+    topRim: '#FDE68A',
+    topShadow:
+      '0 0 0 2.5px rgba(253, 230, 138, 0.88), 0 12px 26px rgba(76, 5, 25, 0.52), 0 4px 12px rgba(245, 158, 11, 0.28), inset 0 1.5px 2px rgba(254, 243, 199, 0.45), inset 0 -3px 6px rgba(59, 7, 20, 0.45)',
+    botBg: 'linear-gradient(180deg, #5B0D22 0%, #3B0714 100%)',
+    botBorder: '#F59E0B',
+    botShadow:
+      '0 14px 32px rgba(59, 7, 20, 0.54), 0 0 16px rgba(245, 158, 11, 0.28), inset 0 1px 0 rgba(253, 230, 138, 0.22)',
+    chevronColor: '#FDE047',
+    isLight: false,
+  },
+  'cyan-teal': {
+    topBg: 'linear-gradient(135deg, #0284C7 0%, #06B6D4 52%, #22D3EE 100%)',
+    topRim: '#CFFAFE',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(6, 182, 212, 0.42), 0 4px 12px rgba(2, 132, 199, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -2px 5px rgba(14, 116, 144, 0.26)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #ECFEFF 72%, #CFFAFE 100%)',
+    botBorder: '#06B6D4',
+    botShadow:
+      '0 12px 30px rgba(8, 145, 178, 0.24), 0 0 16px rgba(34, 211, 238, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#CFFAFE',
     isLight: false,
   },
   'minimal-white': {
@@ -241,42 +401,6 @@ const PILL_THEMES: Record<string, PillTheme> = {
     chevronColor: '#B45309',
     isLight: true,
   },
-  'amber-gold': {
-    topBg: 'linear-gradient(180deg, #F59E0B 0%, #D97706 52%, #92400E 100%)',
-    topRim: '#FDE68A',
-    topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(67, 20, 7, 0.36), 0 4px 12px rgba(217, 119, 6, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.52), inset 0 -3px 6px rgba(67, 20, 7, 0.42)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFDF7 72%, #FEF3C7 100%)',
-    botBorder: '#D97706',
-    botShadow:
-      '0 12px 30px rgba(67, 20, 7, 0.28), 0 0 14px rgba(245, 158, 11, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#FEF3C7',
-    isLight: false,
-  },
-  'crimson-red': {
-    topBg: 'linear-gradient(180deg, #EF4444 0%, #DC2626 52%, #991B1B 100%)',
-    topRim: '#FECACA',
-    topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(69, 10, 10, 0.36), 0 4px 12px rgba(220, 38, 38, 0.30), inset 0 1.5px 2px rgba(255, 255, 255, 0.5), inset 0 -3px 6px rgba(69, 10, 10, 0.42)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF8F8 72%, #FEE2E2 100%)',
-    botBorder: '#DC2626',
-    botShadow:
-      '0 12px 30px rgba(69, 10, 10, 0.28), 0 0 14px rgba(239, 68, 68, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#FDE68A',
-    isLight: false,
-  },
-  'cyan-teal': {
-    topBg: 'linear-gradient(180deg, #06B6D4 0%, #0891B2 52%, #155E75 100%)',
-    topRim: '#A5F3FC',
-    topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(8, 51, 68, 0.36), 0 4px 12px rgba(8, 145, 178, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.52), inset 0 -3px 6px rgba(8, 51, 68, 0.42)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F0FDFA 72%, #CCFBF1 100%)',
-    botBorder: '#0891B2',
-    botShadow:
-      '0 12px 30px rgba(8, 51, 68, 0.28), 0 0 14px rgba(6, 182, 212, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#CFFAFE',
-    isLight: false,
-  },
   'slate-dark': {
     topBg: 'linear-gradient(180deg, #334155 0%, #1E293B 54%, #090D16 100%)',
     topRim: '#94A3B8',
@@ -287,42 +411,6 @@ const PILL_THEMES: Record<string, PillTheme> = {
     botShadow:
       '0 12px 30px rgba(2, 6, 23, 0.34), 0 0 12px rgba(15, 23, 42, 0.22), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
     chevronColor: '#38BDF8',
-    isLight: false,
-  },
-  'obsidian-gold': {
-    topBg: 'linear-gradient(180deg, #334155 0%, #111827 54%, #030712 100%)',
-    topRim: '#FACC15',
-    topShadow:
-      '0 0 0 2.5px rgba(15, 23, 42, 0.92), 0 10px 24px rgba(2, 6, 23, 0.58), 0 4px 12px rgba(250, 204, 21, 0.28), inset 0 1.5px 2px rgba(254, 240, 138, 0.42), inset 0 -3px 6px rgba(0, 0, 0, 0.6)',
-    botBg: 'linear-gradient(180deg, #1E293B 0%, #0F172A 100%)',
-    botBorder: '#F59E0B',
-    botShadow:
-      '0 14px 32px rgba(2, 6, 23, 0.58), 0 0 16px rgba(245, 158, 11, 0.35), inset 0 1px 0 rgba(254, 240, 138, 0.22)',
-    chevronColor: '#FACC15',
-    isLight: false,
-  },
-  'amethyst-purple': {
-    topBg: 'linear-gradient(180deg, #A855F7 0%, #7C3AED 52%, #4C1D95 100%)',
-    topRim: '#E9D5FF',
-    topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(46, 16, 101, 0.36), 0 4px 12px rgba(124, 58, 237, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.52), inset 0 -3px 6px rgba(34, 10, 78, 0.42)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FAF5FF 72%, #F3E8FF 100%)',
-    botBorder: '#7C3AED',
-    botShadow:
-      '0 12px 30px rgba(46, 16, 101, 0.28), 0 0 14px rgba(139, 92, 246, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#E9D5FF',
-    isLight: false,
-  },
-  'hot-pink': {
-    topBg: 'linear-gradient(180deg, #F43F5E 0%, #DB2777 52%, #831843 100%)',
-    topRim: '#FBCFE8',
-    topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(80, 7, 36, 0.36), 0 4px 12px rgba(219, 39, 119, 0.30), inset 0 1.5px 2px rgba(255, 255, 255, 0.52), inset 0 -3px 6px rgba(60, 5, 28, 0.42)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF5F9 72%, #FCE7F3 100%)',
-    botBorder: '#DB2777',
-    botShadow:
-      '0 12px 30px rgba(80, 7, 36, 0.28), 0 0 14px rgba(236, 72, 153, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#FBCFE8',
     isLight: false,
   },
 };
@@ -670,8 +758,12 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
         (presetThemeDef !== undefined && curBg === presetThemeDef.cardBg.toUpperCase()));
     const botRadius = Math.max(20, Math.round(Math.min(28, Math.max(20, layer.cardRadius || 24)) * u));
     const botBorderW = Math.max(2, Math.round(Math.min(3, Math.max(2, layer.cardBorderWidth || 2.5)) * u));
+    const isDarkManagedPill =
+      layer.pillTheme === 'obsidian-gold' ||
+      layer.pillTheme === 'vivid-yellow-dark' ||
+      layer.pillTheme === 'burgundy-gold';
     const bodyBaseColor =
-      isThemeManagedBg && layer.pillTheme === 'obsidian-gold' && (layer.textColor || '').toUpperCase() === '#0B1F65'
+      isThemeManagedBg && isDarkManagedPill && (layer.textColor || '').toUpperCase() === '#0B1F65'
         ? '#F8FAFC'
         : layer.textColor;
 

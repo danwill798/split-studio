@@ -74,35 +74,39 @@ export const MediaHealthButton: React.FC = () => {
   return (
     <div style={{ position: 'relative', display: 'inline-flex' }}>
       <button
+        type="button"
         onClick={() => openDialog('relinkMedia')}
-        className="ghost"
+        className="tb-btn"
         style={{
-          height: 28,
-          padding: bad ? '0 8px' : 0,
-          width: bad ? undefined : 28,
-          borderRadius: 5,
-          color: bad ? '#fecaca' : '#64748b',
-          background: bad ? 'rgba(239, 68, 68, 0.18)' : 'rgba(255, 255, 255, 0.04)',
-          border: bad ? '1px solid rgba(239, 68, 68, 0.55)' : '1px solid rgba(255, 255, 255, 0.09)',
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          gap: 4,
-          fontSize: 11,
-          fontWeight: 700,
-          cursor: 'pointer',
-          whiteSpace: 'nowrap',
+          padding: '0 9px',
+          color: bad ? '#fecaca' : '#cbd5e1',
+          background: bad ? 'rgba(239, 68, 68, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+          borderColor: bad ? 'rgba(239, 68, 68, 0.55)' : 'rgba(255, 255, 255, 0.1)',
+          fontWeight: bad ? 700 : 600,
+          gap: 5,
         }}
         title={
           bad
             ? `⚠ ${missingFiles.length} 个素材文件 / ${missingFolders.length} 个挂载文件夹已失效（其中表格正在使用 ${missingRowFiles} 个）\n点击挂载新位置文件夹，一键重新关联`
             : checking
             ? '正在检测素材路径…'
-            : '素材路径全部有效 · 点击打开「素材重新关联」'
+            : '素材管理 · 全部素材路径有效，点击打开「素材重新关联」'
         }
       >
-        <Link2 size={13} />
-        {bad && <span>{missingRowFiles > 0 ? `${missingRowFiles} 失效` : `${missingTotal} 失效`}</span>}
+        <Link2 size={13} color={bad ? '#f87171' : '#94a3b8'} />
+        <span>{bad ? `${missingRowFiles > 0 ? missingRowFiles : missingTotal} 失效` : '素材'}</span>
+        {!bad && (
+          <span
+            aria-hidden="true"
+            style={{
+              width: 6,
+              height: 6,
+              borderRadius: '50%',
+              flexShrink: 0,
+              background: checking ? '#f59e0b' : 'rgba(16, 185, 129, 0.75)',
+            }}
+          />
+        )}
       </button>
       {autoNotice && (
         <div

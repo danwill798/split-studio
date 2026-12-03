@@ -8,8 +8,8 @@
  *
  * 本文件只放纯函数（前后端共用、可单测）。
  */
-import type { Preset, Layer, TextCardLayer } from './types.js';
-import { BUILTIN_PRESETS, isBuiltinPreset } from './defaults.js';
+import type { Preset, PresetStyleGroupId, Layer, TextCardLayer } from './types.js';
+import { BUILTIN_PRESETS, isBuiltinPreset, getPresetStyleGroupMeta } from './defaults.js';
 
 /** 属于「外观」的字段：样式模板只读写这些 */
 export const TEXT_STYLE_KEYS = [
@@ -67,6 +67,8 @@ export interface TextStyleTemplate {
   style: TextStyle;
   updatedAt: string;
   isBuiltin?: boolean;
+  styleGroup?: PresetStyleGroupId;
+  tags?: string[];
 }
 
 const clone = <T>(v: T): T => JSON.parse(JSON.stringify(v));
@@ -106,404 +108,412 @@ export function applyTextStyle(layer: TextCardLayer, style: TextStyle): TextCard
 }
 
 /**
- * VideoKit 风格经典动态字幕预设库 (8 款高频爆款排版样式)
+ * 精选文字外观样式模板库（现代设计感 + 多段流光渐变 + 磨砂玻璃 + 霓虹边框 + 电影羽化）
  */
 export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
   {
-    id: 'vk-sub-royal-blue',
-    name: '💙 深宝蓝纯色标题卡 (海外爆款同款)',
+    id: 'vk-grad-aurora-blue',
+    name: '极光宝蓝 · 多段流光渐变',
+    styleGroup: 'gradient',
+    tags: ['渐变', '蓝色', '边框'],
     isBuiltin: true,
     updatedAt: '2026-01-01T00:00:00.000Z',
     style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
       font: {
-        family: "'Roboto', 'Noto Sans SC', sans-serif",
-        size: 44,
-        weight: 700,
-        color: '#FFFFFF',
-        align: 'center',
-        lineHeight: 1.3,
-        letterSpacing: 0,
-      },
-      boxEnabled: true,
-      bgColor: '#161887',
-      bgOpacity: 1,
-      radius: 8,
-      paddingX: 48,
-      paddingY: 28,
-    },
-  },
-  {
-    id: 'vk-sub-tiktok-yellow',
-    name: '🔥 TikTok 爆款黄字粗黑',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Impact', 'Arial Black', sans-serif",
-        size: 54,
-        weight: 900,
-        color: '#FFD700',
-        align: 'center',
-        lineHeight: 1.25,
-        letterSpacing: 1,
-        shadows: [{ color: 'rgba(0,0,0,0.95)', blur: 14, x: 0, y: 4 }],
-      },
-      stroke: { width: 8, color: '#000000' },
-      boxEnabled: false,
-      bgOpacity: 0,
-    },
-  },
-  {
-    id: 'vk-sub-cyber-neon',
-    name: '⚡ 赛博霓虹发光 (Cyber Neon)',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Montserrat', sans-serif",
+        family: "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif",
         size: 46,
-        weight: 900,
-        color: '#38BDF8',
-        align: 'center',
-        lineHeight: 1.3,
-        shadows: [
-          { color: '#0284c7', blur: 20, x: 0, y: 0 },
-          { color: 'rgba(0,0,0,0.8)', blur: 10, x: 0, y: 3 },
-        ],
-      },
-      stroke: { width: 5, color: '#0F172A' },
-      boxEnabled: false,
-      bgOpacity: 0,
-    },
-  },
-  {
-    id: 'vk-sub-cinematic-serif',
-    name: '🎬 经典电影双语 (Cinematic Serif)',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Noto Serif SC', 'Playfair Display', serif",
-        size: 42,
-        weight: 700,
+        weight: 800,
         color: '#FFFFFF',
         align: 'center',
-        lineHeight: 1.35,
-        letterSpacing: 1.5,
-        shadows: [{ color: 'rgba(0,0,0,0.9)', blur: 16, x: 0, y: 4 }],
-      },
-      stroke: { width: 2, color: 'rgba(0,0,0,0.6)' },
-      boxEnabled: false,
-      bgOpacity: 0,
-    },
-  },
-  {
-    id: 'vk-sub-dark-pill',
-    name: '📱 胶囊气泡黑底 (Dark Pill)',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Noto Sans SC', 'Inter', sans-serif",
-        size: 40,
-        weight: 700,
-        color: '#FFFFFF',
-        align: 'center',
-        lineHeight: 1.3,
+        lineHeight: 1.28,
+        letterSpacing: 0,
+        shadows: [{ color: 'rgba(15, 23, 42, 0.45)', blur: 8, x: 0, y: 3 }],
       },
       boxEnabled: true,
-      bgColor: '#000000',
+      bgColor: '#2563EB',
+      bgGradient: { type: 'linear', angle: 135, colors: ['#1E3A8A', '#2563EB', '#06B6D4'] },
       bgOpacity: 1,
-      radius: 20,
-      paddingX: 36,
-      paddingY: 16,
-      shadow: { color: 'rgba(0,0,0,0.4)', blur: 12, x: 0, y: 4 },
+      radius: 18,
+      paddingX: 48,
+      paddingY: 30,
+      stroke: { color: 'rgba(186, 230, 253, 0.48)', width: 2 },
+      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
-    id: 'vk-sub-breaking-news',
-    name: '💥 红白冲击新闻 (Breaking News)',
+    id: 'vk-grad-sunset-coral',
+    name: '炽焰暖阳 · 琥珀珊瑚渐变',
+    styleGroup: 'gradient',
+    tags: ['渐变', '暖色', '边框'],
     isBuiltin: true,
     updatedAt: '2026-01-01T00:00:00.000Z',
     style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
       font: {
-        family: "'Arial Black', Impact, sans-serif",
+        family: "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif",
+        size: 46,
+        weight: 800,
+        color: '#FFFFFF',
+        align: 'center',
+        lineHeight: 1.28,
+        shadows: [{ color: 'rgba(67, 20, 7, 0.45)', blur: 8, x: 0, y: 3 }],
+      },
+      boxEnabled: true,
+      bgColor: '#EA580C',
+      bgGradient: { type: 'linear', angle: 135, colors: ['#C2410C', '#EA580C', '#F59E0B'] },
+      bgOpacity: 1,
+      radius: 18,
+      paddingX: 48,
+      paddingY: 30,
+      stroke: { color: 'rgba(254, 243, 199, 0.5)', width: 2 },
+      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
+    },
+  },
+  {
+    id: 'vk-grad-twilight-violet',
+    name: '暮光紫霓 · 紫粉流光渐变',
+    styleGroup: 'gradient',
+    tags: ['渐变', '紫色', '边框'],
+    isBuiltin: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
+      font: {
+        family: "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif",
+        size: 46,
+        weight: 800,
+        color: '#FFFFFF',
+        align: 'center',
+        lineHeight: 1.28,
+        shadows: [{ color: 'rgba(59, 7, 100, 0.5)', blur: 8, x: 0, y: 3 }],
+      },
+      boxEnabled: true,
+      bgColor: '#7C3AED',
+      bgGradient: { type: 'linear', angle: 135, colors: ['#3B0764', '#7C3AED', '#DB2777'] },
+      bgOpacity: 1,
+      radius: 18,
+      paddingX: 48,
+      paddingY: 30,
+      stroke: { color: 'rgba(245, 208, 254, 0.5)', width: 2 },
+      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
+    },
+  },
+  {
+    id: 'vk-grad-emerald-teal',
+    name: '翡翠极光 · 森绿薄荷渐变',
+    styleGroup: 'gradient',
+    tags: ['渐变', '绿色', '边框'],
+    isBuiltin: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
+      font: {
+        family: "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif",
+        size: 46,
+        weight: 800,
+        color: '#FFFFFF',
+        align: 'center',
+        lineHeight: 1.28,
+        shadows: [{ color: 'rgba(6, 78, 59, 0.45)', blur: 8, x: 0, y: 3 }],
+      },
+      boxEnabled: true,
+      bgColor: '#059669',
+      bgGradient: { type: 'linear', angle: 135, colors: ['#064E3B', '#059669', '#14B8A6'] },
+      bgOpacity: 1,
+      radius: 18,
+      paddingX: 48,
+      paddingY: 30,
+      stroke: { color: 'rgba(167, 243, 208, 0.48)', width: 2 },
+      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
+    },
+  },
+  {
+    id: 'vk-style-obsidian-gold',
+    name: '黑曜鎏金 · 罗马渐变金属字',
+    styleGroup: 'editorial-luxury',
+    tags: ['黑金', '衬线', '金属字', '边框'],
+    isBuiltin: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
+      font: {
+        family: "'Cinzel', 'Playfair Display', serif",
         size: 44,
-        weight: 900,
-        color: '#FFFFFF',
+        weight: 700,
+        color: '#FDE047',
         align: 'center',
-        lineHeight: 1.25,
+        lineHeight: 1.32,
+        letterSpacing: 1.2,
+        transform: 'uppercase',
+        gradient: { type: 'linear', angle: 180, colors: ['#FEF9C3', '#FDE047', '#CA8A04'] },
       },
       boxEnabled: true,
-      bgColor: '#DC2626',
+      bgColor: '#0B0E17',
+      bgGradient: { type: 'linear', angle: 155, colors: ['#0B0E17', '#171D30', '#0B0E17'] },
       bgOpacity: 1,
-      radius: 6,
-      paddingX: 40,
-      paddingY: 18,
-      shadow: { color: 'rgba(0,0,0,0.5)', blur: 16, x: 0, y: 6 },
+      radius: 10,
+      paddingX: 48,
+      paddingY: 30,
+      stroke: { color: 'rgba(234, 179, 8, 0.7)', width: 3 },
+      borderSides: 'top-bottom',
+      shadow: { color: 'rgba(0, 0, 0, 0.42)', blur: 24, x: 0, y: 8 },
     },
   },
   {
-    id: 'vk-sub-podcast-minimal',
-    name: '🎙️ 现代质感播客 (Modern Podcast)',
+    id: 'vk-style-frosted-glass',
+    name: '冰透磨砂 · iOS 玻璃拟态',
+    styleGroup: 'glass-clean',
+    tags: ['毛玻璃', '暗底', '极简', '边框'],
     isBuiltin: true,
     updatedAt: '2026-01-01T00:00:00.000Z',
     style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
       font: {
-        family: "'Inter', 'Noto Sans SC', sans-serif",
-        size: 42,
-        weight: 600,
+        family: "'Bricolage Grotesque', 'Inter', sans-serif",
+        size: 46,
+        weight: 800,
+        color: '#FFFFFF',
+        align: 'center',
+        lineHeight: 1.28,
+        shadows: [{ color: 'rgba(0, 0, 0, 0.55)', blur: 10, x: 0, y: 3 }],
+      },
+      boxEnabled: true,
+      bgColor: '#0F172A',
+      bgOpacity: 0.54,
+      radius: 22,
+      paddingX: 48,
+      paddingY: 30,
+      backdropBlur: { enabled: true, amount: 20 },
+      stroke: { color: 'rgba(255, 255, 255, 0.38)', width: 2 },
+      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
+    },
+  },
+  {
+    id: 'vk-style-cinema-feather',
+    name: '电影羽化 · 暗幕柔光衬线横带',
+    styleGroup: 'viral-nobox',
+    tags: ['羽化', '深色', '衬线', '通栏'],
+    isBuiltin: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
+      font: {
+        family: "'Playfair Display', 'Noto Serif', serif",
+        size: 50,
+        weight: 700,
         color: '#F8FAFC',
         align: 'center',
         lineHeight: 1.3,
-        shadows: [{ color: 'rgba(0,0,0,0.7)', blur: 8, x: 0, y: 2 }],
-      },
-      boxEnabled: false,
-      bgOpacity: 0,
-    },
-  },
-  {
-    id: 'vk-sub-gold-vip',
-    name: '✨ 金光商务尊享 (Luxury Gold)',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Montserrat', sans-serif",
-        size: 44,
-        weight: 800,
-        color: '#F59E0B',
-        align: 'center',
-        lineHeight: 1.25,
-        shadows: [
-          { color: 'rgba(245, 158, 11, 0.45)', blur: 16, x: 0, y: 0 },
-          { color: 'rgba(0,0,0,0.85)', blur: 10, x: 0, y: 3 },
-        ],
-      },
-      stroke: { width: 3, color: '#1E1B4B' },
-      boxEnabled: false,
-      bgOpacity: 0,
-    },
-  },
-  {
-    id: 'vk-sub-clean-contrast',
-    name: '🖤 纯黑衬底极简 (Clean Contrast)',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Noto Sans SC', sans-serif",
-        size: 38,
-        weight: 700,
-        color: '#FFFFFF',
-        align: 'center',
-        lineHeight: 1.25,
+        shadows: [{ color: 'rgba(0, 0, 0, 0.9)', blur: 16, x: 0, y: 4 }],
       },
       boxEnabled: true,
-      bgColor: '#111827',
-      bgOpacity: 1,
-      radius: 4,
-      paddingX: 30,
-      paddingY: 12,
-    },
-  },
-  {
-    id: 'vk-sub-burgundy-border',
-    name: '🍷 白底酒红圆角边框 (海外热播问答卡)',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Montserrat', 'Arial Black', 'Microsoft YaHei', sans-serif",
-        size: 46,
-        weight: 900,
-        color: '#851414',
-        align: 'center',
-        lineHeight: 1.25,
-        letterSpacing: 0,
-        transform: 'uppercase',
-      },
-      boxEnabled: true,
-      bgColor: '#FFFFFF',
-      bgOpacity: 1,
-      radius: 28,
-      paddingX: 44,
-      paddingY: 28,
-      stroke: { width: 6, color: '#851414' },
-      borderSides: 'all',
-      borderStyle: 'solid',
-      borderOpacity: 1,
-      shadow: { color: 'rgba(0, 0, 0, 0.35)', blur: 20, x: 0, y: 8 },
+      bgColor: '#050814',
+      bgOpacity: 0.88,
+      radius: 0,
+      paddingX: 60,
+      paddingY: 48,
+      padTop: 48,
+      padBottom: 48,
+      feather: { enabled: true, dir: 'top-bottom', start: 54, end: 100 },
     },
   },
   {
     id: 'vk-sub-neon-cyan-pink',
-    name: '🌈 纯白底·霓虹青蓝玫红渐变边框 (爆款问答卡)',
+    name: '流光霓虹框 · 青蓝玫红渐变边',
+    styleGroup: 'solid-border',
+    tags: ['边框', '渐变边', '深色'],
     isBuiltin: true,
     updatedAt: '2026-01-01T00:00:00.000Z',
     style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
       font: {
-        family: "'Montserrat', 'Arial Black', sans-serif",
+        family: "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif",
         size: 46,
-        weight: 900,
-        color: '#161887',
+        weight: 800,
+        color: '#FFFFFF',
         align: 'center',
-        lineHeight: 1.25,
-        letterSpacing: 0,
-        transform: 'uppercase',
+        lineHeight: 1.28,
       },
       boxEnabled: true,
-      bgColor: '#FFFFFF',
-      bgOpacity: 1,
-      radius: 24,
-      paddingX: 44,
-      paddingY: 28,
-      stroke: { width: 5, color: '#00F2FE' },
-      borderGradient: { type: 'linear', angle: 135, colors: ['#00F2FE', '#EC4899'] },
-      borderGlow: true,
+      bgColor: '#0A0E1E',
+      bgOpacity: 0.92,
+      radius: 18,
+      paddingX: 48,
+      paddingY: 30,
+      stroke: { width: 4, color: '#38BDF8' },
+      borderGradient: { type: 'linear', angle: 135, colors: ['#38BDF8', '#818CF8', '#F472B6'] },
+      borderGlow: false,
       borderSides: 'all',
       borderStyle: 'solid',
       borderOpacity: 1,
     },
   },
   {
-    id: 'vk-sub-marquee-cyan-pink',
-    name: '⚡ 纯白底·霓虹流光跑马灯 (青蓝玫红动态边框)',
+    id: 'vk-style-editorial-left-bar',
+    name: '清透白卡 · 不对称切角左饰条',
+    styleGroup: 'glass-clean',
+    tags: ['亮底', '左饰条', '切角', '极简'],
     isBuiltin: true,
     updatedAt: '2026-01-01T00:00:00.000Z',
     style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
       font: {
-        family: "'Montserrat', 'Arial Black', sans-serif",
-        size: 46,
-        weight: 900,
-        color: '#161887',
-        align: 'center',
-        lineHeight: 1.25,
-        letterSpacing: 0,
-        transform: 'uppercase',
+        family: "'DM Sans', 'Montserrat', sans-serif",
+        size: 45,
+        weight: 800,
+        color: '#0F2557',
+        align: 'left',
+        lineHeight: 1.28,
       },
       boxEnabled: true,
-      bgColor: '#FFFFFF',
+      bgColor: '#EFF6FF',
+      bgGradient: { type: 'linear', angle: 135, colors: ['#FFFFFF', '#EFF6FF'] },
       bgOpacity: 1,
-      radius: 24,
-      paddingX: 44,
-      paddingY: 28,
-      stroke: { width: 5, color: '#00F2FE' },
-      borderGradient: { type: 'linear', angle: 135, colors: ['#00F2FE', '#EC4899'] },
-      borderGlow: true,
-      borderAnim: 'marquee',
-      borderAnimSpeed: 3.5,
-      borderSides: 'all',
-      borderStyle: 'solid',
-      borderOpacity: 1,
+      radius: 18,
+      radii: [8, 28, 28, 8],
+      paddingX: 48,
+      paddingY: 30,
+      padLeft: 82,
+      padRight: 44,
+      stroke: { color: '#BFDBFE', width: 2 },
+      deco: {
+        enabled: true,
+        position: 'left',
+        style: 'gradient',
+        align: 'center',
+        color: '#2563EB',
+        color2: '#06B6D4',
+        thickness: 12,
+        length: 0,
+        gap: 24,
+        opacity: 1,
+      },
+      shadow: { color: 'rgba(15, 23, 42, 0.34)', blur: 24, x: 0, y: 8 },
+    },
+  },
+  {
+    id: 'vk-style-wine-stitch',
+    name: '勃艮第丝绒 · 复古香槟缝线',
+    styleGroup: 'editorial-luxury',
+    tags: ['丝绒', '缝线', '衬线', '边框'],
+    isBuiltin: true,
+    updatedAt: '2026-01-01T00:00:00.000Z',
+    style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
+      font: {
+        family: "'Lora', 'Playfair Display', serif",
+        size: 46,
+        weight: 700,
+        color: '#FDF6E9',
+        align: 'center',
+        lineHeight: 1.3,
+      },
+      boxEnabled: true,
+      bgColor: '#5B0D22',
+      bgGradient: { type: 'linear', angle: 135, colors: ['#3B0714', '#6B1028', '#450A19'] },
+      bgOpacity: 1,
+      radius: 18,
+      paddingX: 48,
+      paddingY: 30,
+      stroke: { color: 'rgba(253, 230, 138, 0.48)', width: 2 },
+      stitchBorder: true,
+      stitchBorderColor: 'rgba(253, 230, 138, 0.65)',
+      shadow: { color: 'rgba(0, 0, 0, 0.36)', blur: 24, x: 0, y: 8 },
     },
   },
   {
     id: 'vk-grad-rose-sky',
-    name: '🌸 玫瑰粉→天蓝渐变 (#E889BD→#55B9E5)',
+    name: '粉蓝马卡龙 · 玫瑰粉天蓝渐变',
+    styleGroup: 'gradient',
+    tags: ['渐变', '粉色', '边框'],
     isBuiltin: true,
     updatedAt: '2026-01-01T00:00:00.000Z',
     style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
       font: {
-        family: "'Montserrat', 'Arial', sans-serif",
-        size: 48,
+        family: "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif",
+        size: 46,
         weight: 800,
         color: '#FFFFFF',
         align: 'center',
-        lineHeight: 1.25,
+        lineHeight: 1.28,
+        shadows: [{ color: 'rgba(15, 23, 42, 0.35)', blur: 8, x: 0, y: 2 }],
       },
       boxEnabled: true,
       bgColor: '#E889BD',
-      bgGradient: { type: 'linear', angle: 90, colors: ['#E889BD', '#55B9E5'] },
+      bgGradient: { type: 'linear', angle: 120, colors: ['#EC4899', '#A855F7', '#38BDF8'] },
       bgOpacity: 1,
       radius: 20,
       paddingX: 48,
-      paddingY: 32,
+      paddingY: 30,
+      stroke: { color: 'rgba(255, 255, 255, 0.42)', width: 2 },
+      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
-    id: 'vk-grad-lavender-sky',
-    name: '💜 香芋紫→天蓝渐变 (#A76CE5→#43B8E5)',
+    id: 'vk-style-inline-white',
+    name: 'Ins 连体纯白条 · 极简黑字无框',
+    styleGroup: 'inline-strip',
+    tags: ['连体', '无框', '亮底', 'Ins'],
     isBuiltin: true,
     updatedAt: '2026-01-01T00:00:00.000Z',
     style: {
+      sizing: 'autoHeight',
+      growFrom: 'center',
       font: {
-        family: "'Montserrat', 'Arial', sans-serif",
-        size: 48,
+        family: "'Bricolage Grotesque', 'DM Sans', sans-serif",
+        size: 46,
         weight: 800,
-        color: '#FFFFFF',
+        color: '#111827',
         align: 'center',
-        lineHeight: 1.25,
+        lineHeight: 1.42,
       },
-      boxEnabled: true,
-      bgColor: '#A76CE5',
-      bgGradient: { type: 'linear', angle: 90, colors: ['#A76CE5', '#43B8E5'] },
-      bgOpacity: 1,
-      radius: 20,
-      paddingX: 48,
-      paddingY: 32,
-    },
-  },
-  {
-    id: 'vk-grad-sapphire-teal',
-    name: '💎 宝石蓝→青绿渐变 (#477EDC→#39B8AD)',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Montserrat', 'Arial', sans-serif",
-        size: 48,
-        weight: 800,
+      boxEnabled: false,
+      bgColor: '#FFFFFF',
+      bgOpacity: 0,
+      radius: 18,
+      paddingX: 36,
+      paddingY: 18,
+      textBg: {
+        mode: 'inline-joined',
         color: '#FFFFFF',
-        align: 'center',
-        lineHeight: 1.25,
+        opacity: 0.98,
+        radius: 18,
+        padX: 28,
+        padY: 11,
+        padTop: 11,
+        padBottom: 11,
       },
-      boxEnabled: true,
-      bgColor: '#477EDC',
-      bgGradient: { type: 'linear', angle: 90, colors: ['#477EDC', '#39B8AD'] },
-      bgOpacity: 1,
-      radius: 20,
-      paddingX: 48,
-      paddingY: 32,
-    },
-  },
-  {
-    id: 'vk-grad-magenta-violet',
-    name: '🌺 玫红→紫罗兰渐变 (#E54C9C→#8147D5)',
-    isBuiltin: true,
-    updatedAt: '2026-01-01T00:00:00.000Z',
-    style: {
-      font: {
-        family: "'Montserrat', 'Arial', sans-serif",
-        size: 48,
-        weight: 800,
-        color: '#FFFFFF',
-        align: 'center',
-        lineHeight: 1.25,
-      },
-      boxEnabled: true,
-      bgColor: '#E54C9C',
-      bgGradient: { type: 'linear', angle: 90, colors: ['#E54C9C', '#8147D5'] },
-      bgOpacity: 1,
-      radius: 20,
-      paddingX: 48,
-      paddingY: 32,
     },
   },
 ];
 
-/** 内置文字样式：包含图层组模板样式 + VideoKit 经典字幕样式 */
+/** 内置文字样式：VideoKit 精选外观 + 全部官方预设主标题样式（排除悬浮小角标） */
 export const BUILTIN_TEXT_STYLES: TextStyleTemplate[] = [
   ...VIDEOKIT_SUBTITLE_STYLES,
   ...BUILTIN_PRESETS.flatMap((p) =>
     p.layers
-      .filter((l): l is TextCardLayer => l.type === 'textCard')
+      .filter((l): l is TextCardLayer => l.type === 'textCard' && l.slot !== 'eyebrow')
       .map((l) => ({
         id: `builtin-style-${p.id}-${l.id}`,
-        name: `${p.name} · ${l.name}`,
+        name: `${p.name.split(' + ')[0]} · ${l.name}`,
         style: extractTextStyle(l),
         updatedAt: p.updatedAt,
         isBuiltin: true,
+        styleGroup: p.styleGroup,
+        tags: p.tags,
       }))
   ),
 ];
@@ -628,6 +638,15 @@ export function extractPresetTokens(filterString: string): string[] {
  * - 适用布局标签 (layoutTag、中文如五格/双分屏/左右/三分屏/画中画/通用，以及 5格/2分屏/并排等常见同义词)
  * - 各图层内的关键文本（WhatsApp 电话号码、标题、说明文案、文字卡片等）
  */
+const BUILTIN_STYLE_GROUP_BY_ID = new Map<string, PresetStyleGroupId>(
+  BUILTIN_PRESETS.filter((p) => p.styleGroup).map((p) => [p.id, p.styleGroup!])
+);
+
+/** 获取预设所属的官方风格系列（若预设已设 styleGroup 直接返回，否则按官方预设 ID 补全） */
+export function getPresetStyleGroup(preset: Preset): PresetStyleGroupId | undefined {
+  return preset.styleGroup || BUILTIN_STYLE_GROUP_BY_ID.get(preset.id);
+}
+
 export function matchesPresetFilter(preset: Preset, filterString: string): boolean {
   const tokens = extractPresetTokens(filterString);
   if (tokens.length === 0) return true;
@@ -638,6 +657,10 @@ export function matchesPresetFilter(preset: Preset, filterString: string): boole
   const lMeta = getPresetLayoutMeta(preset);
   const lLabel = lMeta.label.toLowerCase();
   const lShort = lMeta.short.toLowerCase();
+  const sgId = getPresetStyleGroup(preset);
+  const sgMeta = getPresetStyleGroupMeta(sgId);
+  const sgSearch = sgMeta ? `${sgMeta.id} ${sgMeta.label} ${sgMeta.shortLabel}`.toLowerCase() : '';
+  const tagsSearch = Array.isArray(preset.tags) ? preset.tags.join(' ').toLowerCase() : '';
 
   // 提取各图层中的关键文本与号码（用于通过号码如 +43、文案关键词快速定位）
   let layerContent = '';
@@ -646,20 +669,23 @@ export function matchesPresetFilter(preset: Preset, filterString: string): boole
       if (!layer) continue;
       if (layer.type === 'waCard') {
         const w = layer as any;
-        if (w.phone) {
-          layerContent += ' ' + w.phone + ' ' + String(w.phone).replace(/[\s\-\+]/g, '');
+        const phoneStr = w.phones || w.phone;
+        if (phoneStr) {
+          layerContent += ' ' + phoneStr + ' ' + String(phoneStr).replace(/[\s\-\+]/g, '');
         }
         if (w.title) layerContent += ' ' + w.title;
         if (w.description) layerContent += ' ' + w.description;
+        if (w.defaultText) layerContent += ' ' + w.defaultText;
       } else if (layer.type === 'textCard') {
         const t = layer as any;
         if (t.text) layerContent += ' ' + t.text;
         if (t.richText) layerContent += ' ' + t.richText;
+        if (t.defaultText) layerContent += ' ' + t.defaultText;
       }
     }
   }
 
-  const fullSearchable = `${pName} ${pCat} ${pTag} ${lLabel} ${lShort} ${layerContent.toLowerCase()}`;
+  const fullSearchable = `${pName} ${pCat} ${pTag} ${lLabel} ${lShort} ${sgSearch} ${tagsSearch} ${layerContent.toLowerCase()}`;
 
   // 单个词项命中测试（含常用中英文布局别名与同义词扩展）
   const matchToken = (tok: string): boolean => {
@@ -773,6 +799,8 @@ export function parseTemplateFile(
       layers: clone(layers),
       updatedAt: now,
       category: typeof p.category === 'string' && p.category.trim() ? String(p.category).trim() : undefined,
+      styleGroup: typeof p.styleGroup === 'string' ? (p.styleGroup as PresetStyleGroupId) : undefined,
+      tags: Array.isArray(p.tags) ? p.tags.map((x) => String(x)).filter(Boolean) : undefined,
     });
   }
 

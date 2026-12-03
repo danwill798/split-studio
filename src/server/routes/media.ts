@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from 'fastify';
 import fs from 'fs';
 import path from 'path';
+import { isUnsafePathInput } from '../security.js';
 import { resourcesDir, userDataDir } from '../services/storage.js';
 
 const ALLOWED_SERVE_MEDIA_EXTS = new Set([
@@ -26,6 +27,7 @@ const ALLOWED_SERVE_MEDIA_EXTS = new Set([
   '.jpg',
   '.jpeg',
   '.png',
+  '.apng',
   '.webp',
   '.gif',
   '.bmp',
@@ -71,6 +73,8 @@ function getMimeType(filePath: string): string {
       return 'image/jpeg';
     case '.png':
       return 'image/png';
+    case '.apng':
+      return 'image/apng';
     case '.webp':
       return 'image/webp';
     case '.gif':
@@ -92,9 +96,10 @@ function getMimeType(filePath: string): string {
 }
 
 export function resolveMediaDiskPath(rawPath: string): string {
-  if (!rawPath) return rawPath;
+  if (!rawPath || isUnsafePathInput(rawPath)) return '';
   if (path.isAbsolute(rawPath) && fs.existsSync(rawPath)) {
-    return path.resolve(rawPath);
+    const abs = path.resolve(rawPath);
+    return /^(\\\\|\/\/)/.test(abs) ? '' : abs;
   }
 
   const userCandidate = path.resolve(userDataDir, rawPath);
@@ -119,7 +124,8 @@ export function resolveMediaDiskPath(rawPath: string): string {
     return resCandidate;
   }
 
-  return path.resolve(rawPath);
+  const fallback = path.resolve(rawPath);
+  return /^(\\\\|\/\/)/.test(fallback) ? '' : fallback;
 }
 
 export const mediaRoutes: FastifyPluginAsync = async (fastify) => {
@@ -128,9 +134,12 @@ export const mediaRoutes: FastifyPluginAsync = async (fastify) => {
     if (!rawPath) {
       return reply.status(400).send({ error: 'Missing path query parameter' });
     }
+    if (isUnsafePathInput(rawPath)) {
+      return reply.status(400).send({ error: 'Invalid or network UNC media path' });
+    }
 
     const resolved = resolveMediaDiskPath(rawPath);
-    if (!fs.existsSync(resolved)) {
+    if (!resolved || !fs.existsSync(resolved)) {
       return reply.status(404).send({ error: `File not found: ${resolved}` });
     }
 

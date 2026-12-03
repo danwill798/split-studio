@@ -79,6 +79,23 @@ function runCommand(cmd: string, args: string[], timeoutMs = 120000): Promise<{ 
 
 const MAX_DOWNLOAD_BYTES = 500 * 1024 * 1024;
 
+const ALLOWED_DOWNLOAD_HOSTS = new Set([
+  'www.gyan.dev',
+  'gyan.dev',
+  'github.com',
+  'objects.githubusercontent.com',
+  'release-assets.githubusercontent.com',
+  'codeload.github.com',
+  'ffmpeg.martin-riedl.de',
+]);
+
+function isAllowedDownloadHost(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (ALLOWED_DOWNLOAD_HOSTS.has(lower)) return true;
+  if (lower.endsWith('.gyan.dev') || lower.endsWith('.martin-riedl.de')) return true;
+  return false;
+}
+
 function isAllowedDownloadUrl(rawUrl: string, allowTestUrl: boolean): boolean {
   let u: URL;
   try {
@@ -86,7 +103,9 @@ function isAllowedDownloadUrl(rawUrl: string, allowTestUrl: boolean): boolean {
   } catch {
     return false;
   }
-  if (u.protocol === 'https:') return true;
+  if (u.protocol === 'https:') {
+    return allowTestUrl || isAllowedDownloadHost(u.hostname);
+  }
   if (
     allowTestUrl &&
     u.protocol === 'http:' &&
@@ -191,19 +210,46 @@ async function downloadFileWithProgress(
   });
 }
 
-async function assertSafeZipEntries(zipPath: string, listCmd: string, listArgs: string[]): Promise<void> {
-  try {
-    const listRes = await runCommand(listCmd, listArgs, 30000);
-    if (listRes.code !== 0) return;
-    for (const rawLine of listRes.stdout.split(/\r?\n/)) {
-      const entry = rawLine.trim();
-      if (!entry) continue;
-      if (/^([\\/]|[A-Za-z]:)/.test(entry) || entry.split(/[\\/]/).includes('..')) {
-        throw new Error(`检测到压缩包存在越界路径条目，已中止解压: ${entry}`);
+async function assertSafeZipEntries(
+  zipPath: string,
+  listCmd: string,
+  listArgs: string[],
+  verboseArgs?: string[]
+): Promise<void> {
+  const listRes = await runCommand(listCmd, listArgs, 30000);
+  if (listRes.code !== 0) {
+    throw new Error(
+      `压缩包目录结构预检失败 (exit ${listRes.code})，已中止解压: ${listRes.stderr.slice(0, 200)}`
+    );
+  }
+  let entryCount = 0;
+  for (const rawLine of listRes.stdout.split(/\r?\n/)) {
+    const entry = rawLine.trim();
+    if (!entry) continue;
+    entryCount++;
+    if (
+      /[\x00-\x1F]/.test(entry) ||
+      /^([\\/]|[A-Za-z]:)/.test(entry) ||
+      entry.split(/[\\/]/).includes('..')
+    ) {
+      throw new Error(`检测到压缩包存在越界或非法路径条目，已中止解压: ${entry}`);
+    }
+  }
+  if (entryCount === 0) {
+    throw new Error('压缩包内容为空或格式损坏，已中止解压');
+  }
+
+  if (verboseArgs) {
+    const verboseRes = await runCommand(listCmd, verboseArgs, 30000);
+    if (verboseRes.code !== 0) {
+      throw new Error(`压缩包条目权限预检失败 (exit ${verboseRes.code})，已中止解压`);
+    }
+    for (const rawLine of verboseRes.stdout.split(/\r?\n/)) {
+      const trimmed = rawLine.trim();
+      if (/^[lh][rwxst-]{9}\b/i.test(trimmed)) {
+        throw new Error('检测到压缩包内包含符号链接或硬链接条目，已拒绝解压');
       }
     }
-  } catch (err) {
-    if ((err as Error).message.includes('越界路径条目')) throw err;
   }
 }
 
@@ -222,13 +268,13 @@ async function extractZip(zipPath: string, destDir: string): Promise<void> {
     const tarCmd = fs.existsSync(tarExe) ? tarExe : 'tar';
     const psCmd = fs.existsSync(psExe) ? psExe : 'powershell.exe';
 
-    await assertSafeZipEntries(zipPath, tarCmd, ['-tf', zipPath]);
+    await assertSafeZipEntries(zipPath, tarCmd, ['-tf', zipPath], ['-tvf', zipPath]);
 
     try {
       const tarRes = await runCommand(tarCmd, ['-xf', zipPath, '-C', destDir], 180000);
       if (tarRes.code === 0) return;
     } catch {
-      // fallback to PowerShell Expand-Archive
+      // fallback to PowerShell Expand-Archive (entries already verified above)
     }
     const escapedZip = zipPath.replace(/'/g, "''");
     const escapedDest = destDir.replace(/'/g, "''");
@@ -247,7 +293,7 @@ async function extractZip(zipPath: string, destDir: string): Promise<void> {
     return;
   }
 
-  await assertSafeZipEntries(zipPath, '/usr/bin/unzip', ['-Z1', zipPath]);
+  await assertSafeZipEntries(zipPath, '/usr/bin/unzip', ['-Z1', zipPath], ['-Z', '-l', zipPath]);
   const unzipRes = await runCommand('/usr/bin/unzip', ['-o', zipPath, '-d', destDir], 180000);
   if (unzipRes.code !== 0) {
     throw new Error(`解压压缩包失败: ${unzipRes.stderr || 'unzip failed'}`);

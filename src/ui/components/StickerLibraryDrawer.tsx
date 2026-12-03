@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Loader2, Search, Sparkles } from 'lucide-react';
 import { BUILTIN_STICKERS } from '../../shared/stickers.js';
 import * as api from '../api/index.js';
@@ -24,19 +24,19 @@ export interface StickerLibraryDrawerProps {
   onClose: () => void;
 }
 
-type LibraryTab = 'local' | 'fluent' | 'noto-anim' | 'iconify' | 'builtin';
+type LibraryTab = 'local' | 'fluent' | 'fluent-anim' | 'iconify' | 'builtin';
 
 const SOURCE_TABS: Array<{ id: LibraryTab; label: string; title: string }> = [
   { id: 'local', label: '📁 我的素材', title: '挂载本地文件夹，常用贴纸 / 角标 / 透明视频一键调用（所有项目共享）' },
-  { id: 'fluent', label: '😀 Fluent', title: '微软 Fluent Emoji（MIT 协议 · 离线可用 · 3100+ 款）' },
-  { id: 'noto-anim', label: '✨ 动态表情', title: 'Google Noto 官方 512px 透明 GIF 动图（CC BY 4.0）' },
-  { id: 'iconify', label: '🎨 开源图标', title: 'Iconify 开源白名单图标搜索（仅限 MIT / Apache-2.0 集合）' },
-  { id: 'builtin', label: '🏹 内置动效', title: '内置 3D 箭头 / 爆闪警报 / 点赞 / 社交贴纸' },
+  { id: 'fluent', label: '😀 Fluent', title: '微软 Fluent Emoji（MIT 协议 · 免署名商用 · 离线可用 · 3100+ 款）' },
+  { id: 'fluent-anim', label: '✨ 动态表情', title: '微软 Fluent 官方 3D 透明动态表情（MIT 协议 · 免费商用免署名）' },
+  { id: 'iconify', label: '🎨 开源图标', title: 'Iconify 开源白名单图标搜索（仅限 MIT / ISC / Apache-2.0 免署名集合）' },
+  { id: 'builtin', label: '🏹 内置动效', title: '内置 3D 箭头 / 爆闪警报 / 点赞 / 社交贴纸（自研零版权）' },
 ];
 
 const TAB_STORAGE_KEY = 'split-studio:sticker-drawer-tab';
 
-const NOTO_CATEGORIES = [
+const FLUENT_ANIM_CATEGORIES = [
   { key: 'all', label: '全部' },
   { key: 'emotion', label: '😭 情绪' },
   { key: 'faith', label: '🙏 祈祷爱心' },
@@ -50,7 +50,7 @@ const ICONIFY_PREFIX_FILTERS = [
   { key: 'fluent-emoji-flat', label: 'Fluent扁平' },
   { key: 'noto', label: 'Noto' },
   { key: 'lucide', label: 'Lucide' },
-  { key: 'solar', label: 'Solar' },
+  { key: 'ph', label: 'Phosphor' },
   { key: 'tabler', label: 'Tabler' },
 ] as const;
 
@@ -75,8 +75,9 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
 }) => {
   const [activeTab, setActiveTabRaw] = useState<LibraryTab>(() => {
     try {
-      const saved = localStorage.getItem(TAB_STORAGE_KEY) as LibraryTab | null;
-      if (saved && SOURCE_TABS.some((t) => t.id === saved)) return saved;
+      const saved = localStorage.getItem(TAB_STORAGE_KEY);
+      if (saved === 'noto-anim') return 'fluent-anim';
+      if (saved && SOURCE_TABS.some((t) => t.id === saved)) return saved as LibraryTab;
     } catch {
       // ignore
     }
@@ -92,19 +93,28 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
     }
   };
   const [query, setQuery] = useState('');
-  const [notoCategory, setNotoCategory] = useState<string>('all');
+  const [fluentAnimCategory, setFluentAnimCategory] = useState<string>('all');
   const [iconifyPrefix, setIconifyPrefix] = useState<string>('all');
   const [builtinCategory, setBuiltinCategory] = useState<string>('all');
 
   const [fluentItems, setFluentItems] = useState<api.FluentEmojiSearchItem[]>([]);
   const [fluentTotal, setFluentTotal] = useState(0);
-  const [notoItems, setNotoItems] = useState<api.NotoAnimatedSearchItem[]>([]);
+  const [fluentAnimItems, setFluentAnimItems] = useState<api.FluentAnimatedSearchItem[]>([]);
+  const [hoveredAnimId, setHoveredAnimId] = useState<string | null>(null);
+  const [animFailedIds, setAnimFailedIds] = useState<Record<string, boolean>>({});
+  const hoverTimerRef = useRef<number | null>(null);
   const [iconifyItems, setIconifyItems] = useState<api.IconifySearchItem[]>([]);
   const [iconifyOffline, setIconifyOffline] = useState(false);
 
   const [loadingList, setLoadingList] = useState(false);
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [errorMsg, setErrorMsg] = useState('');
+
+  useEffect(() => {
+    return () => {
+      if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+    };
+  }, []);
 
   // 拉取 Fluent Emoji（纯本地离线 JSON）
   useEffect(() => {
@@ -132,17 +142,17 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
     };
   }, [activeTab, query]);
 
-  // 拉取 Noto Animated Emoji 列表
+  // 拉取微软 Fluent Animated Emoji 列表（MIT 协议）
   useEffect(() => {
-    if (activeTab !== 'noto-anim') return;
+    if (activeTab !== 'fluent-anim') return;
     let cancelled = false;
     setLoadingList(true);
     setErrorMsg('');
     const timer = setTimeout(async () => {
       try {
-        const res = await api.listNotoAnimatedEmojis(query, notoCategory);
+        const res = await api.listFluentAnimatedEmojis(query, fluentAnimCategory);
         if (!cancelled) {
-          setNotoItems(res.items);
+          setFluentAnimItems(res.items);
         }
       } catch (err) {
         if (!cancelled) setErrorMsg(`加载动态表情列表失败：${(err as Error).message}`);
@@ -155,7 +165,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [activeTab, query, notoCategory]);
+  }, [activeTab, query, fluentAnimCategory]);
 
   // 拉取 Iconify 白名单图标（防抖 + 离线自动降级 Fluent）
   useEffect(() => {
@@ -220,12 +230,21 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
     }
   };
 
-  const handlePickNotoAnim = async (item: api.NotoAnimatedSearchItem) => {
+  const handlePickFluentAnim = async (item: api.FluentAnimatedSearchItem) => {
     if (busyKey) return;
-    setBusyKey(`noto:${item.codepoint}`);
+    setBusyKey(`fluent-anim:${item.id}`);
     setErrorMsg('');
     try {
-      const mat = await api.materializeNotoAnimatedEmoji(item.codepoint);
+      const mat = await api.materializeFluentAnimatedEmoji(item.id);
+      setFluentAnimItems((prev) =>
+        prev.map((it) => (it.id === item.id ? { ...it, cached: true } : it))
+      );
+      setAnimFailedIds((prev) => {
+        if (!prev[item.id]) return prev;
+        const next = { ...prev };
+        delete next[item.id];
+        return next;
+      });
       onAddSticker({
         name: `${item.zhName} ${item.emoji}`,
         src: mat.src,
@@ -270,8 +289,8 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
       ? query.trim()
         ? `匹配 ${fluentTotal} 款`
         : `${fluentTotal} 款可离线使用`
-      : activeTab === 'noto-anim'
-      ? `${notoItems.length} 款透明动图`
+      : activeTab === 'fluent-anim'
+      ? `${fluentAnimItems.length} 款 MIT 透明动图`
       : activeTab === 'iconify'
       ? `${iconifyItems.length} 款结果`
       : `${filteredBuiltin.length} 款内置`;
@@ -345,15 +364,15 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
       </div>
 
       {/* 子分类/合集筛选条 */}
-      {activeTab === 'noto-anim' && (
+      {activeTab === 'fluent-anim' && (
         <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap' }}>
-          {NOTO_CATEGORIES.map((c) => {
-            const isActive = notoCategory === c.key;
+          {FLUENT_ANIM_CATEGORIES.map((c) => {
+            const isActive = fluentAnimCategory === c.key;
             return (
               <button
                 key={c.key}
                 type="button"
-                onClick={() => setNotoCategory(c.key)}
+                onClick={() => setFluentAnimCategory(c.key)}
                 style={{
                   padding: '2px 7px',
                   fontSize: 10,
@@ -552,15 +571,28 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
           );
         })}
 
-        {!loadingList && activeTab === 'noto-anim' && notoItems.map((item) => {
-          const isBusy = busyKey === `noto:${item.codepoint}`;
+        {!loadingList && activeTab === 'fluent-anim' && fluentAnimItems.map((item) => {
+          const isBusy = busyKey === `fluent-anim:${item.id}`;
+          const showLiveAnim =
+            !animFailedIds[item.id] && (item.cached || hoveredAnimId === item.id || isBusy);
+          const imgSrc = showLiveAnim ? item.animPreviewUrl : item.staticPreviewUrl;
           return (
             <button
-              key={item.codepoint}
+              key={item.id}
               type="button"
               disabled={Boolean(busyKey)}
-              onClick={() => handlePickNotoAnim(item)}
-              title={`点击缓存并添加到画布：${item.zhName} (${item.name} · 512px 透明 GIF)`}
+              onClick={() => handlePickFluentAnim(item)}
+              onMouseEnter={() => {
+                if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+                hoverTimerRef.current = window.setTimeout(() => {
+                  setHoveredAnimId(item.id);
+                }, 220);
+              }}
+              onMouseLeave={() => {
+                if (hoverTimerRef.current) window.clearTimeout(hoverTimerRef.current);
+                setHoveredAnimId((prev) => (prev === item.id ? null : prev));
+              }}
+              title={`点击缓存并添加到画布：${item.zhName} (${item.name} · 微软 Fluent MIT 透明动图，悬停可预览动画)`}
               style={{
                 position: 'relative',
                 minWidth: 0,
@@ -588,12 +620,24 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
                   fontWeight: 700,
                 }}
               >
-                {item.cached ? '已存' : 'GIF'}
+                {item.cached ? '已存' : '动图'}
               </span>
               <img
-                src={item.previewUrl}
+                src={imgSrc}
                 alt={item.zhName}
                 loading="lazy"
+                onLoad={() => {
+                  if (showLiveAnim && !item.cached) {
+                    setFluentAnimItems((prev) =>
+                      prev.map((it) => (it.id === item.id ? { ...it, cached: true } : it))
+                    );
+                  }
+                }}
+                onError={() => {
+                  if (showLiveAnim) {
+                    setAnimFailedIds((prev) => ({ ...prev, [item.id]: true }));
+                  }
+                }}
                 style={{ width: 42, height: 42, objectFit: 'contain', pointerEvents: 'none' }}
               />
               <span
@@ -741,7 +785,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
 
         {!loadingList &&
           ((activeTab === 'fluent' && fluentItems.length === 0) ||
-            (activeTab === 'noto-anim' && notoItems.length === 0) ||
+            (activeTab === 'fluent-anim' && fluentAnimItems.length === 0) ||
             (activeTab === 'iconify' && iconifyItems.length === 0) ||
             (activeTab === 'builtin' && filteredBuiltin.length === 0)) && (
             <div style={{ gridColumn: '1 / -1', textAlign: 'center', padding: '18px 0', color: '#64748b', fontSize: 11 }}>
@@ -753,7 +797,7 @@ export const StickerLibraryDrawer: React.FC<StickerLibraryDrawerProps> = ({
 
       {/* 开源许可说明 */}
       <div style={{ fontSize: 9.5, color: '#64748b', lineHeight: 1.4, borderTop: '1px solid rgba(255,255,255,0.06)', paddingTop: 5 }}>
-        Fluent Emoji (MIT) · Iconify 白名单 (MIT/Apache-2.0) · Noto 动图 (CC BY 4.0) · 选用后自动缓存至本地
+        Fluent 静/动态表情 (MIT) · Iconify 白名单 (MIT/ISC/Apache-2.0) · 免费商用免署名 · 选用后自动缓存至本地
       </div>
     </div>
   );

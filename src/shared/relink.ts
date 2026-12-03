@@ -100,6 +100,11 @@ export function visitProjectMediaPaths(
         const n = v(r[key], 'file');
         if (n !== undefined) r[key] = n;
       }
+      for (const clip of row.longExtraClips || []) {
+        if (!clip) continue;
+        const n = v(clip.path, 'file');
+        if (n !== undefined) clip.path = n;
+      }
       for (const clip of row.shortExtraClips || []) {
         if (!clip) continue;
         const n = v(clip.path, 'file');

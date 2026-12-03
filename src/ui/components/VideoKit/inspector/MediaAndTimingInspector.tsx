@@ -7,7 +7,6 @@ import {
   IxRow,
   IxSection,
   IxSegmented,
-  IxSelect,
   IxSlider,
   IxSwitch,
 } from '../../inspector/ix.js';
@@ -36,8 +35,8 @@ export const MediaLayerInspector: React.FC<MediaLayerInspectorProps> = ({
   return (
     <IxSection
       id="lyr-media"
-      title="素材"
-      summary={`${typeTag} · ${mediaLayer.w}×${mediaLayer.h}`}
+      title="文件"
+      summary={`${typeTag} · ${Math.round(mediaLayer.w)}×${Math.round(mediaLayer.h)}`}
       defaultOpen={true}
     >
       <IxRow label="文件" title={mediaLayer.src || fileName}>
@@ -126,21 +125,6 @@ export const MediaLayerInspector: React.FC<MediaLayerInspectorProps> = ({
           垂直翻转
         </IxButton>
       </IxRow>
-
-      <IxRow label="混合模式">
-        <IxSelect
-          value={mediaLayer.blendMode || 'source-over'}
-          options={[
-            { label: '正常', value: 'source-over' },
-            { label: '滤色 (去黑底)', value: 'screen' },
-            { label: '正片叠底 (去白底)', value: 'multiply' },
-            { label: '叠加', value: 'overlay' },
-          ]}
-          onChange={(blendMode) =>
-            onUpdate({ blendMode: blendMode as MediaLayer['blendMode'] })
-          }
-        />
-      </IxRow>
     </IxSection>
   );
 };
@@ -164,7 +148,7 @@ export const TimingInspector: React.FC<TimingInspectorProps> = ({
   const summary = isToEnd ? `${curStart}s→结尾` : `${curStart}–${curEnd}s`;
 
   return (
-    <IxSection id="lyr-time" title="时间与动画" summary={summary} defaultOpen={false}>
+    <IxSection id="lyr-time" title="时间" summary={summary} defaultOpen={false}>
       <IxRow label="至结尾" title="持续显示至视频结尾">
         <IxSwitch
           checked={isToEnd}
@@ -204,28 +188,6 @@ export const TimingInspector: React.FC<TimingInspectorProps> = ({
         unit="s"
         disabled={isToEnd}
         onChange={(end) => onUpdate({ end: Math.max(curStart + 0.1, end) })}
-      />
-
-      <IxSlider
-        label="淡入"
-        value={Number((selectedLayer.fadeIn ?? 0).toFixed(1))}
-        min={0}
-        max={3}
-        step={0.1}
-        defaultValue={0}
-        unit="s"
-        onChange={(fadeIn) => onUpdate({ fadeIn: Math.max(0, fadeIn) })}
-      />
-
-      <IxSlider
-        label="淡出"
-        value={Number((selectedLayer.fadeOut ?? 0).toFixed(1))}
-        min={0}
-        max={3}
-        step={0.1}
-        defaultValue={0}
-        unit="s"
-        onChange={(fadeOut) => onUpdate({ fadeOut: Math.max(0, fadeOut) })}
       />
     </IxSection>
   );

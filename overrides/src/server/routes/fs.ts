@@ -3,6 +3,14 @@ import { spawn } from 'child_process';
 import fs from 'fs';
 import path from 'path';
 import os from 'os';
+import { isUnsafePathInput } from '../security.js';
+
+function isSafeSingleEntryName(name: unknown): name is string {
+  if (typeof name !== 'string') return false;
+  const trimmed = name.trim();
+  if (!trimmed || trimmed === '.' || trimmed === '..') return false;
+  return !/[\\/:*?"<>|\x00-\x1F]/.test(trimmed);
+}
 
 function naturalSort(a: string, b: string): number {
   return a.localeCompare(b, undefined, { numeric: true, sensitivity: 'base' });
@@ -18,6 +26,7 @@ const DEFAULT_MEDIA_EXTS = [
   '.jpg',
   '.jpeg',
   '.png',
+  '.apng',
   '.webp',
   '.gif',
   '.bmp',
@@ -89,8 +98,14 @@ export function excludeFileOnDisk(
   if (!filePath || typeof filePath !== 'string') {
     throw new Error('缺少 filePath 参数');
   }
+  if (isUnsafePathInput(filePath)) {
+    throw new Error('不允许操作网络共享路径 (UNC) 或非法文件路径');
+  }
 
   const resolved = path.resolve(filePath);
+  if (isUnsafePathInput(resolved)) {
+    throw new Error('不允许操作网络共享路径 (UNC)');
+  }
   const extLower = path.extname(resolved).toLowerCase();
   if (!EXCLUDABLE_MEDIA_EXTS.has(extLower)) {
     throw new Error(`仅允许排除音视频或图片素材文件，拒绝操作: ${extLower || '(无后缀)'}`);
@@ -273,8 +288,14 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       if (!dir) {
         return reply.status(400).send({ error: 'Missing dir parameter' });
       }
+      if (isUnsafePathInput(dir)) {
+        return reply.status(400).send({ error: 'Invalid or network UNC directory path' });
+      }
 
       const resolved = path.resolve(dir);
+      if (isUnsafePathInput(resolved)) {
+        return reply.status(400).send({ error: 'Network UNC directory paths are not allowed' });
+      }
       if (!fs.existsSync(resolved)) {
         return reply.status(404).send({ error: `Path not found: ${resolved}` });
       }
@@ -357,9 +378,9 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
 
       for (const raw of rawPaths) {
         const cleaned = String(raw || '').trim().replace(/^["']|["']$/g, '');
-        if (!cleaned) continue;
+        if (!cleaned || isUnsafePathInput(cleaned)) continue;
         const resolved = path.resolve(cleaned);
-        if (!fs.existsSync(resolved)) continue;
+        if (isUnsafePathInput(resolved) || !fs.existsSync(resolved)) continue;
 
         try {
           const st = fs.statSync(resolved);
@@ -421,18 +442,25 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       exts?: string[];
     };
   }>('/api/fs/resolve-dropped', async (req) => {
-    const reqFolders = Array.isArray(req.body?.folders) ? req.body.folders : [];
-    const reqFiles = Array.isArray(req.body?.files) ? req.body.files : [];
+    const reqFolders = (Array.isArray(req.body?.folders) ? req.body.folders : []).filter(
+      (f) => f && isSafeSingleEntryName(f.name)
+    );
+    const reqFiles = (Array.isArray(req.body?.files) ? req.body.files : []).filter(
+      (f) => f && isSafeSingleEntryName(f.name) && typeof f.size === 'number'
+    );
     const hintDirs = Array.isArray(req.body?.hintDirs) ? req.body.hintDirs : [];
-    const exts = req.body?.exts || DEFAULT_MEDIA_EXTS;
-    const allowedExts = new Set(exts.map((e) => e.toLowerCase()));
+    const exts = Array.isArray(req.body?.exts)
+      ? req.body.exts.filter((e) => typeof e === 'string' && EXCLUDABLE_MEDIA_EXTS.has(e.toLowerCase()))
+      : DEFAULT_MEDIA_EXTS;
+    const allowedExts = new Set((exts.length > 0 ? exts : DEFAULT_MEDIA_EXTS).map((e) => e.toLowerCase()));
 
     const candidateRoots: string[] = [];
     const seenRoots = new Set<string>();
     const addRoot = (p: string) => {
-      if (!p) return;
+      if (!p || isUnsafePathInput(p)) return;
       try {
         const norm = path.resolve(p);
+        if (isUnsafePathInput(norm)) return;
         const key = norm.toLowerCase();
         if (!seenRoots.has(key) && fs.existsSync(norm) && fs.statSync(norm).isDirectory()) {
           seenRoots.add(key);
@@ -454,9 +482,10 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     }
 
     for (const h of hintDirs) {
-      if (!h) continue;
+      if (!h || isUnsafePathInput(h)) continue;
       try {
         const resolved = path.resolve(h);
+        if (isUnsafePathInput(resolved)) continue;
         const st = fs.existsSync(resolved) ? fs.statSync(resolved) : null;
         const dir = st
           ? st.isDirectory()
@@ -619,7 +648,9 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       for (const f of files) allFilesSet.add(f);
     }
 
-    const validLooseFiles = resolvedFilePaths.filter((p): p is string => Boolean(p));
+    const validLooseFiles = resolvedFilePaths.filter(
+      (p): p is string => typeof p === 'string' && p.length > 0 && allowedExts.has(path.extname(p).toLowerCase())
+    );
     if (validLooseFiles.length > 0) {
       validLooseFiles.sort(naturalSort);
       for (const f of validLooseFiles) allFilesSet.add(f);
@@ -705,8 +736,15 @@ $owner.Dispose()
     const missing: string[] = [];
     for (const p of paths) {
       if (typeof p !== 'string' || !p.trim()) continue;
+      if (isUnsafePathInput(p)) {
+        missing.push(p);
+        continue;
+      }
       try {
-        if (!fs.existsSync(p.trim())) missing.push(p);
+        const resolved = path.resolve(p.trim());
+        if (isUnsafePathInput(resolved) || !fs.existsSync(resolved)) {
+          missing.push(p);
+        }
       } catch {
         missing.push(p);
       }
@@ -719,7 +757,7 @@ $owner.Dispose()
     async (req) => {
       const roots = (Array.isArray(req.body?.roots) ? req.body.roots : [])
         .map((r) => String(r || '').trim().replace(/^["']|["']$/g, ''))
-        .filter(Boolean);
+        .filter((r) => Boolean(r) && !isUnsafePathInput(r));
       const wantFiles = new Set(
         (Array.isArray(req.body?.names) ? req.body.names : []).map((n) => String(n).toLowerCase())
       );
@@ -742,6 +780,7 @@ $owner.Dispose()
 
       for (const raw of roots) {
         const root = path.resolve(raw);
+        if (isUnsafePathInput(root)) continue;
         try {
           if (!fs.statSync(root).isDirectory()) continue;
         } catch {

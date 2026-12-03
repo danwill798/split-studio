@@ -32,7 +32,7 @@ type TaskTab = Project['tabs'][number];
 import { resolveMediaDiskPath } from '../routes/media.js';
 import { validateBinaryPath } from '../routes/settings.js';
 import { materializeFluentEmoji, searchFluentNames } from '../routes/stickers.js';
-import { safeJsonPath } from '../security.js';
+import { isUnsafePathInput, safeJsonPath } from '../security.js';
 import { probeFiles } from '../services/probe.js';
 import { emitProjectUpdated } from '../services/projectEvents.js';
 import { cacheDir, dataDir, getSettings, rootDir } from '../services/storage.js';
@@ -64,6 +64,7 @@ export interface McpToolDefinition {
 export interface McpRuntimeContext {
   projectsDir?: string;
   presetsDir?: string;
+  gridPresetsDir?: string;
   previewCacheDir?: string;
 }
 
@@ -71,6 +72,7 @@ function getDirs(ctx?: McpRuntimeContext) {
   return {
     projectsDir: ctx?.projectsDir || path.join(dataDir, 'projects'),
     presetsDir: ctx?.presetsDir || path.join(dataDir, 'presets'),
+    gridPresetsDir: ctx?.gridPresetsDir || path.join(dataDir, 'grid-presets'),
     previewCacheDir: ctx?.previewCacheDir || path.join(cacheDir, 'mcp-previews'),
   };
 }
@@ -88,6 +90,7 @@ function stripDangerousKeys(obj: Record<string, unknown>): Record<string, unknow
 
 const ALLOWED_MCP_MEDIA_EXTS = new Set([
   '.png',
+  '.apng',
   '.jpg',
   '.jpeg',
   '.webp',
@@ -303,12 +306,23 @@ function mergeFraming(base: Framing | undefined, patch: unknown): Framing | unde
   return next;
 }
 
+function sanitizeRowMediaSlotPath(raw: unknown): string | null {
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (isUnsafePathInput(trimmed)) {
+    throw new Error('素材路径不允许使用网络共享路径 (UNC) 或控制字符');
+  }
+  return trimmed;
+}
+
 function applyRowPatch(row: Row, patch: Record<string, unknown>): void {
-  if (typeof patch.longVideo === 'string' && patch.longVideo !== row.longVideo) {
-    row.longVideo = patch.longVideo;
+  const nextLong = sanitizeRowMediaSlotPath(patch.longVideo);
+  if (nextLong !== null && nextLong !== row.longVideo) {
+    row.longVideo = nextLong;
     row.duration = null;
-    if (patch.longVideo.trim()) {
-      const clean = cleanTitleFromFilename(patch.longVideo) || baseNameOf(patch.longVideo).replace(/\.[^.]+$/, '');
+    if (nextLong) {
+      const clean = cleanTitleFromFilename(nextLong) || baseNameOf(nextLong).replace(/\.[^.]+$/, '');
       if (clean) {
         if (patch.exportName === undefined) row.exportName = sanitizeFilename(clean);
         if (patch.title === undefined) {
@@ -318,12 +332,18 @@ function applyRowPatch(row: Row, patch: Record<string, unknown>): void {
       }
     }
   }
-  if (typeof patch.shortLoop === 'string') row.shortLoop = patch.shortLoop;
-  if (typeof patch.shortLoopRight === 'string') row.shortLoopRight = patch.shortLoopRight;
-  if (typeof patch.shortLoop3 === 'string') row.shortLoop3 = patch.shortLoop3;
-  if (typeof patch.shortLoop4 === 'string') row.shortLoop4 = patch.shortLoop4;
-  if (typeof patch.shortLoop5 === 'string') row.shortLoop5 = patch.shortLoop5;
-  if (typeof patch.bgm === 'string') row.bgm = patch.bgm;
+  const nextShortLoop = sanitizeRowMediaSlotPath(patch.shortLoop);
+  if (nextShortLoop !== null) row.shortLoop = nextShortLoop;
+  const nextShortRight = sanitizeRowMediaSlotPath(patch.shortLoopRight);
+  if (nextShortRight !== null) row.shortLoopRight = nextShortRight;
+  const nextShort3 = sanitizeRowMediaSlotPath(patch.shortLoop3);
+  if (nextShort3 !== null) row.shortLoop3 = nextShort3;
+  const nextShort4 = sanitizeRowMediaSlotPath(patch.shortLoop4);
+  if (nextShort4 !== null) row.shortLoop4 = nextShort4;
+  const nextShort5 = sanitizeRowMediaSlotPath(patch.shortLoop5);
+  if (nextShort5 !== null) row.shortLoop5 = nextShort5;
+  const nextBgm = sanitizeRowMediaSlotPath(patch.bgm);
+  if (nextBgm !== null) row.bgm = nextBgm;
 
   if (typeof patch.title === 'string') {
     row.texts = { ...row.texts, title: patch.title };
@@ -852,7 +872,7 @@ export async function callMcpTool(
   ctx?: McpRuntimeContext
 ): Promise<McpToolResult> {
   const args = rawArgs && typeof rawArgs === 'object' ? rawArgs : {};
-  const { projectsDir, presetsDir, previewCacheDir } = getDirs(ctx);
+  const { projectsDir, presetsDir, gridPresetsDir, previewCacheDir } = getDirs(ctx);
 
   try {
     switch (name) {
@@ -1540,16 +1560,32 @@ export async function callMcpTool(
 
       case 'list_presets': {
         const presets = loadAllPresets(presetsDir);
-        let customGridPresets: Array<{ id: string; name: string }> = [];
+        const gridPresetMap = new Map<string, { id: string; name: string }>();
+        const globalGridDir = gridPresetsDir;
+        if (fs.existsSync(globalGridDir)) {
+          for (const f of fs.readdirSync(globalGridDir).filter((x) => x.endsWith('.json'))) {
+            try {
+              const g = JSON.parse(fs.readFileSync(path.join(globalGridDir, f), 'utf8'));
+              if (g?.id && g?.name) gridPresetMap.set(String(g.id), { id: String(g.id), name: String(g.name) });
+            } catch {
+              // ignore malformed file
+            }
+          }
+        }
         try {
           const { project } = resolveProjectFile(
             projectsDir,
             typeof args.projectName === 'string' ? args.projectName : undefined
           );
-          customGridPresets = (project.customGridPresets || []).map((g) => ({ id: g.id, name: g.name }));
+          for (const g of project.customGridPresets || []) {
+            if (g?.id && !gridPresetMap.has(g.id)) {
+              gridPresetMap.set(g.id, { id: g.id, name: g.name });
+            }
+          }
         } catch {
           // optional
         }
+        const customGridPresets = Array.from(gridPresetMap.values());
         return jsonText({
           overlayPresets: presets.map((p) => ({
             id: p.id,
@@ -1576,8 +1612,8 @@ export async function callMcpTool(
           typeof args.rowId === 'string' ? args.rowId : undefined,
           typeof args.rowIndex === 'number' ? args.rowIndex : undefined
         );
-        if (!row.longVideo || !fs.existsSync(row.longVideo)) {
-          return errorResult(`主视频文件不存在或未设置，无法渲染预览帧：${row.longVideo || '(空)'}`);
+        if (!row.longVideo || isUnsafePathInput(row.longVideo) || !fs.existsSync(row.longVideo)) {
+          return errorResult(`主视频文件不存在、路径不安全或未设置，无法渲染预览帧：${row.longVideo || '(空)'}`);
         }
         const presets = loadAllPresets(presetsDir);
         const timeSec = typeof args.timeSec === 'number' && Number.isFinite(args.timeSec) ? args.timeSec : 1.0;
@@ -1704,7 +1740,7 @@ export async function callMcpTool(
           await Promise.all(
             slice.map(async (g, offset) => {
               const gIdx = startIdx + offset;
-              if (!g.repRow.longVideo || !fs.existsSync(g.repRow.longVideo)) return;
+              if (!g.repRow.longVideo || isUnsafePathInput(g.repRow.longVideo) || !fs.existsSync(g.repRow.longVideo)) return;
               try {
                 const out = await renderPreviewFrameJpeg(
                   g.repRow,
@@ -1871,6 +1907,9 @@ export async function callMcpTool(
           concurrency: settings.concurrency,
           includeIndex: settings.includeIndex,
           indexFormat: settings.indexFormat,
+          nameSource: settings.exportNameSource,
+          customPrefix: settings.exportNamePrefix,
+          includeLayoutTag: settings.exportIncludeLayoutTag,
           performanceMode: settings.performanceMode,
           videoQuality: settings.videoQuality,
           autoDateFolder: settings.autoDateFolder,

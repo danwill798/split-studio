@@ -246,6 +246,9 @@ interface AppStore {
   reloadLayerGroups: () => Promise<void>;
   saveLayerGroup: (tpl: LayerGroupTemplate) => Promise<LayerGroupTemplate>;
   deleteLayerGroup: (id: string) => Promise<void>;
+  /** 全局自定义画面布局模板（跨所有工程共享） */
+  customGridPresets: GridPreset[];
+  reloadGridPresets: () => Promise<void>;
   appendLayerGroupToRows: (rowIds: string[], tpl: LayerGroupTemplate) => number;
   /** 跨任务图层剪贴板（支持单个覆层或整组覆层在任意任务间原位复制粘贴） */
   layerClipboard: {
@@ -345,6 +348,7 @@ export const useStore = create<AppStore>()(
     presets: BUILTIN_PRESETS,
     textStyles: [],
     layerGroups: [],
+    customGridPresets: [],
     layerClipboard: null,
     probeMap: {},
     probingPaths: {},
@@ -626,12 +630,13 @@ export const useStore = create<AppStore>()(
       if (initInFlight) return initInFlight;
       initInFlight = (async () => {
       try {
-        const [settings, presetList, projectList, styleList, groupList] = await Promise.all([
+        const [settings, presetList, projectList, styleList, groupList, gridPresetList] = await Promise.all([
           api.fetchSettings(),
           api.fetchPresets(),
           api.fetchProjects(),
           api.fetchTextStyles().catch(() => [] as TextStyleTemplate[]),
           api.fetchLayerGroups().catch(() => [] as LayerGroupTemplate[]),
+          api.fetchGridPresets().catch(() => [] as GridPreset[]),
         ]);
 
         set((state) => {
@@ -641,6 +646,7 @@ export const useStore = create<AppStore>()(
           }
           state.textStyles = styleList;
           state.layerGroups = groupList;
+          state.customGridPresets = gridPresetList;
         });
 
         // 优先载入上次处于活跃状态的项目，或最新修改的项目
@@ -1138,6 +1144,17 @@ export const useStore = create<AppStore>()(
       scheduleAutoSave(get().saveProjectNow);
     },
 
+    reloadGridPresets: async () => {
+      try {
+        const list = await api.fetchGridPresets();
+        set((state) => {
+          state.customGridPresets = list;
+        });
+      } catch (err) {
+        console.error('Reload grid presets failed:', err);
+      }
+    },
+
     saveCustomGridPreset: (name, tree) => {
       const preset: GridPreset = {
         id: `grid-custom-${nanoid(6)}`,
@@ -1146,18 +1163,33 @@ export const useStore = create<AppStore>()(
         isBuiltin: false,
       };
       set((state) => {
+        state.customGridPresets = [
+          ...state.customGridPresets.filter((p) => p.id !== preset.id),
+          preset,
+        ];
         if (!state.project.customGridPresets) {
           state.project.customGridPresets = [];
         }
-        state.project.customGridPresets.push(preset);
+        state.project.customGridPresets = [
+          ...state.project.customGridPresets.filter((p) => p.id !== preset.id),
+          preset,
+        ];
+      });
+      void api.saveGridPreset(preset.id, preset).catch((err) => {
+        console.error('Save global grid preset failed:', err);
       });
       scheduleAutoSave(get().saveProjectNow);
     },
 
     deleteCustomGridPreset: (id) => {
       set((state) => {
-        if (!state.project.customGridPresets) return;
-        state.project.customGridPresets = state.project.customGridPresets.filter((p) => p.id !== id);
+        state.customGridPresets = state.customGridPresets.filter((p) => p.id !== id);
+        if (state.project.customGridPresets) {
+          state.project.customGridPresets = state.project.customGridPresets.filter((p) => p.id !== id);
+        }
+      });
+      void api.deleteGridPreset(id).catch((err) => {
+        console.error('Delete global grid preset failed:', err);
       });
       scheduleAutoSave(get().saveProjectNow);
     },
@@ -1165,18 +1197,47 @@ export const useStore = create<AppStore>()(
     renameCustomGridPreset: (id, name) => {
       const nextName = name.trim();
       if (!nextName) return;
+      let updatedPreset: GridPreset | null = null;
       set((state) => {
-        const target = state.project.customGridPresets?.find((p) => p.id === id);
-        if (target) target.name = nextName;
+        const gTarget = state.customGridPresets.find((p) => p.id === id);
+        if (gTarget) {
+          gTarget.name = nextName;
+          updatedPreset = JSON.parse(JSON.stringify(gTarget));
+        }
+        const pTarget = state.project.customGridPresets?.find((p) => p.id === id);
+        if (pTarget) {
+          pTarget.name = nextName;
+          if (!updatedPreset) updatedPreset = JSON.parse(JSON.stringify(pTarget));
+        }
       });
+      if (updatedPreset) {
+        void api.saveGridPreset(id, updatedPreset).catch((err) => {
+          console.error('Rename global grid preset failed:', err);
+        });
+      }
       scheduleAutoSave(get().saveProjectNow);
     },
 
     overwriteCustomGridPreset: (id, tree) => {
+      const clonedTree = JSON.parse(JSON.stringify(tree));
+      let updatedPreset: GridPreset | null = null;
       set((state) => {
-        const target = state.project.customGridPresets?.find((p) => p.id === id);
-        if (target) target.tree = JSON.parse(JSON.stringify(tree));
+        const gTarget = state.customGridPresets.find((p) => p.id === id);
+        if (gTarget) {
+          gTarget.tree = JSON.parse(JSON.stringify(clonedTree));
+          updatedPreset = JSON.parse(JSON.stringify(gTarget));
+        }
+        const pTarget = state.project.customGridPresets?.find((p) => p.id === id);
+        if (pTarget) {
+          pTarget.tree = JSON.parse(JSON.stringify(clonedTree));
+          if (!updatedPreset) updatedPreset = JSON.parse(JSON.stringify(pTarget));
+        }
       });
+      if (updatedPreset) {
+        void api.saveGridPreset(id, updatedPreset).catch((err) => {
+          console.error('Overwrite global grid preset failed:', err);
+        });
+      }
       scheduleAutoSave(get().saveProjectNow);
     },
 
