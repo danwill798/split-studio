@@ -76,6 +76,8 @@ function configureRuntimeEnv() {
   process.env.SPLIT_STUDIO_CACHE_DIR = cacheDir;
   process.env.SPLIT_STUDIO_EXE_DIR = exeDir;
   process.env.SPLIT_STUDIO_DEFAULT_OUTPUT_DIR = defaultOutputDir;
+  process.env.SPLIT_STUDIO_APP_VERSION = app.getVersion();
+  process.env.SPLIT_STUDIO_PACKAGED = isPackaged ? '1' : '0';
 
   return { isPackaged, resourcesDir, exeDir, userDataDir, cacheDir, defaultOutputDir };
 }
@@ -213,7 +215,8 @@ async function createApp() {
     height: 920,
     minWidth: 1100,
     minHeight: 720,
-    title: 'Split Studio - 批量上下分屏视频工具',
+    show: false,
+    title: `Split Studio v${app.getVersion()} - 批量上下分屏视频工具`,
     backgroundColor: '#090d16',
     autoHideMenuBar: true,
     ...(fs.existsSync(appIconPath) ? { icon: appIconPath } : {}),
@@ -224,6 +227,16 @@ async function createApp() {
       sandbox: true,
     },
   });
+
+  let shown = false;
+  const revealMaximized = () => {
+    if (shown || !mainWindow || mainWindow.isDestroyed()) return;
+    shown = true;
+    mainWindow.maximize();
+    mainWindow.show();
+  };
+  mainWindow.once('ready-to-show', revealMaximized);
+  setTimeout(revealMaximized, 4000);
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
 
@@ -237,8 +250,18 @@ async function createApp() {
     }
   });
 
-  mainWindow.webContents.on('will-navigate', (event) => {
-    event.preventDefault();
+  mainWindow.webContents.on('will-navigate', (event, url) => {
+    let isLocalApp = false;
+    if (typeof url === 'string' && boundOrigin) {
+      try {
+        isLocalApp = new URL(url).origin === boundOrigin;
+      } catch {
+        isLocalApp = false;
+      }
+    }
+    if (!isLocalApp) {
+      event.preventDefault();
+    }
   });
 
   await mainWindow.loadURL(boundOrigin);
@@ -322,6 +345,25 @@ ipcMain.handle('shell:openPath', async (event, targetPath) => {
     return 'Invalid or non-directory path';
   }
   return shell.openPath(resolved);
+});
+
+ipcMain.handle('app:openExternal', async (event, rawUrl) => {
+  if (!mainWindow || event.sender !== mainWindow.webContents) return false;
+  if (typeof rawUrl !== 'string' || rawUrl.length > 2048) return false;
+  try {
+    const parsed = new URL(rawUrl);
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.username || parsed.password) return false;
+    await shell.openExternal(parsed.toString());
+    return true;
+  } catch {
+    return false;
+  }
+});
+
+ipcMain.handle('app:relaunch', () => {
+  app.relaunch();
+  app.exit(0);
 });
 
 app.whenReady().then(createApp).catch((err) => {

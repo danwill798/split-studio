@@ -678,99 +678,6 @@ export const DuetStage: React.FC<DuetStageProps> = ({
             )}
           </div>
 
-          {/* 左右分界线拖动手柄 */}
-          <div
-            className="pv-win"
-            onPointerDown={handleDuetSplitPointerDown}
-            onPointerMove={handleDuetSplitPointerMove}
-            onPointerUp={handleDuetSplitPointerUp}
-            onMouseEnter={() => setDuetSplitHovered(true)}
-            onMouseLeave={() => setDuetSplitHovered(false)}
-            onDoubleClick={() => onUpdateRow(activeRow.id, { duetSplitX: 0.5 })}
-            style={{
-              position: 'absolute',
-              top: 0,
-              left: duetLeftW - 8,
-              width: 16,
-              height: '100%',
-              cursor: 'ew-resize',
-              zIndex: 42,
-              display: showGuides ? 'flex' : 'none',
-              alignItems: 'center',
-              justifyContent: 'center',
-              userSelect: 'none',
-            }}
-            title="左右拖动调整两视频分割比例，双击50%均分"
-          >
-            <div
-              style={{
-                width: isDraggingDuetSplit ? 3 : duetSplitHovered ? 2.5 : 2,
-                height: '100%',
-                background: isDraggingDuetSplit
-                  ? '#38bdf8'
-                  : duetSplitHovered
-                  ? '#7dd3fc'
-                  : 'rgba(56, 189, 248, 0.85)',
-                boxShadow: isDraggingDuetSplit
-                  ? '0 0 8px #38bdf8'
-                  : '0 0 3px rgba(0,0,0,0.9), 0 0 5px rgba(56, 189, 248, 0.45)',
-                transition: 'background 0.15s ease',
-              }}
-            />
-            <div
-              className={isDraggingDuetSplit ? 'pv-hover-ctrl pv-show' : 'pv-hover-ctrl'}
-              style={{
-                position: 'absolute',
-                top: '50%',
-                transform: 'translateY(-50%)',
-                display: 'flex',
-                flexDirection: 'column',
-                alignItems: 'center',
-                gap: 4,
-              }}
-            >
-              {(isDraggingDuetSplit || duetSplitHovered || Math.abs(duetSplitRatio - 0.5) > 0.01) && (
-                <div
-                  style={{
-                    background: isDraggingDuetSplit ? '#0284c7' : 'rgba(15, 23, 42, 0.92)',
-                    border: `1px solid ${isDraggingDuetSplit ? '#38bdf8' : 'rgba(255,255,255,0.3)'}`,
-                    borderRadius: 8,
-                    padding: '1px 5px',
-                    fontSize: 8.5,
-                    fontWeight: 700,
-                    color: '#fff',
-                    pointerEvents: 'none',
-                    whiteSpace: 'nowrap',
-                    boxShadow: '0 2px 6px rgba(0,0,0,0.6)',
-                  }}
-                >
-                  {Math.round(duetSplitRatio * 100)}% : {100 - Math.round(duetSplitRatio * 100)}%
-                </div>
-              )}
-              <button
-                type="button"
-                onPointerDown={(e) => e.stopPropagation()}
-                onClick={onSwapPositions}
-                style={{
-                  background: duetSwap ? '#0284c7' : 'rgba(15, 23, 42, 0.92)',
-                  border: `1px solid ${duetSwap ? '#38bdf8' : 'rgba(56, 189, 248, 0.65)'}`,
-                  borderRadius: 10,
-                  padding: '2px 6px',
-                  fontSize: 9,
-                  fontWeight: 700,
-                  color: duetSwap ? '#fff' : '#38bdf8',
-                  cursor: 'pointer',
-                  whiteSpace: 'nowrap',
-                  boxShadow: '0 2px 8px rgba(0,0,0,0.65)',
-                  lineHeight: 1.2,
-                }}
-                title="点击一键交换左右两侧视频位置"
-              >
-                ⇄ 互换
-              </button>
-            </div>
-          </div>
-
           {/* 右侧视频窗口 */}
           <div
             className="pv-win"
@@ -893,7 +800,100 @@ export const DuetStage: React.FC<DuetStageProps> = ({
 
       </div>
 
-      {/* 对播视窗上下边线自由拖拽条（位于顶层 zIndex: 49，不被覆层选框遮挡） */}
+      {/* 左右分界线拖动手柄（位于顶层 zIndex: 54，高于图层选框，不被文字/贴纸图层遮挡） */}
+      <div
+        className="pv-win"
+        onPointerDown={handleDuetSplitPointerDown}
+        onPointerMove={handleDuetSplitPointerMove}
+        onPointerUp={handleDuetSplitPointerUp}
+        onMouseEnter={() => setDuetSplitHovered(true)}
+        onMouseLeave={() => setDuetSplitHovered(false)}
+        onDoubleClick={() => onUpdateRow(activeRow.id, { duetSplitX: 0.5 })}
+        style={{
+          position: 'absolute',
+          top: duetWindowY * previewScale,
+          left: duetLeftW - 8,
+          width: 16,
+          height: duetWindowH * previewScale,
+          cursor: 'ew-resize',
+          zIndex: isDraggingDuetSplit ? 58 : 54,
+          display: showGuides ? 'flex' : 'none',
+          alignItems: 'center',
+          justifyContent: 'center',
+          userSelect: 'none',
+        }}
+        title="左右拖动调整两视频分割比例，双击50%均分"
+      >
+        <div
+          style={{
+            width: isDraggingDuetSplit ? 3 : duetSplitHovered ? 2.5 : 2,
+            height: '100%',
+            background: isDraggingDuetSplit
+              ? '#38bdf8'
+              : duetSplitHovered
+              ? '#7dd3fc'
+              : 'rgba(56, 189, 248, 0.85)',
+            boxShadow: isDraggingDuetSplit
+              ? '0 0 8px #38bdf8'
+              : '0 0 3px rgba(0,0,0,0.9), 0 0 5px rgba(56, 189, 248, 0.45)',
+            transition: 'background 0.15s ease',
+          }}
+        />
+        <div
+          className={isDraggingDuetSplit ? 'pv-hover-ctrl pv-show' : 'pv-hover-ctrl'}
+          style={{
+            position: 'absolute',
+            top: '50%',
+            transform: 'translateY(-50%)',
+            display: 'flex',
+            flexDirection: 'column',
+            alignItems: 'center',
+            gap: 4,
+          }}
+        >
+          {(isDraggingDuetSplit || duetSplitHovered || Math.abs(duetSplitRatio - 0.5) > 0.01) && (
+            <div
+              style={{
+                background: isDraggingDuetSplit ? '#0284c7' : 'rgba(15, 23, 42, 0.92)',
+                border: `1px solid ${isDraggingDuetSplit ? '#38bdf8' : 'rgba(255,255,255,0.3)'}`,
+                borderRadius: 8,
+                padding: '1px 5px',
+                fontSize: 8.5,
+                fontWeight: 700,
+                color: '#fff',
+                pointerEvents: 'none',
+                whiteSpace: 'nowrap',
+                boxShadow: '0 2px 6px rgba(0,0,0,0.6)',
+              }}
+            >
+              {Math.round(duetSplitRatio * 100)}% : {100 - Math.round(duetSplitRatio * 100)}%
+            </div>
+          )}
+          <button
+            type="button"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={onSwapPositions}
+            style={{
+              background: duetSwap ? '#0284c7' : 'rgba(15, 23, 42, 0.92)',
+              border: `1px solid ${duetSwap ? '#38bdf8' : 'rgba(56, 189, 248, 0.65)'}`,
+              borderRadius: 10,
+              padding: '2px 6px',
+              fontSize: 9,
+              fontWeight: 700,
+              color: duetSwap ? '#fff' : '#38bdf8',
+              cursor: 'pointer',
+              whiteSpace: 'nowrap',
+              boxShadow: '0 2px 8px rgba(0,0,0,0.65)',
+              lineHeight: 1.2,
+            }}
+            title="点击一键交换左右两侧视频位置"
+          >
+            ⇄ 互换
+          </button>
+        </div>
+      </div>
+
+      {/* 对播视窗上下边线自由拖拽条（位于顶层 zIndex: 54，不被覆层选框遮挡） */}
       {showGuides && !isSquare && (
         <>
           <div
@@ -909,7 +909,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
               width: previewW,
               height: 12,
               cursor: 'ns-resize',
-              zIndex: isDraggingDuetTop ? 56 : 49,
+              zIndex: isDraggingDuetTop ? 58 : 54,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -973,7 +973,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
               width: previewW,
               height: 12,
               cursor: 'ns-resize',
-              zIndex: isDraggingDuetH ? 56 : 49,
+              zIndex: isDraggingDuetH ? 58 : 54,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',

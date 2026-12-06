@@ -44,7 +44,7 @@ export interface PreviewTopToolbarProps {
   onToggleCanvasRatio?: () => void;
   onConvertCurrentToGrid: () => void;
   onQuickShuffleSubVideos: () => void;
-  onUpdateEffectiveGridTree: (next: GridNode) => void;
+  onUpdateEffectiveGridTree: (next: GridNode, mirror?: 'h' | 'v') => void;
   onToggleRowCustomGrid: () => void;
   onSwapPositions: (e?: React.MouseEvent) => void;
   onSwapSplit3LeftRight: (e?: React.MouseEvent) => void;
@@ -155,8 +155,8 @@ const Divider: React.FC = () => (
 const withShortcut = (title: string, key?: string) =>
   key && !title.includes(`快捷键 ${key}`) ? `${title}（快捷键 ${key}）` : title;
 
-/** 折叠级别：0 全展开；1 视图组收进「更多」；2 再收起编辑组文字；3 编辑组也收进「更多」 */
-type Level = 0 | 1 | 2 | 3;
+/** 折叠级别：0 全展开；1 视图仅外留参考线与图层、其余进「⋯」；2 再收起编辑组文字；3 全部视图进「更多」；4 编辑组也进「更多」 */
+type Level = 0 | 1 | 2 | 3 | 4;
 
 export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
   previewW,
@@ -281,7 +281,7 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
         label: '镜像',
         menuLabel: '左右镜像多格',
         title: '左右镜像翻转多格排版（右上主讲 ↔ 左上主讲、右下主讲 ↔ 左下主讲）',
-        onClick: () => onUpdateEffectiveGridTree(flipGridTreeH(effectiveGridTree)),
+        onClick: () => onUpdateEffectiveGridTree(flipGridTreeH(effectiveGridTree), 'h'),
       },
       {
         key: 'flipV',
@@ -289,7 +289,7 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
         label: '翻转',
         menuLabel: '上下翻转多格',
         title: '上下翻转多格排版（右上主讲 ↔ 右下主讲、左上主讲 ↔ 左下主讲）',
-        onClick: () => onUpdateEffectiveGridTree(flipGridTreeV(effectiveGridTree)),
+        onClick: () => onUpdateEffectiveGridTree(flipGridTreeV(effectiveGridTree), 'v'),
       },
       {
         key: 'rowGrid',
@@ -335,31 +335,8 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
   }
 
   /* ---------------------------- 视图组 ---------------------------- */
-  const viewItems: ToolItem[] = [
-    {
-      key: 'lock',
-      icon: previewLocked ? <Lock size={12} /> : <Unlock size={12} />,
-      label: '锁定画布',
-      shortcut: 'L',
-      toggle: true,
-      active: previewLocked,
-      title: previewLocked
-        ? '画布已锁定：禁止拖动图层与分割线防误触（点击解锁自由移动，快捷键 L）'
-        : '自由移动模式：可拖拽画面与图层（点击锁定画布防误触，快捷键 L）',
-      onClick: () => onTogglePreviewLock(),
-    },
-    {
-      key: 'clamp',
-      icon: <Frame size={12} />,
-      label: '边界限制',
-      shortcut: 'B',
-      toggle: true,
-      active: layerClampToCanvas,
-      title: layerClampToCanvas
-        ? '边界限制：开启 — 图层拖动/缩放不会超出画面（点击允许超出边界，快捷键 B）\n\n缩放快捷键：Shift = 等比缩放 · Alt = 以中心缩放 · 移动时 Shift = 锁定水平/垂直'
-        : '边界限制：关闭 — 图层可自由拖出画面（点击限制在画面内，快捷键 B）\n\n缩放快捷键：Shift = 等比缩放 · Alt = 以中心缩放 · 移动时 Shift = 锁定水平/垂直',
-      onClick: () => onToggleLayerClamp(),
-    },
+  // 高频开关常驻外放：参考线与控制器、文字/贴纸图层
+  const pinnedViewItems: ToolItem[] = [
     {
       key: 'guides',
       icon: <Grid size={12} />,
@@ -384,8 +361,34 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
       onClick: () => onToggleShowLayers(),
     },
   ];
+  const secondaryViewItems: ToolItem[] = [
+    {
+      key: 'lock',
+      icon: previewLocked ? <Lock size={12} /> : <Unlock size={12} />,
+      label: '锁定画布',
+      shortcut: 'L',
+      toggle: true,
+      active: previewLocked,
+      title: previewLocked
+        ? '画布已锁定：禁止拖动图层与分割线防误触（点击解锁自由移动，快捷键 L）'
+        : '自由移动模式：可拖拽画面与图层（点击锁定画布防误触，快捷键 L）',
+      onClick: () => onTogglePreviewLock(),
+    },
+    {
+      key: 'clamp',
+      icon: <Frame size={12} />,
+      label: '边界限制',
+      shortcut: 'B',
+      toggle: true,
+      active: layerClampToCanvas,
+      title: layerClampToCanvas
+        ? '边界限制：开启 — 图层拖动/缩放不会超出画面（点击允许超出边界，快捷键 B）\n\n缩放快捷键：Shift = 等比缩放 · Alt = 以中心缩放 · 移动时 Shift = 锁定水平/垂直'
+        : '边界限制：关闭 — 图层可自由拖出画面（点击限制在画面内，快捷键 B）\n\n缩放快捷键：Shift = 等比缩放 · Alt = 以中心缩放 · 移动时 Shift = 锁定水平/垂直',
+      onClick: () => onToggleLayerClamp(),
+    },
+  ];
   if (onCycleSafeZone) {
-    viewItems.push({
+    secondaryViewItems.push({
       key: 'safeZone',
       icon: <Smartphone size={12} />,
       label: '平台安全区',
@@ -399,6 +402,7 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
       onClick: () => onCycleSafeZone(),
     });
   }
+  const viewItems: ToolItem[] = [...pinnedViewItems, ...secondaryViewItems];
 
   const renderItemButton = (item: ToolItem, showLabel: boolean, measure: boolean) => {
     const iconOnly = !showLabel && !item.extra;
@@ -427,9 +431,10 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
   const mEditFullRef = useRef<HTMLDivElement>(null);
   const mEditIconRef = useRef<HTMLDivElement>(null);
   const mViewRef = useRef<HTMLDivElement>(null);
+  const mViewPinnedRef = useRef<HTMLDivElement>(null);
   const mMoreRef = useRef<HTMLDivElement>(null);
   const [containerW, setContainerW] = useState<number>(previewW);
-  const [widths, setWidths] = useState({ layout: 0, editFull: 0, editIcon: 0, view: 0, more: 0 });
+  const [widths, setWidths] = useState({ layout: 0, editFull: 0, editIcon: 0, view: 0, viewPinned: 0, more: 0 });
 
   useLayoutEffect(() => {
     const next = {
@@ -437,6 +442,7 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
       editFull: mEditFullRef.current?.offsetWidth || 0,
       editIcon: mEditIconRef.current?.offsetWidth || 0,
       view: mViewRef.current?.offsetWidth || 0,
+      viewPinned: mViewPinnedRef.current?.offsetWidth || 0,
       more: mMoreRef.current?.offsetWidth || 0,
     };
     setWidths((prev) =>
@@ -444,6 +450,7 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
       prev.editFull === next.editFull &&
       prev.editIcon === next.editIcon &&
       prev.view === next.view &&
+      prev.viewPinned === next.viewPinned &&
       prev.more === next.more
         ? prev
         : next
@@ -474,15 +481,16 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
     const e = hasEdit ? widths.editFull : 0;
     const ei = hasEdit ? widths.editIcon : 0;
     if (total([widths.layout, e, widths.view]) <= avail) return 0;
-    if (total([widths.layout, e, widths.more]) <= avail) return 1;
-    if (hasEdit && total([widths.layout, ei, widths.more]) <= avail) return 2;
-    return hasEdit ? 3 : 2;
+    if (total([widths.layout, e, widths.viewPinned]) <= avail) return 1;
+    if (hasEdit && total([widths.layout, ei, widths.viewPinned]) <= avail) return 2;
+    if (hasEdit && total([widths.layout, ei, widths.more]) <= avail) return 3;
+    return hasEdit ? 4 : 3;
   })();
 
-  const viewInline = level === 0;
-  const editMode: 'full' | 'icon' | 'menu' = level <= 1 ? 'full' : level === 2 ? 'icon' : 'menu';
+  const viewMode: 'full' | 'pinned' | 'menu' = level === 0 ? 'full' : level <= 2 ? 'pinned' : 'menu';
+  const editMode: 'full' | 'icon' | 'menu' = level <= 1 ? 'full' : level <= 3 ? 'icon' : 'menu';
   const menuEditItems = hasEdit && editMode === 'menu' ? editItems : [];
-  const menuViewItems = viewInline ? [] : viewItems;
+  const menuViewItems = viewMode === 'full' ? [] : viewMode === 'pinned' ? secondaryViewItems : viewItems;
   const hasMenu = menuEditItems.length + menuViewItems.length > 0;
 
   /* ---------------------------- 更多菜单 ---------------------------- */
@@ -605,7 +613,7 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
       </div>
     );
 
-  const renderMoreButton = (measure: boolean) => (
+  const renderMoreButton = (measure: boolean, iconOnly = false) => (
     <button
       ref={measure ? undefined : moreBtnRef}
       type="button"
@@ -613,12 +621,13 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
       tabIndex={measure ? -1 : undefined}
       aria-haspopup={measure ? undefined : 'menu'}
       aria-expanded={measure ? undefined : menuOpen}
+      aria-label={measure ? undefined : '更多视图选项'}
       onClick={measure ? undefined : () => (menuOpen ? closeMenu() : openMenu())}
-      style={btnStyle({ active: !measure && menuOpen })}
-      title={measure ? undefined : '更多工具（工具栏空间不足时收起的按钮）'}
+      style={btnStyle({ active: !measure && menuOpen, iconOnly })}
+      title={measure ? undefined : '更多视图选项（锁定画布 / 边界限制 / 平台安全区）'}
     >
       <Ellipsis size={12} />
-      <span>更多</span>
+      {!iconOnly && <span>更多</span>}
     </button>
   );
 
@@ -656,15 +665,41 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
       )}
 
       {/* 视图 */}
-      {viewInline && (
+      {viewMode === 'full' && (
         <>
           <Divider />
           <ToolGroup caption="视图">{viewItems.map((it) => renderItemButton(it, false, false))}</ToolGroup>
         </>
       )}
+      {viewMode === 'pinned' && (
+        <>
+          <Divider />
+          <ToolGroup caption="视图">
+            {pinnedViewItems.map((it) => renderItemButton(it, false, false))}
+            <span style={{ position: 'relative', display: 'inline-flex' }}>
+              {renderMoreButton(false, true)}
+              {anyOn && !menuOpen && (
+                <span
+                  aria-hidden
+                  style={{
+                    position: 'absolute',
+                    top: -2,
+                    right: -2,
+                    width: 6,
+                    height: 6,
+                    borderRadius: '50%',
+                    background: C.onBorder,
+                    pointerEvents: 'none',
+                  }}
+                />
+              )}
+            </span>
+          </ToolGroup>
+        </>
+      )}
 
-      {/* 更多 */}
-      {hasMenu && (
+      {/* 更多（仅当空间极窄、连高频视图也收起时显示） */}
+      {viewMode === 'menu' && hasMenu && (
         <>
           <Divider />
           <ToolGroup caption={menuEditItems.length ? '编辑 · 视图' : '视图'}>
@@ -716,6 +751,10 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
         </ToolGroup>
         <ToolGroup groupRef={mViewRef} caption="视图">
           {viewItems.map((it) => renderItemButton(it, false, true))}
+        </ToolGroup>
+        <ToolGroup groupRef={mViewPinnedRef} caption="视图">
+          {pinnedViewItems.map((it) => renderItemButton(it, false, true))}
+          {renderMoreButton(true, true)}
         </ToolGroup>
         <ToolGroup groupRef={mMoreRef} caption="编辑 · 视图">
           {renderMoreButton(true)}

@@ -1,14 +1,26 @@
-import React, { Suspense, lazy, useRef, useMemo, useState } from 'react';
+import React, { Suspense, lazy, useRef, useMemo, useState, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useVirtualizer } from '@tanstack/react-virtual';
 import { useStore } from '../../store/index.js';
 import * as api from '../../api/index.js';
-import { Row, TabLayout, CanvasRatio } from '../../../shared/types.js';
+import { Row, TabLayout, CanvasRatio, GridPreset } from '../../../shared/types.js';
+import {
+  BUILTIN_GRID_PRESETS,
+  buildRowPatchFromGridPreset,
+  matchGridPresetForRow,
+} from '../../../shared/layout.js';
+import { mergeCustomGridPresets } from '../../../shared/preset-layout-binding.js';
 import { isBuiltinPreset } from '../../../shared/defaults.js';
 import { parseTSV } from '../../../shared/tsv.js';
 import { parseRangeString } from '../../../shared/range.js';
 import { isMediaImage, isRowIntroEnabled, isRowOutroEnabled } from '../../../shared/resolve.js';
 import { cleanTitleFromFilename } from '../../../shared/naming.js';
+import {
+  computeExportPreviewBaseNames,
+  loadExportNamingConfig,
+  loadImportTitleRule,
+} from '../../utils/namingPrefs.js';
+import { isLooseFilesOnlyPool, resolvePrimaryFolderPath } from '../../../shared/media-pool.js';
 const TrimEditorModal = lazy(() => import('../TrimEditor/TrimEditorModal.js').then((m) => ({ default: m.TrimEditorModal })));
 import {
   GripVertical,
@@ -122,11 +134,14 @@ export const VideoKitBatchTable: React.FC = () => {
     reshuffleColumnMedia,
     clearColumn,
     reextractTitlesFromLongVideo,
+    fillExportNamesFromRule,
     batchSmartPunctuateTitles,
     openMultiPaste,
     openDialog,
     openMountChoice,
     presets,
+    customGridPresets,
+    settings,
     probeMap,
     probingPaths,
     probePaths,
@@ -156,11 +171,14 @@ export const VideoKitBatchTable: React.FC = () => {
       reshuffleColumnMedia: s.reshuffleColumnMedia,
       clearColumn: s.clearColumn,
       reextractTitlesFromLongVideo: s.reextractTitlesFromLongVideo,
+      fillExportNamesFromRule: s.fillExportNamesFromRule,
       batchSmartPunctuateTitles: s.batchSmartPunctuateTitles,
       openMultiPaste: s.openMultiPaste,
       openDialog: s.openDialog,
       openMountChoice: s.openMountChoice,
       presets: s.presets,
+      customGridPresets: s.customGridPresets,
+      settings: s.settings,
       probeMap: s.probeMap,
       probingPaths: s.probingPaths,
       probePaths: s.probePaths,
@@ -171,6 +189,23 @@ export const VideoKitBatchTable: React.FC = () => {
   const rows = currentTab?.rows || [];
   const defaults = project.defaults;
   const colVis = currentTab.columnVisibility || {};
+  const mergedCustomGridPresets = useMemo(
+    () => mergeCustomGridPresets(customGridPresets, project.customGridPresets),
+    [customGridPresets, project.customGridPresets]
+  );
+
+  const [namingRev, setNamingRev] = useState(0);
+  useEffect(() => {
+    const onSettingsChanged = () => setNamingRev((v) => v + 1);
+    window.addEventListener('split-studio-settings-changed', onSettingsChanged);
+    return () => window.removeEventListener('split-studio-settings-changed', onSettingsChanged);
+  }, []);
+
+  const exportPreviewNames = useMemo(() => {
+    const cfg = loadExportNamingConfig(settings);
+    const importRule = loadImportTitleRule(settings);
+    return computeExportPreviewBaseNames(rows, project, presets, currentTab, cfg, importRule);
+  }, [rows, project, presets, currentTab, settings, namingRev]);
 
   // 当前表格已记忆的副视频素材池统计（切换表格完全隔离记忆，支持多槽位与统一池混合，不丢失）
   const { activeSubVideoPool, activePoolCount, activeFolderSummary, hasActivePool } = useMemo(() => {
@@ -485,8 +520,8 @@ export const VideoKitBatchTable: React.FC = () => {
         const curIdx = rows.findIndex((r) => r.id === activeRowId);
         if (curIdx < rows.length - 1) {
           const nextRow = rows[curIdx + 1];
-          setActiveRow(nextRow.id);
           toggleRowSelection(nextRow.id, e.shiftKey, false, false);
+          setActiveRow(nextRow.id);
         }
       }
       // 方向键上移动焦点
@@ -495,8 +530,8 @@ export const VideoKitBatchTable: React.FC = () => {
         const curIdx = rows.findIndex((r) => r.id === activeRowId);
         if (curIdx > 0) {
           const prevRow = rows[curIdx - 1];
-          setActiveRow(prevRow.id);
           toggleRowSelection(prevRow.id, e.shiftKey, false, false);
+          setActiveRow(prevRow.id);
         }
       }
     };
@@ -594,8 +629,16 @@ export const VideoKitBatchTable: React.FC = () => {
       poolFiles = activeSubVideoPool;
     }
 
-    // 若已存文件夹路径，优先实时扫描该文件夹最新文件列表（如果用户在文件夹里新增了视频也能立即感知）
-    const savedFolder = currentTab.mediaPools?.[colKey]?.folderPath || (isSubSlot ? currentTab.mediaPools?.shortLoop?.folderPath : undefined);
+    // 仅当用户确实挂载了整个文件夹（非手动拖拽/多选指定文件）且为单文件夹池时，才实时扫描磁盘目录刷新最新文件
+    const poolEntry =
+      currentTab.mediaPools?.[colKey] ||
+      (isSubSlot ? currentTab.mediaPools?.shortLoop : undefined);
+    const isLooseOnly = isLooseFilesOnlyPool(poolEntry);
+    const hasMultiOrMixedSources = Boolean(poolEntry?.folders && poolEntry.folders.length > 1);
+    const savedFolder =
+      !isLooseOnly && !hasMultiOrMixedSources
+        ? resolvePrimaryFolderPath(poolEntry?.folders) || poolEntry?.folderPath
+        : undefined;
     if (savedFolder) {
       try {
         const items = await api.listDirectory(savedFolder, exts);
@@ -744,6 +787,14 @@ export const VideoKitBatchTable: React.FC = () => {
       alert('未找到设置了1号视频的行，无法提取标题！');
     } else {
       alert(`✅ 成功从1号视频重新提取 ${count} 行标题文案！${isSelected ? '（仅针对已勾选行）' : '（全体现存行）'}`);
+    }
+  };
+
+  const handleFillExportNames = () => {
+    const isSelected = selectedRowIds.length > 0;
+    const count = fillExportNamesFromRule(isSelected ? selectedRowIds : null);
+    if (count > 0) {
+      alert(`✅ 已按当前导出命名规则填入 ${count} 行导出名，现在可直接逐行微调！${isSelected ? '（仅针对已勾选行）' : '（全表）'}`);
     }
   };
 
@@ -1382,8 +1433,14 @@ export const VideoKitBatchTable: React.FC = () => {
                       });
                       const paths = scanned.allFiles;
                       if (paths.length === 0) return;
-                      if (scanned.folders[0]?.folderPath) {
-                        setColumnMediaPool(col.key, paths, scanned.folders[0].folderPath);
+                      const realMountedDir =
+                        scanned.mountedDirs &&
+                        scanned.mountedDirs.length === 1 &&
+                        (!scanned.looseFiles || scanned.looseFiles.length === 0)
+                          ? scanned.mountedDirs[0]
+                          : undefined;
+                      if (realMountedDir) {
+                        setColumnMediaPool(col.key, paths, realMountedDir);
                       } else if (paths.length >= 2) {
                         setColumnMediaPool(col.key, paths);
                       }
@@ -1423,6 +1480,17 @@ export const VideoKitBatchTable: React.FC = () => {
                     >
                       <ClipboardCopy size={11} />
                     </button>
+
+                    {col.key === 'exportName' && (
+                      <button
+                        onClick={handleFillExportNames}
+                        className="ghost"
+                        style={{ padding: 2, color: '#38bdf8' }}
+                        title="🔄 按当前导出命名规则一键填入本列，方便逐行手工微调（有勾选行则仅填勾选行）"
+                      >
+                        <RefreshCw size={11} />
+                      </button>
+                    )}
 
                     {col.key === 'text:title' && (
                       <>
@@ -1745,7 +1813,9 @@ export const VideoKitBatchTable: React.FC = () => {
                             rows,
                             isSplit3,
                             isDuet,
-                            currentTab.layout
+                            currentTab.layout,
+                            exportPreviewNames[index],
+                            mergedCustomGridPresets
                           )}
                         </div>
                       );
@@ -2375,7 +2445,9 @@ function renderCell(
   rows: Row[],
   isSplit3?: boolean,
   isDuet?: boolean,
-  currentTabLayout?: TabLayout
+  currentTabLayout?: TabLayout,
+  previewExportName?: string,
+  customGridPresets: GridPreset[] = []
 ) {
   // 1. 导出命名
   if (key === 'exportName') {
@@ -2383,7 +2455,14 @@ function renderCell(
       <div style={{ position: 'relative', width: '100%', display: 'flex', alignItems: 'center' }}>
         <input
           value={row.exportName}
-          placeholder="留空按命名规则 (双击放大)"
+          placeholder={previewExportName ? `默认: ${previewExportName}` : '留空按命名规则 (双击放大)'}
+          title={
+            row.exportName
+              ? `手填导出名: ${row.exportName}`
+              : previewExportName
+              ? `当前留空，导出将按规则生成: ${previewExportName}.mp4（手动输入即可单独指定本行文件名）`
+              : '留空按当前命名规则自动生成'
+          }
           onChange={(e) => updateRow(row.id, { exportName: e.target.value })}
           onDoubleClick={() => {
             useStore.getState().openTextEditor({
@@ -2428,8 +2507,10 @@ function renderCell(
     );
   }
 
-  // 1.5 画面布局选择 (单行独立排版覆盖)
+  // 1.5 画面布局选择 (单行独立排版覆盖，支持已保存的自定义多格布局)
   if (key === 'layout') {
+    const store = useStore.getState();
+    const curTab = store.project.tabs.find((t) => t.id === store.activeTabId);
     const tabLayoutName =
       currentTabLayout === 'single' ? '单屏' :
       currentTabLayout === 'split3' ? '三分屏' :
@@ -2437,15 +2518,56 @@ function renderCell(
       currentTabLayout === 'pip' ? '小窗' :
       currentTabLayout === 'grid' ? '多格' : '双分屏';
 
+    const allGridPresets = [...customGridPresets, ...BUILTIN_GRID_PRESETS];
+    const effRatio = row.canvasRatio || curTab?.canvasRatio || defaults?.canvasRatio || '9:16';
+    const matchedGrid =
+      row.layout === 'grid'
+        ? matchGridPresetForRow(row, allGridPresets, curTab?.gridLayout, effRatio)
+        : null;
+    const selectValue = !row.layout
+      ? ''
+      : row.layout === 'grid' && matchedGrid
+      ? `${matchedGrid.isBuiltin ? 'builtinGrid' : 'customGrid'}:${matchedGrid.id}`
+      : row.layout;
+
     return (
       <select
-        value={row.layout || ''}
+        value={selectValue}
         onChange={(e) => {
-          const target = (e.target.value as any) || null;
-          const patch: Partial<Row> = { layout: target };
-          const store = useStore.getState();
-          if (store.selectedRowIds.length > 1 && store.selectedRowIds.includes(row.id)) {
-            store.batchApplyToSelected(patch);
+          const val = e.target.value;
+          const st = useStore.getState();
+          let patch: Partial<Row>;
+          if (!val) {
+            patch = {
+              layout: null,
+              gridLayout: null,
+              gridPresetId: null,
+              gridWindowY: null,
+              gridWindowH: null,
+            };
+          } else if (val.startsWith('customGrid:') || val.startsWith('builtinGrid:')) {
+            const gpId = val.slice(val.indexOf(':') + 1);
+            const gp = allGridPresets.find((p) => p.id === gpId);
+            if (!gp) return;
+            patch = buildRowPatchFromGridPreset(gp, {
+              applyBoundRatio: true,
+              fallbackRatio: effRatio,
+            });
+          } else {
+            const target = val as TabLayout;
+            patch =
+              target === 'grid'
+                ? { layout: 'grid', gridPresetId: null }
+                : {
+                    layout: target,
+                    gridLayout: null,
+                    gridPresetId: null,
+                    gridWindowY: null,
+                    gridWindowH: null,
+                  };
+          }
+          if (st.selectedRowIds.length > 1 && st.selectedRowIds.includes(row.id)) {
+            st.batchApplyToSelected(patch);
           } else {
             updateRow(row.id, patch);
           }
@@ -2460,15 +2582,39 @@ function renderCell(
           fontWeight: row.layout ? 600 : 400,
           borderRadius: 3,
         }}
-        title={row.layout ? `本任务独立设置版式: ${row.layout}` : `当前跟随全局批次默认 (${tabLayoutName})`}
+        title={
+          matchedGrid
+            ? `本任务独立多格布局: ${matchedGrid.name}`
+            : row.layout
+            ? `本任务独立设置版式: ${row.layout}`
+            : `当前跟随全局批次默认 (${tabLayoutName})`
+        }
       >
         <option value="">跟随全局 ({tabLayoutName})</option>
-        <option value="single">◻ 极简单屏 (9:16单视频)</option>
-        <option value="split2">📱 双分屏</option>
-        <option value="split3">🔱 三分屏</option>
-        <option value="duet">👥 左右对播</option>
-        <option value="pip">🖼️ 小窗画中画</option>
-        <option value="grid">✂️ 自由多格</option>
+        <optgroup label="基础布局">
+          <option value="single">◻ 极简单屏 (9:16单视频)</option>
+          <option value="split2">📱 双分屏</option>
+          <option value="split3">🔱 三分屏</option>
+          <option value="duet">👥 左右对播</option>
+          <option value="pip">🖼️ 小窗画中画</option>
+          <option value="grid">✂️ 自由多格</option>
+        </optgroup>
+        {customGridPresets.length > 0 && (
+          <optgroup label="我的自定义布局">
+            {customGridPresets.map((gp) => (
+              <option key={gp.id} value={`customGrid:${gp.id}`}>
+                ⭐ {gp.name}{gp.canvasRatio ? ` (${gp.canvasRatio})` : ''}
+              </option>
+            ))}
+          </optgroup>
+        )}
+        <optgroup label="内置多格布局">
+          {BUILTIN_GRID_PRESETS.map((gp) => (
+            <option key={gp.id} value={`builtinGrid:${gp.id}`}>
+              ▦ {gp.name}
+            </option>
+          ))}
+        </optgroup>
       </select>
     );
   }
@@ -2843,11 +2989,11 @@ function renderCell(
                 alert('当前行尚未设置1号视频，无法提取标题！');
                 return;
               }
-              const clean = cleanTitleFromFilename(row.longVideo) || row.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+              const importRule = loadImportTitleRule(useStore.getState().settings);
+              const clean = cleanTitleFromFilename(row.longVideo, importRule) || row.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
               if (!clean) return;
               updateRow(row.id, {
                 texts: { ...row.texts, title: clean },
-                exportName: clean,
               });
             }}
             title="🔄 从当前行1号视频重新提取标题文案"

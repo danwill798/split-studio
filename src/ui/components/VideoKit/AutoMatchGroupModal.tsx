@@ -4,6 +4,7 @@ import * as api from '../../api/index.js';
 import { Row } from '../../../shared/types.js';
 import { createEmptyRow } from '../../../shared/defaults.js';
 import { cleanTitleFromFilename } from '../../../shared/naming.js';
+import { loadImportTitleRule } from '../../utils/namingPrefs.js';
 import {
   X,
   FolderOpen,
@@ -154,21 +155,21 @@ export const AutoMatchGroupModal: React.FC = () => {
       return;
     }
 
-    const newRows: Row[] = matchedGroups.map((g, idx) => {
-      const cleanTitle =
-        cleanTitleFromFilename(g.longVideo || g.subtitleText || g.baseName) ||
-        g.baseName ||
-        `素材组_${idx + 1}`;
+    const importRule = loadImportTitleRule(useStore.getState().settings);
+    const newRows: Row[] = matchedGroups.map((g) => {
+      const autoTitle = importRule.enabled
+        ? cleanTitleFromFilename(g.longVideo || g.subtitleText || g.baseName, importRule) ||
+          g.baseName ||
+          ''
+        : '';
       return createEmptyRow({
-        exportName: cleanTitle,
+        exportName: '',
         longVideo: g.longVideo || '',
         shortLoop: g.shortLoop || '',
         shortLoopRight: g.shortLoopRight || '',
         bgm: g.bgm || '',
         duration: null, // 以长视频母本长度为主
-        texts: {
-          title: cleanTitle,
-        },
+        texts: autoTitle ? { title: autoTitle } : {},
       });
     });
 

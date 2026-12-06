@@ -6,16 +6,40 @@ import { X, Sparkles, FolderOpen, Files, Check, Plus, Trash2 } from 'lucide-reac
 
 const basename = (p: string) => p.split(/[\\/]/).pop() || p;
 
+type CycleColKey =
+  | 'longVideo'
+  | 'shortIntro'
+  | 'shortLoop'
+  | 'shortLoopRight'
+  | 'shortLoop3'
+  | 'shortLoop4'
+  | 'shortLoop5'
+  | 'shortOutro'
+  | 'bgm';
+
+const CYCLE_COL_EXTS: Record<CycleColKey, string[]> = {
+  longVideo: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortIntro: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortOutro: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoopRight: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop3: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop4: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop5: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  bgm: ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg'],
+};
+
 export const CycleAssignModal: React.FC = () => {
   const { dialogs, closeDialog, project, activeTabId, applyColumnValues, selectedRowIds, saveProjectNow } = useStore();
 
-  const [targetCol, setTargetCol] = useState<'longVideo' | 'shortIntro' | 'shortLoop' | 'shortLoopRight' | 'bgm'>('shortLoop');
+  const [targetCol, setTargetCol] = useState<CycleColKey>('shortLoop');
   const [algoMode, setAlgoMode] = useState<'weightedCycle' | 'shuffle'>('weightedCycle');
   const [items, setItems] = useState<Array<{ path: string; weight: number }>>([]);
 
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const isSplit3 = currentTab?.layout === 'split3';
   const rows = currentTab?.rows || [];
+  const effectiveCount = selectedRowIds.length > 0 ? selectedRowIds.length : rows.length;
 
   // 生成前 20 项分配序列预览
   const previewSequence = useMemo(() => {
@@ -24,15 +48,15 @@ export const CycleAssignModal: React.FC = () => {
       return generateCycleSequence(
         items.map((i) => i.path),
         items.map((i) => i.weight),
-        Math.min(20, rows.length || 10)
+        Math.min(20, effectiveCount || 10)
       );
     } else {
       return shuffleAssign(
         items.map((i) => i.path),
-        Math.min(20, rows.length || 10)
+        Math.min(20, effectiveCount || 10)
       );
     }
-  }, [items, algoMode, rows.length]);
+  }, [items, algoMode, effectiveCount]);
 
   if (!dialogs.cycleAssign) return null;
 
@@ -61,10 +85,29 @@ export const CycleAssignModal: React.FC = () => {
     }
   };
 
+  // 从文件夹批量加入
+  const handlePickFolder = async () => {
+    const dir = await api.pickFolder();
+    if (!dir) return;
+    try {
+      const listed = await api.listDirectory(dir, CYCLE_COL_EXTS[targetCol] || CYCLE_COL_EXTS.shortLoop);
+      const paths = listed.filter((i) => !i.isDir).map((i) => i.path);
+      if (paths.length > 0) {
+        setItems((prev) => {
+          const set = new Set(prev.map((i) => i.path));
+          const added = paths.filter((p) => !set.has(p)).map((p) => ({ path: p, weight: 5 }));
+          return [...prev, ...added];
+        });
+      }
+    } catch (err) {
+      alert(`读取文件夹失败: ${(err as Error).message}`);
+    }
+  };
+
   // 执行分配
   const handleExecute = (mode: 'fillEmpty' | 'overwrite') => {
     if (items.length === 0) return;
-    const targetCount = rows.length;
+    const targetCount = effectiveCount;
     let sequence: string[];
     if (algoMode === 'weightedCycle') {
       sequence = generateCycleSequence(
@@ -79,10 +122,12 @@ export const CycleAssignModal: React.FC = () => {
       );
     }
 
-    applyColumnValues(targetCol, sequence, { mode });
+    const res = applyColumnValues(targetCol, sequence, { mode });
     saveProjectNow();
     closeDialog('cycleAssign');
-    alert(`成功按${algoMode === 'weightedCycle' ? '加权不相邻重复' : '轮流洗牌发牌'}规则分配给 ${targetCount} 行！`);
+    alert(
+      `成功按${algoMode === 'weightedCycle' ? '加权不相邻重复' : '轮流洗牌发牌'}规则分配填入 ${res.filled} 行！`
+    );
   };
 
   return (
@@ -125,14 +170,23 @@ export const CycleAssignModal: React.FC = () => {
                     <option value="shortLoop">🎬 下左视频 (540宽)</option>
                     <option value="shortLoopRight">🎬 下右视频 (540宽)</option>
                     <option value="longVideo">📹 上方主视频 (1080宽)</option>
+                    <option value="shortLoop3">🎬 宫格位 3</option>
+                    <option value="shortLoop4">🎬 宫格位 4</option>
+                    <option value="shortLoop5">🎬 宫格位 5</option>
                     <option value="shortIntro">下屏开头段 (可选Hook)</option>
+                    <option value="shortOutro">结尾追加段 (可选Outro)</option>
                     <option value="bgm">🎵 BGM 背景配乐</option>
                   </>
                 ) : (
                   <>
                     <option value="shortLoop">🔁 下方视频 (下屏素材)</option>
                     <option value="longVideo">📹 上方视频 (上屏素材)</option>
+                    <option value="shortLoopRight">🎬 宫格位 2 / 右副格</option>
+                    <option value="shortLoop3">🎬 宫格位 3</option>
+                    <option value="shortLoop4">🎬 宫格位 4</option>
+                    <option value="shortLoop5">🎬 宫格位 5</option>
                     <option value="shortIntro">下屏开头段 (可选)</option>
+                    <option value="shortOutro">结尾追加段 (可选Outro)</option>
                     <option value="bgm">🎵 BGM 背景配乐</option>
                   </>
                 )}
@@ -155,16 +209,20 @@ export const CycleAssignModal: React.FC = () => {
           </div>
 
           {/* 素材池载入操作 */}
-          <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
+          <div style={{ display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' }}>
             <button onClick={handlePickFiles} className="primary" style={{ padding: '6px 12px', fontSize: 12 }}>
               <Files size={13} />
               <span>选择文件加入池</span>
+            </button>
+            <button onClick={handlePickFolder} className="ghost" style={{ padding: '6px 12px', fontSize: 12 }}>
+              <FolderOpen size={13} />
+              <span>选文件夹加入池</span>
             </button>
             <button onClick={handleExtractFromRows} className="ghost" style={{ padding: '6px 12px', fontSize: 12 }}>
               <span>从当前行提取</span>
             </button>
             <span style={{ fontSize: 11, color: 'var(--text-muted)', marginLeft: 'auto' }}>
-              已收集 {items.length} 个素材
+              已收集 {items.length} 个素材 · {selectedRowIds.length > 0 ? `作用于已勾选 ${selectedRowIds.length} 行` : `作用于全表 ${rows.length} 行`}
             </span>
           </div>
 

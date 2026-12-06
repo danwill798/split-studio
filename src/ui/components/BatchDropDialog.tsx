@@ -1,5 +1,7 @@
-import React from 'react';
+import React, { useState, useEffect } from 'react';
 import { useStore } from '../store/index.js';
+import * as api from '../api/index.js';
+import { loadImportTitleRule, persistImportTitleRule } from '../utils/namingPrefs.js';
 import {
   FolderOpen,
   Inbox,
@@ -10,14 +12,39 @@ import {
   Music,
   X,
   FileVideo,
+  Settings,
 } from 'lucide-react';
 
 export const BatchDropDialog: React.FC = () => {
-  const { dialogs, dropFilesData, closeDropDialog, executeDropRoute } = useStore();
+  const { dialogs, dropFilesData, closeDropDialog, executeDropRoute, settings, openDialog } = useStore();
+  const [importRule, setImportRule] = useState(() => loadImportTitleRule(settings || undefined));
+
+  useEffect(() => {
+    if (dialogs.batchDrop) {
+      setImportRule(loadImportTitleRule(settings || undefined));
+    }
+  }, [dialogs.batchDrop, settings]);
 
   if (!dialogs.batchDrop || !dropFilesData || dropFilesData.files.length === 0) {
     return null;
   }
+
+  const toggleAutoTitle = (checked: boolean) => {
+    const next = { ...importRule, enabled: checked };
+    setImportRule(next);
+    persistImportTitleRule(next);
+    api
+      .saveSettings({ importTitleRule: next })
+      .then((updated) => useStore.setState({ settings: updated }))
+      .catch(() => {});
+  };
+
+  const modeLabel =
+    importRule.mode === 'split'
+      ? `分段截取(${importRule.splitDelimiter})`
+      : importRule.mode === 'raw'
+      ? '原样保留'
+      : '智能清理';
 
   const files = dropFilesData.files;
   const isSingle = files.length === 1;
@@ -66,6 +93,54 @@ export const BatchDropDialog: React.FC = () => {
             <X size={16} />
           </button>
         </div>
+
+        {/* 快捷封面识别开关（仅视频拖入时显示） */}
+        {!isAudio && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 8,
+              padding: '6px 10px',
+              borderRadius: 6,
+              background: 'rgba(56, 189, 248, 0.08)',
+              border: '1px solid rgba(56, 189, 248, 0.2)',
+              fontSize: 11.5,
+            }}
+          >
+            <label style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer', color: importRule.enabled ? '#e0f2fe' : '#94a3b8' }}>
+              <input
+                type="checkbox"
+                checked={importRule.enabled}
+                onChange={(e) => toggleAutoTitle(e.target.checked)}
+              />
+              <span>自动把主视频文件名填作封面</span>
+              {importRule.enabled && (
+                <span style={{ fontSize: 10.5, color: '#7dd3fc' }}>({modeLabel})</span>
+              )}
+            </label>
+            <button
+              type="button"
+              onClick={() => openDialog('settings')}
+              style={{
+                background: 'transparent',
+                border: 'none',
+                color: '#38bdf8',
+                fontSize: 11,
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                gap: 3,
+                padding: 0,
+              }}
+              title="打开全局设置调整提取规则、分隔符与忽略词"
+            >
+              <Settings size={11} />
+              <span>规则设置</span>
+            </button>
+          </div>
+        )}
 
         {/* 模式选择按钮列表 (参考 VideoKit _showBatchModeDialog) */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>

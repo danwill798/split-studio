@@ -1,10 +1,11 @@
 .ix-root{--ix-bg:#0f1126;--ix-bg2:#0b0d1c;--ix-input:#090b18;--ix-line:rgba(255,255,255,.07);--ix-line2:rgba(255,255,255,.12);--ix-tx:#e5e7eb;--ix-tx2:#9aa3b8;--ix-tx3:#6b7389;--ix-ac:#38bdf8;--ix-ac-tx:#7dd3fc;--ix-ac-bg:rgba(56,189,248,.14);--ix-warn:#fbbf24;--ix-warn-bg:rgba(245,158,11,.14);--ix-danger:#f87171;color:var(--ix-tx);font-size:12px;background:var(--ix-bg)}
-.ix-panel{display:flex;flex-direction:column;height:100%;min-height:0}
+.ix-panel{display:flex;flex-direction:column;flex:1;height:100%;min-height:0}
+.ix-header{flex-shrink:0;display:flex;align-items:center;gap:6px;padding:8px 12px;border-bottom:1px solid var(--ix-line);background:#10132a}
 .ix-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;scrollbar-width:thin;scrollbar-color:#2a2f45 transparent}
 .ix-scroll::-webkit-scrollbar{width:6px}.ix-scroll::-webkit-scrollbar-thumb{background:#2a2f45;border-radius:3px}
 .ix-footer{flex-shrink:0;display:flex;align-items:center;gap:6px;padding:8px 12px;border-top:1px solid var(--ix-line);background:var(--ix-bg2)}
 .ix-footer-note{color:var(--ix-tx3);font-size:11px;margin-right:auto;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;min-width:0}
-.ix-sec{border-bottom:1px solid var(--ix-line)}
+.ix-sec{border-bottom:1px solid var(--ix-line);min-width:0;max-width:100%}
 .ix-sec-h{display:flex;align-items:center;gap:8px;min-height:38px;padding:0 12px;cursor:pointer;user-select:none}
 .ix-sec-h:hover{background:rgba(255,255,255,.025)}
 .ix-sec-chev{width:12px;flex-shrink:0;color:var(--ix-tx3);display:inline-flex;transition:transform .15s ease}
@@ -12,7 +13,7 @@
 .ix-sec-t{font-size:13px;font-weight:700;white-space:nowrap;flex-shrink:0}
 .ix-sec-s{margin-left:auto;min-width:0;color:var(--ix-tx3);font-size:11px;text-align:right;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;font-variant-numeric:tabular-nums}
 .ix-sec-m{flex-shrink:0;display:inline-flex}
-.ix-sec-b{padding:2px 12px 14px;display:flex;flex-direction:column;gap:4px}
+.ix-sec-b{padding:4px 12px 14px;display:flex;flex-direction:column;gap:6px}
 .ix-sublabel{display:flex;align-items:center;gap:6px;margin-top:8px;padding-top:8px;border-top:1px solid var(--ix-line);color:var(--ix-tx3);font-size:11px;font-weight:600;letter-spacing:.3px}
 .ix-sublabel:first-child{margin-top:0;padding-top:0;border-top:none}
 .ix-sublabel-r{margin-left:auto;display:inline-flex;gap:6px;align-items:center}
@@ -30,7 +31,7 @@
 .ix-textarea{width:100%;box-sizing:border-box;min-height:60px;resize:vertical;background:var(--ix-input);border:1px solid var(--ix-line2);border-radius:6px;color:var(--ix-tx);font-size:12px;line-height:1.5;padding:6px 8px;outline:none;font-family:inherit}
 .ix-select{flex:1;min-width:0;height:26px;box-sizing:border-box;background:var(--ix-input);border:1px solid var(--ix-line2);border-radius:5px;color:var(--ix-tx);font-size:12px;padding:0 6px;outline:none;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ix-seg{display:flex;flex:1;min-width:0;background:var(--ix-input);border:1px solid var(--ix-line2);border-radius:6px;padding:2px;gap:2px}
-.ix-seg-b{flex:1;min-width:0;height:22px;padding:0 4px;border:none;border-radius:4px;background:transparent;color:var(--ix-tx2);font-size:11px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.ix-seg-b{flex:1;min-width:0;height:22px;padding:0 3px;border:none;border-radius:4px;background:transparent;color:var(--ix-tx2);font-size:11px;cursor:pointer;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 .ix-seg-b:hover{color:var(--ix-tx);background:rgba(255,255,255,.04)}
 .ix-seg-b.is-on{background:var(--ix-ac-bg);color:var(--ix-ac-tx);font-weight:600}
 .ix-seg-b:disabled{opacity:.4;cursor:not-allowed}
@@ -85,3 +86,32 @@
 .ix-empty{padding:32px 16px;text-align:center;color:var(--ix-tx3);font-size:12px}
 .ix-resize{position:absolute;left:-3px;top:0;bottom:0;width:6px;cursor:col-resize;z-index:20}
 .ix-resize:hover,.ix-resize.is-drag{background:rgba(56,189,248,.35)}
+
+/* PS / Figma 风格右侧图层面板分层与留白体系 */
+.lp-shell{display:flex;flex-direction:column;height:100%;min-height:0;background:#080a16}
+.lp-top{flex-shrink:0;padding:10px 12px;background:#10132a;border-bottom:1px solid rgba(255,255,255,.08);display:flex;flex-direction:column;gap:8px}
+.lp-dock{flex-shrink:0;padding:10px 10px 0}
+.lp-stack-card{background:#0c0f21;border:1px solid rgba(255,255,255,.09);border-radius:9px;display:flex;flex-direction:column;overflow:visible;box-shadow:0 2px 10px rgba(0,0,0,.22)}
+.lp-stack-head{display:flex;align-items:center;gap:5px;padding:7px 9px;background:rgba(255,255,255,.028);border-bottom:1px solid rgba(255,255,255,.06);border-radius:8px 8px 0 0}
+.lp-stack-list{display:flex;flex-direction:column;gap:3px;padding:6px;max-height:178px;overflow-y:auto;scrollbar-width:thin;scrollbar-color:#2a2f45 transparent}
+.lp-stack-list::-webkit-scrollbar{width:5px}.lp-stack-list::-webkit-scrollbar-thumb{background:#2a2f45;border-radius:3px}
+.lp-layer-row{display:flex;align-items:center;gap:6px;min-height:30px;padding:0 7px;border-radius:6px;cursor:pointer;border:1px solid transparent;transition:background .12s ease,border-color .12s ease}
+.lp-layer-row:hover{background:rgba(255,255,255,.045)}
+.lp-layer-row.is-selected{background:rgba(56,189,248,.13);border-color:rgba(56,189,248,.3);box-shadow:inset 2.5px 0 0 #38bdf8}
+.lp-layer-row.is-checked{background:rgba(245,158,11,.15);border-color:rgba(245,158,11,.35)}
+.lp-layer-row .lp-hover-ctrl{opacity:0;transition:opacity .12s ease}
+.lp-layer-row:hover .lp-hover-ctrl,.lp-layer-row.is-selected .lp-hover-ctrl,.lp-layer-row.is-checked .lp-hover-ctrl,.lp-layer-row.is-multi .lp-hover-ctrl{opacity:1}
+.lp-stack-base{height:28px;padding:0 10px;background:rgba(255,255,255,.02);border-top:1px solid rgba(255,255,255,.06);border-radius:0 0 8px 8px;display:flex;align-items:center;gap:6px}
+.lp-stack-base:hover{background:rgba(56,189,248,.06)}
+.lp-groove{flex-shrink:0;display:flex;align-items:center;gap:8px;padding:11px 12px 6px}
+.lp-groove-label{font-size:10.5px;font-weight:700;letter-spacing:.6px;color:var(--ix-tx3);white-space:nowrap}
+.lp-groove-line{flex:1;height:1px;background:rgba(255,255,255,.07)}
+.lp-props-scroll{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;padding:0 10px 18px;scrollbar-width:thin;scrollbar-color:#2a2f45 transparent}
+.lp-props-scroll::-webkit-scrollbar{width:6px}.lp-props-scroll::-webkit-scrollbar-thumb{background:#2a2f45;border-radius:3px}
+.lp-inspector-body{display:flex;flex-direction:column;gap:8px;min-width:0;max-width:100%}
+.lp-inspector-head{display:flex;align-items:center;gap:6px;padding:9px 10px;border-radius:9px;background:#131733;border:1px solid rgba(56,189,248,.22);box-shadow:0 2px 8px rgba(0,0,0,.18)}
+.lp-inspector-body .ix-sec{border:1px solid rgba(255,255,255,.08);border-radius:9px;background:#11142b;overflow:visible}
+.lp-inspector-body .ix-sec-h{min-height:40px;padding:0 12px;border-radius:8px}
+.lp-inspector-body .ix-sec.is-open>.ix-sec-h{background:rgba(255,255,255,.022);border-bottom:1px solid rgba(255,255,255,.055);border-radius:8px 8px 0 0}
+.lp-inspector-body .ix-sec-b{padding:10px 12px 14px;gap:8px}
+.lp-inspector-body .ix-row{min-height:32px;gap:10px}

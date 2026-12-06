@@ -1,6 +1,5 @@
 import { FastifyPluginAsync } from 'fastify';
 import { spawn } from 'child_process';
-import fs from 'fs';
 import path from 'path';
 import {
   AppSettings,
@@ -9,58 +8,31 @@ import {
   resourcesDir,
   saveSettings,
 } from '../services/storage.js';
+import { detectGpuCapabilities } from '../services/gpu-probe.js';
 import {
   cancelFfmpegInstall,
   getInstallStatus,
   startFfmpegInstall,
 } from '../services/ffmpeg-installer.js';
+import { isUnsafePathInput, validateBinaryPath as validateBinaryPathCore } from '../security.js';
+import { sanitizeMcpServerName } from '../services/runtime.js';
+import { normalizeImportTitleRule } from '../../shared/naming.js';
 
-const VALID_ENCODERS = new Set(['h264_nvenc', 'h264_videotoolbox', 'libx264']);
+const VALID_ENCODERS = new Set(['auto', 'h264_nvenc', 'h264_videotoolbox', 'libx264']);
 const VALID_QUALITIES = new Set(['ultra', 'high', 'fast']);
 const VALID_PERF_MODES = new Set(['silent', 'full']);
 const VALID_INDEX_FORMATS = new Set(['pad3', 'pad2', 'num', 'dot']);
+const VALID_EXPORT_NAME_SOURCES = new Set(['title', 'exportName', 'longVideo', 'index', 'date', 'custom']);
+const VALID_DATE_FORMATS = new Set(['YYYYMMDD', 'YYMMDD', 'YYYY-MM-DD', 'MMDD']);
+const VALID_ILLEGAL_MODES = new Set(['smart', 'underscore', 'space']);
+const VALID_SUBFOLDER_MODES = new Set(['none', 'date', 'date_tab', 'date_layout', 'tab', 'layout']);
 
 export function validateBinaryPath(
   rawPath: unknown,
   expectedBase: 'ffmpeg' | 'ffprobe',
   baseDir = resourcesDir
 ): { ok: true; resolved: string } | { ok: false; error: string } {
-  const label = expectedBase === 'ffmpeg' ? 'FFmpeg' : 'FFprobe';
-  if (typeof rawPath !== 'string') {
-    return { ok: false, error: `${label} 路径格式无效` };
-  }
-  const trimmed = rawPath.trim().replace(/^"+|"+$/g, '').trim();
-  if (!trimmed || /[\x00-\x1F]/.test(trimmed)) {
-    return { ok: false, error: `${label} 路径不能为空或包含控制字符` };
-  }
-  if (/^(\\\\|\/\/)/.test(trimmed)) {
-    return { ok: false, error: `${label} 路径不允许使用网络共享路径 (UNC)` };
-  }
-
-  const resolved = path.resolve(baseDir, trimmed);
-  if (/^(\\\\|\/\/)/.test(resolved)) {
-    return { ok: false, error: `${label} 路径不允许使用网络共享路径 (UNC)` };
-  }
-
-  const base = path.basename(resolved).toLowerCase();
-  if (base !== expectedBase && base !== `${expectedBase}.exe`) {
-    return {
-      ok: false,
-      error: `${label} 可执行文件名必须为 ${expectedBase} 或 ${expectedBase}.exe`,
-    };
-  }
-
-  let stat: fs.Stats;
-  try {
-    stat = fs.statSync(resolved);
-  } catch {
-    return { ok: false, error: `${label} 可执行文件不存在: ${resolved}` };
-  }
-  if (!stat.isFile()) {
-    return { ok: false, error: `${label} 路径必须指向实际文件，不能是文件夹: ${resolved}` };
-  }
-
-  return { ok: true, resolved };
+  return validateBinaryPathCore(rawPath, expectedBase, baseDir);
 }
 
 function sanitizeSettingsPatch(raw: unknown, current: AppSettings): AppSettings {
@@ -69,7 +41,7 @@ function sanitizeSettingsPatch(raw: unknown, current: AppSettings): AppSettings 
   const next: AppSettings = { ...current };
 
   const cleanPathStr = (v: unknown): string | null =>
-    typeof v === 'string' && v.trim() && !v.includes('\0') ? v.trim() : null;
+    typeof v === 'string' && v.trim() && !isUnsafePathInput(v) ? v.trim() : null;
 
   const out = cleanPathStr(body.outputDir);
   if (out) next.outputDir = out;
@@ -94,6 +66,50 @@ function sanitizeSettingsPatch(raw: unknown, current: AppSettings): AppSettings 
   }
   if (typeof body.indexFormat === 'string' && VALID_INDEX_FORMATS.has(body.indexFormat)) {
     next.indexFormat = body.indexFormat as AppSettings['indexFormat'];
+  }
+  if (typeof body.exportNameSource === 'string' && VALID_EXPORT_NAME_SOURCES.has(body.exportNameSource)) {
+    next.exportNameSource = body.exportNameSource as AppSettings['exportNameSource'];
+  }
+  if (typeof body.exportCustomTemplate === 'string' && !/[\x00-\x1F]/.test(body.exportCustomTemplate)) {
+    next.exportCustomTemplate = body.exportCustomTemplate.slice(0, 120) || '{序号}_{标题}';
+  }
+  if (typeof body.exportStartIndex === 'number' && Number.isFinite(body.exportStartIndex)) {
+    next.exportStartIndex = Math.max(0, Math.min(999999, Math.floor(body.exportStartIndex)));
+  }
+  if (typeof body.exportNamePrefix === 'string' && !/[\x00-\x1F]/.test(body.exportNamePrefix)) {
+    next.exportNamePrefix = body.exportNamePrefix.slice(0, 40);
+  }
+  if (typeof body.exportNameSuffix === 'string' && !/[\x00-\x1F]/.test(body.exportNameSuffix)) {
+    next.exportNameSuffix = body.exportNameSuffix.slice(0, 40);
+  }
+  if (typeof body.exportIncludeLayoutTag === 'boolean') {
+    next.exportIncludeLayoutTag = body.exportIncludeLayoutTag;
+  }
+  if (typeof body.exportDateFormat === 'string' && VALID_DATE_FORMATS.has(body.exportDateFormat)) {
+    next.exportDateFormat = body.exportDateFormat as AppSettings['exportDateFormat'];
+  }
+  if (typeof body.exportScheduleStartDate === 'string') {
+    const trimmed = body.exportScheduleStartDate.trim();
+    next.exportScheduleStartDate = /^\d{4}-\d{2}-\d{2}$/.test(trimmed) ? trimmed : '';
+  }
+  if (typeof body.exportSchedulePerDay === 'number' && Number.isFinite(body.exportSchedulePerDay)) {
+    next.exportSchedulePerDay = Math.max(0, Math.min(99, Math.floor(body.exportSchedulePerDay)));
+  }
+  if (typeof body.exportMaxTitleLength === 'number' && Number.isFinite(body.exportMaxTitleLength)) {
+    next.exportMaxTitleLength = Math.max(0, Math.min(120, Math.floor(body.exportMaxTitleLength)));
+  }
+  if (typeof body.exportIllegalCharMode === 'string' && VALID_ILLEGAL_MODES.has(body.exportIllegalCharMode)) {
+    next.exportIllegalCharMode = body.exportIllegalCharMode as AppSettings['exportIllegalCharMode'];
+  }
+  if (typeof body.exportSubfolderMode === 'string' && VALID_SUBFOLDER_MODES.has(body.exportSubfolderMode)) {
+    next.exportSubfolderMode = body.exportSubfolderMode as AppSettings['exportSubfolderMode'];
+    next.autoDateFolder =
+      body.exportSubfolderMode === 'date' ||
+      body.exportSubfolderMode === 'date_tab' ||
+      body.exportSubfolderMode === 'date_layout';
+  }
+  if (body.importTitleRule && typeof body.importTitleRule === 'object') {
+    next.importTitleRule = normalizeImportTitleRule(body.importTitleRule as any);
   }
   if (Array.isArray(body.mediaRoots)) {
     next.mediaRoots = body.mediaRoots
@@ -121,6 +137,12 @@ function sanitizeSettingsPatch(raw: unknown, current: AppSettings): AppSettings 
   }
   if (typeof body.mcpEnabled === 'boolean') {
     next.mcpEnabled = body.mcpEnabled;
+  }
+  if (typeof body.mcpServerName === 'string') {
+    next.mcpServerName = sanitizeMcpServerName(body.mcpServerName, 'split-studio');
+  }
+  if (body.updateChannel === 'stable' || body.updateChannel === 'beta') {
+    next.updateChannel = body.updateChannel;
   }
   return next;
 }
@@ -151,6 +173,7 @@ export function applyValidatedSettingsUpdate(
       return { ok: true, value: check.resolved };
     }
 
+    // 若前端未改动该路径（与旧配置一致，如移动项目目录后仅修改并发数），且旧文件名合法，自动回退内置 bin
     if (typeof rawVal === 'string' && rawVal.trim() === currentVal.trim()) {
       const rawBase = path.basename(rawVal.trim()).toLowerCase();
       if (rawBase === expectedBase || rawBase === `${expectedBase}.exe`) {
@@ -175,10 +198,7 @@ export function applyValidatedSettingsUpdate(
   return { ok: true, settings: updated };
 }
 
-async function testEncoderSupport(
-  ffmpegBin: string,
-  codec: 'h264_nvenc' | 'h264_videotoolbox'
-): Promise<boolean> {
+async function testVideoToolboxSupport(ffmpegBin: string): Promise<boolean> {
   try {
     await new Promise<void>((resolve, reject) => {
       const proc = spawn(
@@ -192,7 +212,7 @@ async function testEncoderSupport(
           '-t',
           '0.2',
           '-c:v',
-          codec,
+          'h264_videotoolbox',
           '-f',
           'null',
           '-',
@@ -200,15 +220,13 @@ async function testEncoderSupport(
         { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] }
       );
       const timer = setTimeout(() => {
-        try {
-          proc.kill();
-        } catch {}
-        reject(new Error(`${codec} check timeout`));
+        try { proc.kill(); } catch {}
+        reject(new Error('h264_videotoolbox check timeout'));
       }, 8000);
       proc.on('close', (code) => {
         clearTimeout(timer);
         if (code === 0) resolve();
-        else reject(new Error(`${codec} exited with code ${code}`));
+        else reject(new Error(`h264_videotoolbox exited with code ${code}`));
       });
       proc.on('error', (err) => {
         clearTimeout(timer);
@@ -223,7 +241,22 @@ async function testEncoderSupport(
 
 export const settingsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/api/settings', async () => {
-    return getSettings();
+    const settings = getSettings();
+    const ffmpegCheck = validateBinaryPath(settings.ffmpegPath, 'ffmpeg');
+    let hardware: { probed: boolean; nvencAvailable: boolean; nvencBRefSupported: boolean } = {
+      probed: false,
+      nvencAvailable: false,
+      nvencBRefSupported: false,
+    };
+    if (ffmpegCheck.ok) {
+      const caps = await detectGpuCapabilities(ffmpegCheck.resolved);
+      hardware = {
+        probed: caps.probed,
+        nvencAvailable: caps.nvencAvailable,
+        nvencBRefSupported: caps.nvencBRefSupported,
+      };
+    }
+    return { ...settings, hardware };
   });
 
   fastify.put<{ Body: Partial<AppSettings> }>('/api/settings', async (req, reply) => {
@@ -277,6 +310,7 @@ export const settingsRoutes: FastifyPluginAsync = async (fastify) => {
     let videotoolboxAvailable = false;
 
     if (ffmpegExists) {
+      // 1. Get version
       try {
         ffmpegVersion = await new Promise<string>((resolve, reject) => {
           const proc = spawn(safeFfmpegBin, ['-version'], {
@@ -305,12 +339,16 @@ export const settingsRoutes: FastifyPluginAsync = async (fastify) => {
         ffmpegVersion = `Error: ${(err as Error).message}`;
       }
 
+      // 2. Test NVENC / VideoToolbox encoding support
       if (process.platform === 'darwin') {
-        videotoolboxAvailable = await testEncoderSupport(safeFfmpegBin, 'h264_videotoolbox');
+        videotoolboxAvailable = await testVideoToolboxSupport(safeFfmpegBin);
       } else {
-        nvencAvailable = await testEncoderSupport(safeFfmpegBin, 'h264_nvenc');
+        const caps = await detectGpuCapabilities(safeFfmpegBin, true);
+        nvencAvailable = caps.nvencAvailable;
       }
     }
+
+    const gpuCaps = ffmpegExists ? await detectGpuCapabilities(safeFfmpegBin) : null;
 
     return {
       ok: ffmpegExists && ffprobeExists,
@@ -318,6 +356,7 @@ export const settingsRoutes: FastifyPluginAsync = async (fastify) => {
       ffprobeExists,
       ffmpegVersion,
       nvencAvailable,
+      nvencBRefSupported: Boolean(gpuCaps?.nvencBRefSupported),
       videotoolboxAvailable,
       platform: process.platform,
       arch: process.arch,

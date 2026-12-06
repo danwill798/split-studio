@@ -35,11 +35,16 @@ function getFluentDataset(): IconifyJsonDataset {
 
 function resolveFluentIcon(name: string): { body: string; width: number; height: number } | null {
   const dataset = getFluentDataset();
-  let entry = dataset.icons[name];
-  if (!entry && dataset.aliases?.[name]) {
-    entry = dataset.icons[dataset.aliases[name].parent];
+  let entry = Object.prototype.hasOwnProperty.call(dataset.icons, name)
+    ? dataset.icons[name]
+    : undefined;
+  if (!entry && dataset.aliases && Object.prototype.hasOwnProperty.call(dataset.aliases, name)) {
+    const parentName = dataset.aliases[name]?.parent;
+    if (parentName && Object.prototype.hasOwnProperty.call(dataset.icons, parentName)) {
+      entry = dataset.icons[parentName];
+    }
   }
-  if (!entry) return null;
+  if (!entry || typeof entry.body !== 'string') return null;
   return {
     body: entry.body,
     width: entry.width ?? dataset.width ?? 32,
@@ -190,6 +195,7 @@ function parseIconifyId(id: string): { prefix: string; name: string } | null {
 const SVG_SANDBOX_CSP = "default-src 'none'; img-src data:; style-src 'unsafe-inline'; sandbox";
 
 export function sanitizeSvgMarkup(rawSvg: string): string {
+  // 剥离脚本、外部对象嵌入、SMIL 动态属性篡改、斜杠/空白分隔的内联事件处理器与危险协议链接，防止上游或本地 SVG 夹带 XSS 载荷
   return rawSvg
     .replace(/<script\b[\s\S]*?<\/script>/gi, '')
     .replace(/<script\b[^>]*\/?>/gi, '')
@@ -391,6 +397,7 @@ export function materializeFluentEmoji(rawName: string): {
 }
 
 export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
+  // 1. 离线 Fluent Emoji (MIT) 检索、预览与落盘缓存
   fastify.get<{ Querystring: { q?: string; limit?: string } }>(
     '/api/stickers/fluent/search',
     async (req) => {
@@ -437,6 +444,7 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
       if (!icon) {
         return reply.status(404).send({ error: 'Icon not found' });
       }
+      const relPath = `data/sticker-cache/fluent-${name}.svg`;
       const absPath = path.join(stickerCacheDir, `fluent-${name}.svg`);
       if (!fs.existsSync(absPath) || fs.statSync(absPath).size === 0) {
         writeFileAtomic(
@@ -444,10 +452,11 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
           sanitizeSvgMarkup(buildStandaloneSvg(icon.body, icon.width, icon.height, 512))
         );
       }
-      return { src: `data/sticker-cache/fluent-${name}.svg`, width: 512, height: 512 };
+      return { src: relPath, width: 512, height: 512 };
     }
   );
 
+  // 2. Microsoft Fluent UI Emoji Animated (MIT 协议，免署名商用) 列表、代理缓存 APNG 与落盘
   fastify.get<{ Querystring: { q?: string; category?: string } }>(
     '/api/stickers/fluent-anim/list',
     async (req) => {
@@ -538,6 +547,7 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
     }
   );
 
+  // 3. Iconify 开源可商用图标搜索（仅白名单集合，批量预拉取 JSON 避免 429 限流，失败时降级至离线 Fluent 检索）
   fastify.get<{ Querystring: { q?: string; prefix?: string; limit?: string } }>(
     '/api/stickers/iconify/search',
     async (req) => {
@@ -551,6 +561,7 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
           : [...SAFE_ICONIFY_PREFIXES];
 
       const upstreamQuery = q ? pickUpstreamIconifyQuery(q) : 'heart';
+
       for (const host of ICONIFY_API_HOSTS) {
         const url = `${host}/search?query=${encodeURIComponent(
           upstreamQuery
@@ -561,10 +572,7 @@ export const stickerRoutes: FastifyPluginAsync = async (fastify) => {
           const data = (await res.json()) as { icons?: string[] };
           const items = (data.icons || [])
             .map((id) => ({ raw: id, parsed: parseIconifyId(id) }))
-            .filter(
-              (x): x is { raw: string; parsed: { prefix: string; name: string } } =>
-                Boolean(x.parsed)
-            )
+            .filter((x): x is { raw: string; parsed: { prefix: string; name: string } } => Boolean(x.parsed))
             .slice(0, limit)
             .map(({ raw, parsed }) => ({
               id: raw,

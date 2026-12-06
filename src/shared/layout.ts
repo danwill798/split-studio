@@ -383,6 +383,229 @@ export function resolveGridWindow(
 }
 
 /**
+ * 为指定画布尺寸计算默认开启的视窗留白尺寸（确保 9:16、4:5、1:1、16:9 均有明显留白）
+ */
+export function defaultGridWindowForCanvas(
+  _canvasW: number,
+  canvasH: number
+): { y: number; h: number } {
+  let h: number;
+  if (canvasH >= 1700) {
+    h = 1080; // 9:16 -> 上下各 420 / 默认居中 Y=360 兼容对播视窗
+    return { y: 360, h };
+  } else if (canvasH >= 1300) {
+    h = 960; // 4:5 -> 上下各约 195px 留白
+  } else {
+    h = Math.max(200, Math.min(canvasH - 120, evenFloor(canvasH * 0.72))); // 1:1 / 16:9 -> 776px，上下各约 152px 留白
+  }
+  const y = evenFloor(Math.max(0, Math.round((canvasH - h) / 2)));
+  return { y, h };
+}
+
+/**
+ * 切换画布比例时按原占比平滑缩放已开启的视窗参数，避免因为新画布更矮导致视窗意外关闭
+ */
+export function rescaleGridWindowForCanvas(
+  curY: number | null | undefined,
+  curH: number | null | undefined,
+  oldH: number,
+  newH: number
+): { y: number; h: number } {
+  const prev = resolveGridWindow(curY, curH, oldH);
+  if (!prev || oldH <= 0) return defaultGridWindowForCanvas(1080, newH);
+  const hRatio = prev.h / oldH;
+  const yRatio = prev.y / oldH;
+  const nextH = Math.max(200, Math.min(newH - 40, evenFloor(newH * hRatio)));
+  const maxY = Math.max(0, newH - nextH);
+  const nextY = evenFloor(Math.max(0, Math.min(maxY, Math.round(newH * yRatio))));
+  return { y: nextY, h: nextH };
+}
+
+/**
+ * 将基础布局模式（单屏/双屏/三屏/对播/小窗）无损转换为等价的自由多格切割树，
+ * 用于在任意模式下开启「视窗与留白」并保证预览与 FFmpeg 导出 100% 一致
+ */
+export function buildGridTreeForLayout(
+  layout: TabLayout,
+  opts?: {
+    splitY?: number | null;
+    longPosition?: 'top' | 'bottom' | null;
+    duetSplitX?: number | null;
+    duetSwapVideos?: boolean | null;
+    pipSwapVideos?: boolean | null;
+  }
+): GridNode {
+  const splitY = Math.max(0.15, Math.min(0.85, opts?.splitY ?? 0.5));
+  const isLongTop = opts?.longPosition !== 'bottom';
+
+  if (layout === 'single') {
+    return { type: 'leaf', id: 'cell-main', role: 'long' };
+  }
+  if (layout === 'split3') {
+    const subV: GridNode = {
+      type: 'split',
+      id: 'split3-sub-v',
+      dir: 'v',
+      ratio: 0.5,
+      first: { type: 'leaf', id: 'cell-left', role: 'short1' },
+      second: { type: 'leaf', id: 'cell-right', role: 'short2' },
+    };
+    const mainLeaf: GridNode = { type: 'leaf', id: 'cell-main', role: 'long' };
+    return {
+      type: 'split',
+      id: 'split3-root-h',
+      dir: 'h',
+      ratio: splitY,
+      first: isLongTop ? mainLeaf : subV,
+      second: isLongTop ? subV : mainLeaf,
+    };
+  }
+  if (layout === 'duet') {
+    const swap = Boolean(opts?.duetSwapVideos);
+    return {
+      type: 'split',
+      id: 'duet-root-v',
+      dir: 'v',
+      ratio: Math.max(0.15, Math.min(0.85, opts?.duetSplitX ?? 0.5)),
+      first: { type: 'leaf', id: 'cell-left', role: swap ? 'short1' : 'long' },
+      second: { type: 'leaf', id: 'cell-right', role: swap ? 'long' : 'short1' },
+    };
+  }
+  if (layout === 'pip') {
+    const swap = Boolean(opts?.pipSwapVideos);
+    return {
+      type: 'split',
+      id: 'pip-root-h',
+      dir: 'h',
+      ratio: 0.5,
+      first: { type: 'leaf', id: 'cell-main', role: swap ? 'short1' : 'long' },
+      second: { type: 'leaf', id: 'cell-sub', role: swap ? 'long' : 'short1' },
+    };
+  }
+  return {
+    type: 'split',
+    id: 'split2-root-h',
+    dir: 'h',
+    ratio: splitY,
+    first: { type: 'leaf', id: 'cell-top', role: isLongTop ? 'long' : 'short1' },
+    second: { type: 'leaf', id: 'cell-bottom', role: isLongTop ? 'short1' : 'long' },
+  };
+}
+
+/**
+ * 按多格预设生成 Row 更新补丁（同步多格树、gridPresetId、绑定画布比例及视窗留白参数）
+ */
+export function buildRowPatchFromGridPreset(
+  preset: GridPreset,
+  opts?: {
+    applyBoundRatio?: boolean;
+    fallbackRatio?: CanvasRatio;
+  }
+): Partial<Row> {
+  const applyBoundRatio = opts?.applyBoundRatio !== false;
+  const targetRatio: CanvasRatio =
+    (applyBoundRatio && preset.canvasRatio) || opts?.fallbackRatio || '9:16';
+  const { height: targetH } = getCanvasDimensions(targetRatio);
+
+  const patch: Partial<Row> = {
+    layout: 'grid',
+    gridLayout: normalizeGridTree(preset.tree),
+    gridPresetId: preset.id,
+  };
+
+  if (applyBoundRatio && preset.canvasRatio) {
+    patch.canvasRatio = preset.canvasRatio;
+    patch.canvasWidth = null;
+    patch.canvasHeight = null;
+  }
+
+  if (preset.windowEnabled === true) {
+    const resolved =
+      resolveGridWindow(preset.windowY, preset.windowH, targetH) ||
+      defaultGridWindowForCanvas(getCanvasDimensions(targetRatio).width, targetH);
+    patch.gridWindowY = resolved.y;
+    patch.gridWindowH = resolved.h;
+    if (preset.bgSource === 'color') {
+      patch.duetBgSource = 'color';
+      patch.duetBgColor = preset.bgColor || '#000000';
+    } else if (preset.bgSource === 'main') {
+      patch.duetBgSource = 'main';
+    }
+  } else if (preset.windowEnabled === false) {
+    patch.gridWindowY = null;
+    patch.gridWindowH = null;
+  }
+
+  return patch;
+}
+
+function gridStructureKey(node: GridNode): string {
+  if (node.type === 'leaf') return `L:${node.role}`;
+  return `S:${node.dir}:${Math.round(node.ratio * 100)}(${gridStructureKey(node.first)},${gridStructureKey(node.second)})`;
+}
+
+/**
+ * 精准识别某行对应的多格预设（优先匹配 gridPresetId，兼容原版与水平/垂直镜像翻转后的结构）
+ */
+export function matchGridPresetForRow(
+  row: Pick<Row, 'gridPresetId' | 'gridLayout'> & { canvasRatio?: CanvasRatio | null },
+  presets: GridPreset[],
+  fallbackTree?: GridNode | null,
+  effectiveCanvasRatio?: CanvasRatio | null
+): GridPreset | null {
+  const tree = row.gridLayout || fallbackTree;
+  if (!tree || presets.length === 0) return null;
+  const normTree = normalizeGridTree(tree);
+  const treeKey = gridStructureKey(normTree);
+  const targetRatio = effectiveCanvasRatio ?? row.canvasRatio ?? null;
+
+  const ratioCompatible = (p: GridPreset) =>
+    !targetRatio || !p.canvasRatio || p.canvasRatio === targetRatio;
+
+  const matchesPreset = (p: GridPreset) => {
+    if (!ratioCompatible(p)) return false;
+    const pNorm = normalizeGridTree(p.tree);
+    if (gridStructureKey(pNorm) === treeKey) return true;
+    if (gridStructureKey(flipGridTreeH(pNorm)) === treeKey) return true;
+    return false;
+  };
+
+  if (row.gridPresetId) {
+    const byId = presets.find((p) => p.id === row.gridPresetId);
+    if (byId && matchesPreset(byId)) {
+      return byId;
+    }
+  }
+
+  return (
+    presets.find((p) => ratioCompatible(p) && gridStructureKey(normalizeGridTree(p.tree)) === treeKey) ||
+    presets.find(
+      (p) => ratioCompatible(p) && gridStructureKey(flipGridTreeH(normalizeGridTree(p.tree))) === treeKey
+    ) ||
+    null
+  );
+}
+
+/**
+ * 为未匹配到已保存预设的多格树生成稳定结构指纹与直观中文简称（如「上1下3」「左1右3」「左1右2」）
+ */
+export function describeGridTreeStructure(tree: GridNode): { signature: string; label: string } {
+  const norm = normalizeGridTree(tree);
+  const signature = gridStructureKey(norm);
+
+  const countLeaves = (n: GridNode): number =>
+    n.type === 'leaf' ? 1 : countLeaves(n.first) + countLeaves(n.second);
+
+  if (norm.type === 'leaf') {
+    return { signature, label: '单格多格' };
+  }
+  const n1 = countLeaves(norm.first);
+  const n2 = countLeaves(norm.second);
+  const label = norm.dir === 'h' ? `上${n1}下${n2}` : `左${n1}右${n2}`;
+  return { signature, label };
+}
+
+/**
  * 解析 BSP 网格树为平坦的格子数组 (cells) 与可拖拽切割线数组 (lines)
  */
 export function resolveGridTree(

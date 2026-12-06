@@ -6,6 +6,7 @@ import { RenderSpec, VideoQualityPreset } from '../../shared/types.js';
 import { buildFfmpegArgs } from '../../shared/ffmpeg-args.js';
 import { validateBinaryPath } from '../routes/settings.js';
 import { cacheDir, getSettings, logsDir } from './storage.js';
+import { detectGpuCapabilities } from './gpu-probe.js';
 
 const activeFfmpegProcesses = new Map<string, Set<ChildProcess>>();
 
@@ -49,6 +50,7 @@ export interface RenderRowOptions {
   watermarkPath?: string;
   performanceMode?: 'silent' | 'full';
   videoQuality?: VideoQualityPreset;
+  maxFileSizeMB?: number | null;
   concurrency?: number;
   isCancelled?: () => boolean;
   onProgress?: (progress: RenderRowProgress) => void;
@@ -97,62 +99,77 @@ function runFfmpegProcess(
     }
 
     const logStream = fs.createWriteStream(logPath, { flags: 'a', encoding: 'utf8' });
+    logStream.write(`\n--- FFmpeg Start: ${new Date().toISOString()} ---\n`);
+    logStream.write(`CMD: ${ffmpegPath} ${args.join(' ')}\n\n`);
 
-    logStream.write(`\n=== Execution Started: ${new Date().toISOString()} ===\n`);
-    logStream.write(`Command: ${ffmpegPath} ${args.join(' ')}\n\n`);
-
-    let stderr = '';
-    let currentFps = 0;
-    let currentSpeed = '';
+    let stderrBuf = '';
+    let lastTime = 0;
+    let lastFps = 0;
+    let lastSpeed = '';
 
     proc.stdout.on('data', (data) => {
-      const text = data.toString();
-      const lines = text.split('\n');
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed.startsWith('fps=')) {
-          currentFps = parseFloat(trimmed.slice(4)) || 0;
-        } else if (trimmed.startsWith('speed=')) {
-          currentSpeed = trimmed.slice(6);
-        } else if (trimmed.startsWith('out_time_us=')) {
-          const us = parseInt(trimmed.slice(12), 10);
-          if (!isNaN(us) && totalDuration > 0) {
-            const outTimeSec = us / 1_000_000;
-            const percent = Math.min(100, Math.round((outTimeSec / totalDuration) * 100));
-            onProgress?.({
-              percent,
-              outTimeSec,
-              fps: currentFps,
-              speed: currentSpeed,
-            });
-          }
-        }
-      }
+      logStream.write(data);
     });
+
+    const parseTime = (str: string): number => {
+      const m = str.match(/(\d{2}):(\d{2}):(\d{2})\.(\d+)/);
+      if (!m) return 0;
+      const h = parseInt(m[1], 10);
+      const min = parseInt(m[2], 10);
+      const s = parseInt(m[3], 10);
+      const ms = parseFloat(`0.${m[4]}`);
+      return h * 3600 + min * 60 + s + ms;
+    };
+
+    const parseLine = (line: string) => {
+      if (line.startsWith('out_time=')) {
+        lastTime = parseTime(line.slice(9).trim());
+      } else if (line.includes('time=')) {
+        const t = parseTime(line);
+        if (t > 0) lastTime = t;
+      }
+      if (line.startsWith('fps=')) {
+        lastFps = parseFloat(line.slice(4)) || 0;
+      } else if (line.includes('fps=')) {
+        const m = line.match(/fps=\s*([\d.]+)/);
+        if (m) lastFps = parseFloat(m[1]);
+      }
+      if (line.startsWith('speed=')) {
+        lastSpeed = line.slice(6).trim();
+      } else if (line.includes('speed=')) {
+        const m = line.match(/speed=\s*([^\s]+)/);
+        if (m) lastSpeed = m[1];
+      }
+      if (onProgress && totalDuration > 0 && lastTime > 0) {
+        const pct = Math.min(99, Math.max(1, Math.round((lastTime / totalDuration) * 100)));
+        onProgress({ percent: pct, outTimeSec: lastTime, fps: lastFps, speed: lastSpeed });
+      }
+    };
 
     proc.stderr.on('data', (data) => {
       const text = data.toString();
-      stderr += text;
-      if (stderr.length > 16384) {
-        stderr = stderr.slice(-16384);
-      }
+      stderrBuf += text;
+      if (stderrBuf.length > 12000) stderrBuf = stderrBuf.slice(-12000);
       logStream.write(text);
+      for (const line of text.split(/\r?\n/)) {
+        if (line.trim()) parseLine(line.trim());
+      }
     });
 
     proc.on('close', (code) => {
       if (taskId) {
         activeFfmpegProcesses.get(taskId)?.delete(proc);
       }
-      logStream.write(`\n=== Process Exited With Code: ${code} ===\n`);
+      logStream.write(`\n--- FFmpeg Exit Code: ${code} ---\n`);
       logStream.end();
-      resolve({ code: code ?? -1, stderr });
+      resolve({ code: code ?? -1, stderr: stderrBuf });
     });
 
     proc.on('error', (err) => {
       if (taskId) {
         activeFfmpegProcesses.get(taskId)?.delete(proc);
       }
-      logStream.write(`\n=== Spawn Error: ${err.message} ===\n`);
+      logStream.write(`\n--- FFmpeg Process Error: ${err.message} ---\n`);
       logStream.end();
       reject(err);
     });
@@ -198,11 +215,32 @@ export async function renderRowWithFfmpeg(
     }
   }
 
-  const defaultHwEncoder: EncoderType =
-    process.platform === 'darwin' ? 'h264_videotoolbox' : 'h264_nvenc';
-  const preferredEncoder: EncoderType =
-    !settings.encoder || settings.encoder === 'auto' ? defaultHwEncoder : settings.encoder;
-  let activeEncoder: EncoderType = preferredEncoder;
+  const configuredEncoder = settings.encoder || 'auto';
+  let activeEncoder: EncoderType = 'libx264';
+  let nvencBRef = true;
+
+  if (configuredEncoder === 'libx264') {
+    activeEncoder = 'libx264';
+  } else if (
+    process.platform === 'darwin' &&
+    (configuredEncoder === 'auto' || configuredEncoder === 'h264_videotoolbox')
+  ) {
+    activeEncoder = 'h264_videotoolbox';
+  } else if (configuredEncoder === 'h264_videotoolbox') {
+    activeEncoder = 'h264_videotoolbox';
+  } else {
+    const gpuCaps = await detectGpuCapabilities(safeFfmpegBin);
+    if (gpuCaps.nvencAvailable) {
+      activeEncoder = 'h264_nvenc';
+      nvencBRef = gpuCaps.nvencBRefSupported;
+    } else {
+      activeEncoder = 'libx264';
+      console.log(
+        `[FFmpeg] 未检测到可用 NVIDIA NVENC（配置=${configuredEncoder}），直接启用 CPU libx264 兼容编码`
+      );
+    }
+  }
+
   const isSilent = options.performanceMode === 'silent';
   const totalCpus = os.cpus()?.length || 4;
   const currentConcurrency = Math.max(1, Math.min(4, options.concurrency || 1));
@@ -250,6 +288,8 @@ export async function renderRowWithFfmpeg(
       inputThreads: 1,
       filterThreads,
       hwDecode: useCudaDecode,
+      nvencBRef,
+      maxFileSizeMB: options.maxFileSizeMB,
     }
   );
 
@@ -288,6 +328,8 @@ export async function renderRowWithFfmpeg(
           inputThreads: 1,
           filterThreads: wasCrash ? 1 : filterThreads,
           hwDecode: false,
+          nvencBRef: false,
+          maxFileSizeMB: options.maxFileSizeMB,
         }
       );
       result = await runFfmpegProcess(
@@ -315,10 +357,11 @@ export async function renderRowWithFfmpeg(
           quality: activeQuality,
           stillPaths: options.stillPaths,
           watermarkPath: options.watermarkPath,
-          threads: Math.max(1, Math.min(4, threads || 4)),
+          threads: Math.max(2, Math.min(8, threads || 4)),
           inputThreads: 1,
-          filterThreads: 1,
+          filterThreads: Math.max(1, Math.min(4, filterThreads || 2)),
           hwDecode: false,
+          maxFileSizeMB: options.maxFileSizeMB,
         }
       );
 
@@ -347,6 +390,7 @@ export async function renderRowWithFfmpeg(
               inputThreads: 1,
               filterThreads: 1,
               hwDecode: false,
+              maxFileSizeMB: options.maxFileSizeMB,
             }
           );
           result = await runFfmpegProcess(
@@ -370,6 +414,100 @@ export async function renderRowWithFfmpeg(
       throw new Error(
         `FFmpeg render failed with exit code ${result.code}. Details in ${logPath}\nStderr summary: ${result.stderr.slice(-500)}`
       );
+    }
+
+    if (
+      options.maxFileSizeMB &&
+      options.maxFileSizeMB > 0 &&
+      fs.existsSync(partPath) &&
+      !options.isCancelled?.()
+    ) {
+      const limitBytes = options.maxFileSizeMB * 1024 * 1024;
+      const actualBytes = fs.statSync(partPath).size;
+      if (actualBytes > limitBytes) {
+        const safeDuration = Math.max(1, spec.duration);
+        const targetBytes = limitBytes * 0.93;
+        const audioKbps = activeQuality === 'ultra' ? 256 : activeQuality === 'fast' ? 160 : 192;
+        const totalTargetKbps = (targetBytes * 8) / (safeDuration * 1000);
+        const videoTargetKbps = Math.max(280, Math.floor(totalTargetKbps - audioKbps));
+        const videoMaxRateKbps = Math.max(300, Math.floor(videoTargetKbps * 1.06));
+        const videoBufsizeKbps = Math.max(600, Math.round(videoMaxRateKbps * 1.4));
+        const shrinkPartPath = path.join(
+          path.dirname(partPath),
+          `.${safeBase}_${process.pid}_${Date.now()}.shrink.mp4`
+        );
+        const shrinkVideoArgs: string[] =
+          activeEncoder === 'h264_nvenc'
+            ? [
+                '-c:v', 'h264_nvenc',
+                '-preset', 'p6',
+                '-tune', 'hq',
+                '-rc', 'vbr',
+                '-b:v', `${videoTargetKbps}k`,
+                '-maxrate', `${videoMaxRateKbps}k`,
+                '-bufsize', `${videoBufsizeKbps}k`,
+                '-rc-lookahead', '24',
+                '-multipass', 'fullres',
+                '-spatial-aq', '1',
+                '-temporal-aq', '1',
+                '-profile:v', 'high',
+                '-pix_fmt', 'yuv420p',
+              ]
+            : activeEncoder === 'h264_videotoolbox'
+            ? [
+                '-c:v', 'h264_videotoolbox',
+                '-b:v', `${videoTargetKbps}k`,
+                '-maxrate', `${videoMaxRateKbps}k`,
+                '-bufsize', `${videoBufsizeKbps}k`,
+                '-profile:v', 'high',
+                '-pix_fmt', 'yuv420p',
+              ]
+            : [
+                '-c:v', 'libx264',
+                '-preset', 'medium',
+                '-b:v', `${videoTargetKbps}k`,
+                '-maxrate', `${videoMaxRateKbps}k`,
+                '-bufsize', `${videoBufsizeKbps}k`,
+                '-profile:v', 'high',
+                '-pix_fmt', 'yuv420p',
+              ];
+        const shrinkArgs: string[] = [
+          '-y',
+          '-hide_banner',
+          '-loglevel', 'warning',
+          '-progress', 'pipe:2',
+          '-i', partPath,
+          '-map', '0:v:0',
+          '-map', '0:a?',
+          ...shrinkVideoArgs,
+          '-c:a', 'copy',
+          '-movflags', '+faststart',
+          shrinkPartPath,
+        ];
+        try {
+          const shrinkRes = await runFfmpegProcess(
+            safeFfmpegBin,
+            shrinkArgs,
+            logPath,
+            spec.duration,
+            options.performanceMode,
+            options.onProgress,
+            options.taskId
+          );
+          if (shrinkRes.code === 0 && fs.existsSync(shrinkPartPath)) {
+            try {
+              fs.unlinkSync(partPath);
+            } catch {}
+            fs.renameSync(shrinkPartPath, partPath);
+          }
+        } finally {
+          if (fs.existsSync(shrinkPartPath)) {
+            try {
+              fs.unlinkSync(shrinkPartPath);
+            } catch {}
+          }
+        }
+      }
     }
 
     if (fs.existsSync(partPath)) {

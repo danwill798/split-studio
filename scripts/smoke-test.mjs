@@ -210,7 +210,9 @@ try {
   const rootHtml = await (await expectOk('/', 'UI root')).text();
   if (!rootHtml.includes('<div id="root">')) throw new Error('UI root HTML missing #root');
   await expectOk('/still-renderer.html', 'Still renderer HTML');
-  await expectOk('/fonts/fonts.css', 'Bundled fonts CSS');
+  if (fs.existsSync(path.join(packagerRoot, 'public', 'fonts', 'fonts.css'))) {
+    await expectOk('/fonts/fonts.css', 'Bundled fonts CSS');
+  }
   await expectOk('/stickers/whatsapp-classic.png', 'Bundled sticker PNG');
 
   const initialCheck = await (await expectOk('/api/settings/check', 'Initial settings check')).json();
@@ -290,7 +292,7 @@ try {
   tab.rows[0].longVideo = mainVideo;
   tab.rows[0].shortLoop = subVideo;
   tab.rows[0].presetId = firstPreset.id;
-  tab.rows[0].texts = { title: 'Split Studio v1.0.0 Test' };
+  tab.rows[0].texts = { title: 'Split Studio v1.1.0 Test' };
   tab.rows[0].exportName = 'smoke_output';
   defaultProj.outputDir = outDir;
 
@@ -356,6 +358,9 @@ try {
   // 5. Verify output MP4 via ffprobe
   if (!item.outputPath || !fs.existsSync(item.outputPath) || fs.statSync(item.outputPath).size === 0) {
     throw new Error(`Output MP4 missing or empty: ${item.outputPath}`);
+  }
+  if (!path.resolve(item.outputPath).toLowerCase().startsWith(path.resolve(outDir).toLowerCase() + path.sep)) {
+    throw new Error(`Output MP4 escaped requested outDir (${outDir}): ${item.outputPath}`);
   }
   const probeOut = execFileSync(
     installedFfprobe,

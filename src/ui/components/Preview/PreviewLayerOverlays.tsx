@@ -4,6 +4,7 @@ import { RenderSpec, Row } from '../../../shared/types.js';
 import { computeSplitAnchorOffset, layerAnchor } from '../../../shared/layout.js';
 import { getGroupBounds } from '../../../shared/layer-groups.js';
 import { normalizeTextLayer } from '../../../shared/text-layer.js';
+import { computeLayerAnimFrame } from '../../../shared/layer-anim.js';
 import {
   computeMediaVideoTargetTime,
   getLayerContentZIndex,
@@ -245,12 +246,18 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
         const isVisible = previewTime >= layer.start && previewTime <= layer.end;
         if (!isVisible) return null;
 
-        let opacity = layer.opacity ?? 1;
-        if (layer.fadeIn > 0 && previewTime < layer.start + layer.fadeIn) {
-          opacity *= (previewTime - layer.start) / layer.fadeIn;
-        } else if (layer.fadeOut > 0 && previewTime > layer.end - layer.fadeOut) {
-          opacity *= (layer.end - previewTime) / layer.fadeOut;
-        }
+        const anim = computeLayerAnimFrame(
+          layer,
+          previewTime,
+          layer.end,
+          effectiveCanvasW,
+          effectiveCanvasH
+        );
+        const opacity = (layer.opacity ?? 1) * anim.opacityFactor;
+        const animTransform =
+          anim.dx !== 0 || anim.dy !== 0 || anim.scale !== 1
+            ? `translate(${(anim.dx * previewScale).toFixed(2)}px, ${(anim.dy * previewScale).toFixed(2)}px) scale(${anim.scale.toFixed(4)})`
+            : undefined;
 
         const isSelected = layer.id === selectedLayerId;
         const autoText = isAutoTextLayer(layer);
@@ -296,6 +303,8 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
                 width: '100%',
                 height: '100%',
                 opacity,
+                transform: animTransform,
+                transformOrigin: 'center center',
                 overflow:
                   layer.type === 'media' &&
                   (layer as any).fit === 'cover' &&
@@ -450,12 +459,12 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
                       }
 
                       if (isFull) {
-                        // 通栏满宽平铺：宽度始终锁定全宽 1080，x=0，高度随内容自适应
-                        if (layer.w === 1080 && layer.x === 0 && dh < 2) return;
+                        // 通栏满宽平铺：宽度始终锁定当前画布宽度，x=0，高度随内容自适应
+                        if (layer.w === effectiveCanvasW && layer.x === 0 && dh < 2) return;
                         const hasCustom = Boolean(Array.isArray(activeRow.customLayers));
                         if (!isSelected && !hasCustom) return;
                         onUpdateLayerProps(layer.id, {
-                          w: 1080,
+                          w: effectiveCanvasW,
                           x: 0,
                           h: nh,
                           y: nextY,

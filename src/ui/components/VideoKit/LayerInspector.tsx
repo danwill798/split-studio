@@ -1,7 +1,12 @@
 import React, { useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
-import { Layer, TextCardLayer, MediaLayer, WaCardLayer } from '../../../shared/types.js';
+import { Layer, LayerAnimType, TextCardLayer, MediaLayer, WaCardLayer } from '../../../shared/types.js';
+import {
+  DEFAULT_ENTER_ANIM_DUR,
+  DEFAULT_EXIT_ANIM_DUR,
+  LAYER_ANIM_OPTIONS,
+} from '../../../shared/layer-anim.js';
 import { buildWaFullWidthPatch } from '../../../shared/wa-card.js';
 import {
   computeSplitAnchorOffset,
@@ -461,27 +466,31 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
           onChange={(val) => handleUpdateSelected({ rotation: val } as any)}
         />
 
-        <IxSlider
-          label="淡入"
-          value={fadeIn}
-          min={0}
-          max={3}
-          step={0.1}
-          defaultValue={0}
-          unit="s"
-          onChange={(val) => handleUpdateSelected({ fadeIn: Math.max(0, val) })}
-        />
+        {(!selectedLayer.enterAnim || selectedLayer.enterAnim === 'none') && (
+          <IxSlider
+            label="传统淡入"
+            value={fadeIn}
+            min={0}
+            max={3}
+            step={0.1}
+            defaultValue={0}
+            unit="s"
+            onChange={(val) => handleUpdateSelected({ fadeIn: Math.max(0, val) })}
+          />
+        )}
 
-        <IxSlider
-          label="淡出"
-          value={fadeOut}
-          min={0}
-          max={3}
-          step={0.1}
-          defaultValue={0}
-          unit="s"
-          onChange={(val) => handleUpdateSelected({ fadeOut: Math.max(0, val) })}
-        />
+        {(!selectedLayer.exitAnim || selectedLayer.exitAnim === 'none') && (
+          <IxSlider
+            label="传统淡出"
+            value={fadeOut}
+            min={0}
+            max={3}
+            step={0.1}
+            defaultValue={0}
+            unit="s"
+            onChange={(val) => handleUpdateSelected({ fadeOut: Math.max(0, val) })}
+          />
+        )}
 
         {mediaLayer && (
           <IxRow label="混合模式">
@@ -503,18 +512,109 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
     );
   };
 
-  return (
-    <div style={{ display: 'flex', flexDirection: 'column' }}>
-      {/* 选中图层头部：名称输入 + 显隐 + 复制 + 删除 */}
-      <div
-        style={{
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '8px 12px',
-          borderBottom: '1px solid var(--ix-line)',
-        }}
+  const renderAnimSection = () => {
+    const enterAnim = selectedLayer.enterAnim || 'none';
+    const exitAnim = selectedLayer.exitAnim || 'none';
+    const enterDur = selectedLayer.enterAnimDur ?? DEFAULT_ENTER_ANIM_DUR;
+    const exitDur = selectedLayer.exitAnimDur ?? DEFAULT_EXIT_ANIM_DUR;
+    const enterOpt = LAYER_ANIM_OPTIONS.find((o) => o.value === enterAnim);
+    const exitOpt = LAYER_ANIM_OPTIONS.find((o) => o.value === exitAnim);
+    const parts: string[] = [];
+    if (enterAnim !== 'none' && enterOpt) parts.push(`${enterOpt.enterLabel} ${enterDur}s`);
+    if (exitAnim !== 'none' && exitOpt) parts.push(`${exitOpt.exitLabel} ${exitDur}s`);
+    const summary = parts.length > 0 ? parts.join(' · ') : '无（默认）';
+
+    return (
+      <IxSection
+        id="lyr-anim"
+        title="入场与出场动画"
+        summary={summary}
+        defaultOpen={false}
       >
+        <IxRow label="入场动画">
+          <IxSelect
+            value={enterAnim}
+            options={LAYER_ANIM_OPTIONS.map((o) => ({ label: o.enterLabel, value: o.value }))}
+            onChange={(val) => {
+              const next = val as LayerAnimType;
+              handleUpdateSelected({
+                enterAnim: next,
+                ...(next !== 'none' && selectedLayer.enterAnimDur === undefined
+                  ? { enterAnimDur: DEFAULT_ENTER_ANIM_DUR }
+                  : {}),
+              });
+            }}
+          />
+        </IxRow>
+        {enterAnim !== 'none' && (
+          <IxSlider
+            label="入场时长"
+            value={Number(enterDur.toFixed(2))}
+            min={0.1}
+            max={2}
+            step={0.05}
+            defaultValue={DEFAULT_ENTER_ANIM_DUR}
+            unit="s"
+            onChange={(val) => handleUpdateSelected({ enterAnimDur: Number(val.toFixed(2)) })}
+          />
+        )}
+
+        <IxRow label="出场动画">
+          <IxSelect
+            value={exitAnim}
+            options={LAYER_ANIM_OPTIONS.map((o) => ({ label: o.exitLabel, value: o.value }))}
+            onChange={(val) => {
+              const next = val as LayerAnimType;
+              handleUpdateSelected({
+                exitAnim: next,
+                ...(next !== 'none' && selectedLayer.exitAnimDur === undefined
+                  ? { exitAnimDur: DEFAULT_EXIT_ANIM_DUR }
+                  : {}),
+              });
+            }}
+          />
+        </IxRow>
+        {exitAnim !== 'none' && (
+          <IxSlider
+            label="出场时长"
+            value={Number(exitDur.toFixed(2))}
+            min={0.1}
+            max={2}
+            step={0.05}
+            defaultValue={DEFAULT_EXIT_ANIM_DUR}
+            unit="s"
+            onChange={(val) => handleUpdateSelected({ exitAnimDur: Number(val.toFixed(2)) })}
+          />
+        )}
+        <IxNote>支持文字、邀约卡、图片与贴纸，预览与导出完全一致</IxNote>
+      </IxSection>
+    );
+  };
+
+  const typeBadge =
+    selectedLayer.type === 'waCard'
+      ? { label: '邀约', color: '#fbbf24', bg: 'rgba(245, 158, 11, 0.16)' }
+      : selectedLayer.type === 'media'
+      ? { label: '媒体', color: '#34d399', bg: 'rgba(16, 185, 129, 0.16)' }
+      : { label: '文字', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.16)' };
+
+  return (
+    <div className="lp-inspector-body">
+      {/* 选中图层身份栏：类型徽章 + 名称输入 + 显隐 + 复制 + 删除 */}
+      <div className="lp-inspector-head">
+        <span
+          style={{
+            padding: '2px 6px',
+            borderRadius: 4,
+            fontSize: 10,
+            fontWeight: 700,
+            color: typeBadge.color,
+            background: typeBadge.bg,
+            flexShrink: 0,
+          }}
+        >
+          {typeBadge.label}
+        </span>
         <input
           type="text"
           className="ix-input"
@@ -778,6 +878,8 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
             onUpdate={(patch) => handleUpdateSelected(patch)}
           />
 
+          {renderAnimSection()}
+
           {renderAdvancedSection()}
         </>
       )}
@@ -798,6 +900,7 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
             selectedLayer={selectedLayer}
             onUpdate={(patch) => handleUpdateSelected(patch)}
           />
+          {renderAnimSection()}
           {renderAdvancedSection()}
         </>
       )}
@@ -808,6 +911,8 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
           <WaCardInspector
             layer={waLayer}
             activeRow={activeRow}
+            canvasW={canvasW}
+            updateRow={updateRow}
             onPatch={(patch) => handleUpdateSelected(patch)}
           />
           {renderTransformSection()}
@@ -815,6 +920,7 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
             selectedLayer={selectedLayer}
             onUpdate={(patch) => handleUpdateSelected(patch)}
           />
+          {renderAnimSection()}
           {renderAdvancedSection()}
         </>
       )}

@@ -4,12 +4,7 @@ import path from 'path';
 import { Project } from '../../shared/types.js';
 import { createDefaultProject } from '../../shared/defaults.js';
 import { sanitizeAndMigrateProject } from '../../shared/migrate.js';
-import {
-  dataDir,
-  defaultOutputDir,
-  getSettings,
-  isDevHardcodedPath,
-} from '../services/storage.js';
+import { dataDir, defaultOutputDir, getSettings, isDevHardcodedPath } from '../services/storage.js';
 import { onProjectUpdated } from '../services/projectEvents.js';
 import { safeJsonPath } from '../security.js';
 
@@ -58,6 +53,7 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
     return { projects: list };
   });
 
+  /** SSE 实时通知：当 MCP 接口修改工程时，推送给已开启 MCP 的前端界面热刷新 */
   fastify.get('/api/projects/events', async (req, reply) => {
     reply.raw.writeHead(200, {
       'Content-Type': 'text/event-stream; charset=utf-8',
@@ -96,7 +92,6 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
     if (!filePath) return reply.status(400).send({ error: `Invalid project name: ${name}` });
 
     const fallbackOutDir = getSettings().outputDir || defaultOutputDir;
-
     if (!fs.existsSync(filePath)) {
       if (name === 'default' || name === 'current') {
         const defaultProj = createDefaultProject('默认工程', fallbackOutDir);
@@ -118,26 +113,23 @@ export const projectRoutes: FastifyPluginAsync = async (fastify) => {
     }
   });
 
-  fastify.put<{ Params: { name: string }; Body: Project }>(
-    '/api/projects/:name',
-    async (req, reply) => {
-      ensureDir();
-      const name = req.params.name;
-      const filePath = safeJsonPath(projectsDir, name);
-      if (!filePath) return reply.status(400).send({ error: `Invalid project name: ${name}` });
+  fastify.put<{ Params: { name: string }; Body: Project }>('/api/projects/:name', async (req, reply) => {
+    ensureDir();
+    const name = req.params.name;
+    const filePath = safeJsonPath(projectsDir, name);
+    if (!filePath) return reply.status(400).send({ error: `Invalid project name: ${name}` });
 
-      try {
-        const sanitized = sanitizeAndMigrateProject(req.body);
-        if (!sanitized.outputDir || isDevHardcodedPath(sanitized.outputDir)) {
-          sanitized.outputDir = getSettings().outputDir || defaultOutputDir;
-        }
-        fs.writeFileSync(filePath, JSON.stringify(sanitized, null, 2), 'utf8');
-        return { ok: true, name };
-      } catch (err) {
-        return reply.status(500).send({ error: (err as Error).message });
+    try {
+      const sanitized = sanitizeAndMigrateProject(req.body);
+      if (!sanitized.outputDir || isDevHardcodedPath(sanitized.outputDir)) {
+        sanitized.outputDir = getSettings().outputDir || defaultOutputDir;
       }
+      fs.writeFileSync(filePath, JSON.stringify(sanitized, null, 2), 'utf8');
+      return { ok: true, name };
+    } catch (err) {
+      return reply.status(500).send({ error: (err as Error).message });
     }
-  );
+  });
 
   fastify.delete<{ Params: { name: string } }>('/api/projects/:name', async (req, reply) => {
     ensureDir();

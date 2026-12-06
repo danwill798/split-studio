@@ -1,13 +1,15 @@
-import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import type { WaCardLayer } from '../../shared/types';
 import {
   isLightColor,
+  isWaBackdropLight,
   resolveWaContent,
   splitSandwichText,
   WA_DEFAULT_SHADOW,
   WA_FONT_FAMILY,
   WA_PILL_THEMES,
 } from '../../shared/wa-card';
+import { buildFeatherMask, gradientToCss } from '../../shared/text-layer';
 import { compileRichTextToHtml, stripRichTextTags } from './TextCard';
 
 /**
@@ -35,13 +37,19 @@ const WA_INNER_PATH =
 const WA_PHONE_PATH =
   'M325.1 300.5c-5.5-2.8-32.8-16.2-37.9-18-5.1-1.9-8.8-2.8-12.5 2.8-3.7 5.6-14.3 18-17.6 21.8-3.2 3.7-6.5 4.2-12 1.4-32.6-16.3-54-29.1-75.5-66-5.7-9.8 5.7-9.1 16.3-30.3 1.8-3.7.9-6.9-.5-9.7-1.4-2.8-12.5-30.1-17.1-41.2-4.5-10.8-9.1-9.3-12.5-9.5-3.2-.2-6.9-.2-10.6-.2-3.7 0-9.7 1.4-14.8 6.9-5.1 5.6-19.4 19-19.4 46.3 0 27.3 19.9 53.7 22.6 57.4 2.8 3.7 39.1 59.7 94.8 83.8 35.2 15.2 49 16.5 66.6 13.9 10.7-1.6 32.8-13.4 37.4-26.4 4.6-13 4.6-24.1 3.2-26.4-1.3-2.5-5-3.9-10.5-6.6z';
 
-const ICON_SHADOW = 'drop-shadow(0 2px 4px rgba(15, 23, 42, 0.22))';
+const ICON_SHADOW = 'drop-shadow(0 3px 6px rgba(15, 23, 42, 0.30))';
 
 export const WhatsAppInlineIcon: React.FC<{
   iconStyle?: string;
   customIconSrc?: string;
   size: number;
 }> = ({ iconStyle = 'whatsapp-classic', customIconSrc, size }) => {
+  // 每个图标实例使用独立 SVG defs ID，彻底避免隐藏视图（多卡审核/缩略图）导致 url(#...) 失效变成纯白剪影
+  const rawUid = useId();
+  const uid = rawUid.replace(/[^a-zA-Z0-9_-]/g, '');
+  const greenGradId = `wa-green-${uid}`;
+  const glossGradId = `wa-gloss-${uid}`;
+
   if (iconStyle === 'none') return null;
 
   if (iconStyle === 'custom' && customIconSrc) {
@@ -138,29 +146,34 @@ export const WhatsAppInlineIcon: React.FC<{
       </svg>
     );
   }
-  // Default: whatsapp-classic (3D glossy green speech bubble + thick crisp white ring + white handset)
+  // Default: whatsapp-classic (refined 3D green speech bubble + crisp white ring + white handset)
   return (
-    <svg viewBox="-16 16 480 480" width={size} height={size} style={{ flexShrink: 0, filter: 'drop-shadow(0 4px 8px rgba(2, 12, 36, 0.42))' }}>
+    <svg
+      viewBox="-16 16 480 480"
+      width={size}
+      height={size}
+      style={{ flexShrink: 0, filter: 'drop-shadow(0 4px 8px rgba(2, 12, 36, 0.38))' }}
+    >
       <defs>
-        <linearGradient id="waClassicGreenGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+        <linearGradient id={greenGradId} x1="0%" y1="0%" x2="0%" y2="100%">
           <stop offset="0%" stopColor="#3BF07C" />
           <stop offset="52%" stopColor="#25D366" />
           <stop offset="100%" stopColor="#129646" />
         </linearGradient>
-        <linearGradient id="waClassicGlossGrad" x1="0%" y1="0%" x2="0%" y2="100%">
-          <stop offset="0%" stopColor="rgba(255,255,255,0.46)" />
+        <linearGradient id={glossGradId} x1="0%" y1="0%" x2="0%" y2="100%">
+          <stop offset="0%" stopColor="rgba(255,255,255,0.38)" />
           <stop offset="100%" stopColor="rgba(255,255,255,0)" />
         </linearGradient>
       </defs>
       <path d={WA_OUTER_PATH} fill="#FFFFFF" />
-      <path d={WA_INNER_PATH} fill="url(#waClassicGreenGrad)" />
-      <ellipse cx="224" cy="148" rx="126" ry="64" fill="url(#waClassicGlossGrad)" />
+      <path d={WA_INNER_PATH} fill={`url(#${greenGradId})`} />
+      <ellipse cx="224" cy="148" rx="126" ry="62" fill={`url(#${glossGradId})`} />
       <path d={WA_PHONE_PATH} fill="#FFFFFF" />
     </svg>
   );
 };
 
-/* ───────────────────────────── 双层胶囊立体高光 + 发光底座主题 ───────────────────────────── */
+/* ───────────────────────────── 双层胶囊精致立体主题（同色系自然光影 + 物理浮起投影，克制无荧光外溢） ───────────────────────────── */
 interface PillTheme {
   topBg: string;
   topRim: string;
@@ -174,182 +187,182 @@ interface PillTheme {
 
 const PILL_THEMES: Record<string, PillTheme> = {
   'royal-blue': {
-    topBg: 'linear-gradient(135deg, #2563EB 0%, #0EA5E9 56%, #06B6D4 100%)',
-    topRim: '#E0F2FE',
+    topBg: 'linear-gradient(180deg, #3B82F6 0%, #1D4ED8 54%, #10328C 100%)',
+    topRim: '#BFDBFE',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(14, 165, 233, 0.44), 0 4px 12px rgba(37, 99, 235, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -2px 5px rgba(29, 78, 216, 0.26)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F0F9FF 72%, #E0F2FE 100%)',
-    botBorder: '#0EA5E9',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(15, 23, 42, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.50), inset 0 -3px 6px rgba(3, 18, 58, 0.40)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F5F9FF 72%, #E8F1FF 100%)',
+    botBorder: '#2563EB',
     botShadow:
-      '0 12px 30px rgba(14, 165, 233, 0.24), 0 0 16px rgba(6, 182, 212, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#BAE6FD',
+      '0 12px 28px rgba(15, 23, 42, 0.30), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#BFDBFE',
     isLight: false,
   },
   'electric-cobalt': {
-    topBg: 'linear-gradient(135deg, #2563EB 0%, #1D4ED8 52%, #3B82F6 100%)',
-    topRim: '#DBEAFE',
+    topBg: 'linear-gradient(180deg, #2563EB 0%, #1E40AF 54%, #172554 100%)',
+    topRim: '#BFDBFE',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(37, 99, 235, 0.44), 0 4px 12px rgba(29, 78, 216, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -2px 5px rgba(30, 58, 138, 0.28)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFF 74%, #EFF6FF 100%)',
-    botBorder: '#2563EB',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(15, 23, 42, 0.38), inset 0 1.5px 2px rgba(255, 255, 255, 0.48), inset 0 -3px 6px rgba(15, 23, 42, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F4F8FF 72%, #E6EEFF 100%)',
+    botBorder: '#1D4ED8',
     botShadow:
-      '0 14px 32px rgba(29, 78, 216, 0.24), 0 0 16px rgba(59, 130, 246, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+      '0 12px 28px rgba(15, 23, 42, 0.30), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
     chevronColor: '#BFDBFE',
     isLight: false,
   },
   'sunset-flame': {
-    topBg: 'linear-gradient(135deg, #FF8A00 0%, #EA580C 52%, #F59E0B 100%)',
-    topRim: '#FEF3C7',
+    topBg: 'linear-gradient(180deg, #EA580C 0%, #C2410C 52%, #7C2D12 100%)',
+    topRim: '#FED7AA',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(234, 88, 12, 0.44), 0 4px 12px rgba(249, 115, 22, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(154, 52, 18, 0.28)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFBF5 70%, #FFEDD5 100%)',
-    botBorder: '#F97316',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(67, 20, 7, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.48), inset 0 -3px 6px rgba(67, 20, 7, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFBF5 72%, #FFEDD5 100%)',
+    botBorder: '#C2410C',
     botShadow:
-      '0 12px 30px rgba(234, 88, 12, 0.24), 0 0 16px rgba(251, 146, 60, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#FEF3C7',
+      '0 12px 28px rgba(67, 20, 7, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FED7AA',
     isLight: false,
   },
   'amber-gold': {
-    topBg: 'linear-gradient(180deg, #F59E0B 0%, #D97706 46%, #B5651D 100%)',
-    topRim: '#FEF3C7',
+    topBg: 'linear-gradient(180deg, #F59E0B 0%, #D97706 52%, #92400E 100%)',
+    topRim: '#FDE68A',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(181, 101, 29, 0.44), 0 4px 12px rgba(217, 119, 6, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(124, 45, 18, 0.28)',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(67, 20, 7, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.52), inset 0 -3px 6px rgba(67, 20, 7, 0.42)',
     botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFDF7 72%, #FEF3C7 100%)',
     botBorder: '#D97706',
     botShadow:
-      '0 12px 28px rgba(181, 101, 29, 0.24), 0 0 14px rgba(245, 158, 11, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+      '0 12px 28px rgba(67, 20, 7, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
     chevronColor: '#FEF3C7',
     isLight: false,
   },
   'vivid-coral': {
-    topBg: 'linear-gradient(135deg, #FF6B4A 0%, #EA4C2B 52%, #C94A29 100%)',
-    topRim: '#FFEDD5',
+    topBg: 'linear-gradient(180deg, #E86443 0%, #C94A29 52%, #8C2D14 100%)',
+    topRim: '#FECACA',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(234, 76, 43, 0.44), 0 4px 12px rgba(201, 74, 41, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.52), inset 0 -2px 5px rgba(154, 52, 18, 0.26)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF7F5 72%, #FFE4DE 100%)',
-    botBorder: '#EA4C2B',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(69, 10, 10, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.48), inset 0 -3px 6px rgba(69, 10, 10, 0.40)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF8F6 72%, #FDE8E2 100%)',
+    botBorder: '#C94A29',
     botShadow:
-      '0 12px 28px rgba(201, 74, 41, 0.24), 0 0 14px rgba(255, 107, 74, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+      '0 12px 28px rgba(69, 10, 10, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
     chevronColor: '#FFEDD5',
     isLight: false,
   },
   'crimson-red': {
-    topBg: 'linear-gradient(135deg, #FF4D4D 0%, #F43F5E 52%, #E11D48 100%)',
-    topRim: '#FFE4E6',
+    topBg: 'linear-gradient(180deg, #EF4444 0%, #DC2626 52%, #991B1B 100%)',
+    topRim: '#FECACA',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(244, 63, 94, 0.44), 0 4px 12px rgba(225, 29, 72, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(159, 18, 57, 0.26)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF5F6 72%, #FFE4E6 100%)',
-    botBorder: '#F43F5E',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(69, 10, 10, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.50), inset 0 -3px 6px rgba(69, 10, 10, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF8F8 72%, #FEE2E2 100%)',
+    botBorder: '#DC2626',
     botShadow:
-      '0 12px 30px rgba(225, 29, 72, 0.24), 0 0 16px rgba(244, 63, 94, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#FFE4E6',
+      '0 12px 28px rgba(69, 10, 10, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FDE68A',
     isLight: false,
   },
   'emerald-green': {
-    topBg: 'linear-gradient(135deg, #059669 0%, #10B981 52%, #2DD4BF 100%)',
-    topRim: '#D1FAE5',
+    topBg: 'linear-gradient(180deg, #10B981 0%, #059669 54%, #065F46 100%)',
+    topRim: '#A7F3D0',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(16, 185, 129, 0.44), 0 4px 12px rgba(5, 150, 105, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(4, 120, 87, 0.25)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #ECFDF5 72%, #D1FAE5 100%)',
-    botBorder: '#10B981',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(6, 78, 59, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.50), inset 0 -3px 6px rgba(2, 44, 34, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F2FDF7 72%, #E2FAEE 100%)',
+    botBorder: '#059669',
     botShadow:
-      '0 12px 30px rgba(16, 185, 129, 0.22), 0 0 16px rgba(20, 184, 166, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+      '0 12px 28px rgba(6, 78, 59, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
     chevronColor: '#A7F3D0',
     isLight: false,
   },
   'fresh-whatsapp': {
-    topBg: 'linear-gradient(135deg, #22C55E 0%, #10B981 52%, #06B6D4 100%)',
-    topRim: '#ECFEFF',
+    topBg: 'linear-gradient(180deg, #22C55E 0%, #16A34A 54%, #15803D 100%)',
+    topRim: '#BBF7D0',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(16, 185, 129, 0.42), 0 4px 12px rgba(6, 182, 212, 0.30), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -2px 5px rgba(5, 150, 105, 0.24)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 76%, #ECFDF5 100%)',
-    botBorder: '#10B981',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(20, 83, 45, 0.34), inset 0 1.5px 2px rgba(255, 255, 255, 0.50), inset 0 -3px 6px rgba(5, 46, 22, 0.40)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F2FDF6 72%, #DCFCE7 100%)',
+    botBorder: '#16A34A',
     botShadow:
-      '0 14px 32px rgba(15, 23, 42, 0.26), 0 0 16px rgba(16, 185, 129, 0.24), inset 0 2px 5px rgba(255, 255, 255, 0.98)',
-    chevronColor: '#D1FAE5',
+      '0 12px 28px rgba(20, 83, 45, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#BBF7D0',
     isLight: false,
   },
   'amethyst-purple': {
-    topBg: 'linear-gradient(135deg, #7C3AED 0%, #A855F7 50%, #EC4899 100%)',
-    topRim: '#F5D0FE',
+    topBg: 'linear-gradient(180deg, #9333EA 0%, #7C3AED 52%, #4C1D95 100%)',
+    topRim: '#E9D5FF',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(168, 85, 247, 0.45), 0 4px 12px rgba(236, 72, 153, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(107, 33, 168, 0.28)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FDF4FF 72%, #F3E8FF 100%)',
-    botBorder: '#A855F7',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(46, 16, 101, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.50), inset 0 -3px 6px rgba(34, 10, 78, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FAF5FF 72%, #F3E8FF 100%)',
+    botBorder: '#7C3AED',
     botShadow:
-      '0 12px 30px rgba(147, 51, 234, 0.24), 0 0 16px rgba(236, 72, 153, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#F5D0FE',
+      '0 12px 28px rgba(46, 16, 101, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#E9D5FF',
     isLight: false,
   },
   'hot-pink': {
-    topBg: 'linear-gradient(135deg, #F43F5E 0%, #EC4899 52%, #FB923C 100%)',
-    topRim: '#FFE4E6',
+    topBg: 'linear-gradient(180deg, #EC4899 0%, #BE185D 52%, #831843 100%)',
+    topRim: '#FBCFE8',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(244, 63, 94, 0.44), 0 4px 12px rgba(236, 72, 153, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.55), inset 0 -2px 5px rgba(157, 23, 77, 0.24)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF5F7 72%, #FFE4E6 100%)',
-    botBorder: '#EC4899',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(80, 7, 36, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.48), inset 0 -3px 6px rgba(60, 5, 28, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF5F9 72%, #FCE7F3 100%)',
+    botBorder: '#BE185D',
     botShadow:
-      '0 12px 30px rgba(236, 72, 153, 0.24), 0 0 16px rgba(251, 146, 60, 0.24), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#FBCFE8',
+      '0 12px 28px rgba(80, 7, 36, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FCE7F3',
     isLight: false,
   },
   'vivid-yellow-dark': {
-    topBg: 'linear-gradient(180deg, #FEF08A 0%, #FACC15 55%, #EAB308 100%)',
-    topRim: '#FFFFFF',
+    topBg: 'linear-gradient(180deg, #FDE047 0%, #FACC15 54%, #CA8A04 100%)',
+    topRim: '#FEF9C3',
     topShadow:
-      '0 0 0 2.5px rgba(9, 9, 11, 0.95), 0 12px 26px rgba(250, 204, 21, 0.42), 0 4px 12px rgba(234, 179, 8, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.78), inset 0 -2px 4px rgba(161, 98, 7, 0.24)',
+      '0 0 0 2.5px rgba(15, 23, 42, 0.92), 0 10px 22px rgba(0, 0, 0, 0.45), inset 0 1.5px 2px rgba(255, 255, 255, 0.65), inset 0 -3px 6px rgba(113, 63, 18, 0.35)',
     botBg: 'linear-gradient(180deg, #18181B 0%, #09090B 100%)',
-    botBorder: '#FACC15',
+    botBorder: '#EAB308',
     botShadow:
-      '0 14px 32px rgba(0, 0, 0, 0.54), 0 0 16px rgba(250, 204, 21, 0.32), inset 0 1px 0 rgba(254, 240, 138, 0.22)',
+      '0 14px 30px rgba(0, 0, 0, 0.52), inset 0 1px 0 rgba(254, 240, 138, 0.20)',
     chevronColor: '#09090B',
     isLight: true,
   },
   'champagne-gold': {
-    topBg: 'linear-gradient(135deg, #FCD34D 0%, #F59E0B 55%, #D97706 100%)',
-    topRim: '#FFFBEB',
+    topBg: 'linear-gradient(180deg, #D99B38 0%, #B47318 52%, #7C4A0B 100%)',
+    topRim: '#FDE68A',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 10px 24px rgba(217, 119, 6, 0.38), 0 4px 12px rgba(245, 158, 11, 0.30), inset 0 1.5px 2px rgba(255, 255, 255, 0.68), inset 0 -2px 5px rgba(146, 64, 14, 0.24)',
-    botBg: 'linear-gradient(180deg, #FFFDF7 0%, #FEF9E7 72%, #FEF3C7 100%)',
-    botBorder: '#D97706',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(67, 20, 7, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.50), inset 0 -3px 6px rgba(67, 20, 7, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFDF7 72%, #FEF3C7 100%)',
+    botBorder: '#B47318',
     botShadow:
-      '0 12px 30px rgba(120, 53, 15, 0.22), 0 0 14px rgba(245, 158, 11, 0.26), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
-    chevronColor: '#FFFBEB',
+      '0 12px 28px rgba(67, 20, 7, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FEF3C7',
     isLight: false,
   },
   'obsidian-gold': {
-    topBg: 'linear-gradient(135deg, #1E293B 0%, #0F172A 55%, #020617 100%)',
-    topRim: '#FDE047',
+    topBg: 'linear-gradient(180deg, #334155 0%, #111827 54%, #030712 100%)',
+    topRim: '#F5C451',
     topShadow:
-      '0 0 0 2.5px rgba(250, 204, 21, 0.92), 0 12px 26px rgba(2, 6, 23, 0.56), 0 4px 14px rgba(245, 158, 11, 0.36), inset 0 1.5px 2px rgba(254, 240, 138, 0.48), inset 0 -3px 6px rgba(0, 0, 0, 0.55)',
-    botBg: 'linear-gradient(180deg, #111827 0%, #030712 100%)',
-    botBorder: '#F59E0B',
+      '0 0 0 2.5px rgba(15, 23, 42, 0.94), 0 10px 24px rgba(2, 6, 23, 0.56), inset 0 1.5px 2px rgba(254, 240, 138, 0.38), inset 0 -3px 6px rgba(0, 0, 0, 0.60)',
+    botBg: 'linear-gradient(180deg, #1E293B 0%, #0F172A 100%)',
+    botBorder: '#D4A359',
     botShadow:
-      '0 14px 34px rgba(2, 6, 23, 0.58), 0 0 18px rgba(245, 158, 11, 0.36), inset 0 1px 0 rgba(254, 240, 138, 0.24)',
-    chevronColor: '#FDE047',
+      '0 14px 30px rgba(2, 6, 23, 0.54), inset 0 1px 0 rgba(254, 240, 138, 0.20)',
+    chevronColor: '#FACC15',
     isLight: false,
   },
   'burgundy-gold': {
-    topBg: 'linear-gradient(135deg, #BE123C 0%, #9F1239 52%, #7F1D1D 100%)',
+    topBg: 'linear-gradient(180deg, #9F1239 0%, #7F1D1D 54%, #450A0A 100%)',
     topRim: '#FDE68A',
     topShadow:
-      '0 0 0 2.5px rgba(253, 230, 138, 0.88), 0 12px 26px rgba(76, 5, 25, 0.52), 0 4px 12px rgba(245, 158, 11, 0.28), inset 0 1.5px 2px rgba(254, 243, 199, 0.45), inset 0 -3px 6px rgba(59, 7, 20, 0.45)',
-    botBg: 'linear-gradient(180deg, #5B0D22 0%, #3B0714 100%)',
-    botBorder: '#F59E0B',
+      '0 0 0 2.5px rgba(255, 251, 235, 0.90), 0 10px 22px rgba(69, 10, 10, 0.45), inset 0 1.5px 2px rgba(254, 240, 138, 0.40), inset 0 -3px 6px rgba(38, 5, 5, 0.52)',
+    botBg: 'linear-gradient(180deg, #5B0F23 0%, #3B0716 100%)',
+    botBorder: '#D9A441',
     botShadow:
-      '0 14px 32px rgba(59, 7, 20, 0.54), 0 0 16px rgba(245, 158, 11, 0.28), inset 0 1px 0 rgba(253, 230, 138, 0.22)',
+      '0 14px 30px rgba(38, 5, 5, 0.50), inset 0 1px 0 rgba(254, 240, 138, 0.22)',
     chevronColor: '#FDE047',
     isLight: false,
   },
   'cyan-teal': {
-    topBg: 'linear-gradient(135deg, #0284C7 0%, #06B6D4 52%, #22D3EE 100%)',
-    topRim: '#CFFAFE',
+    topBg: 'linear-gradient(180deg, #06B6D4 0%, #0891B2 52%, #155E75 100%)',
+    topRim: '#A5F3FC',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 12px 26px rgba(6, 182, 212, 0.42), 0 4px 12px rgba(2, 132, 199, 0.32), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -2px 5px rgba(14, 116, 144, 0.26)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #ECFEFF 72%, #CFFAFE 100%)',
-    botBorder: '#06B6D4',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(8, 51, 68, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.50), inset 0 -3px 6px rgba(8, 51, 68, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F0FDFA 72%, #CCFBF1 100%)',
+    botBorder: '#0891B2',
     botShadow:
-      '0 12px 30px rgba(8, 145, 178, 0.24), 0 0 16px rgba(34, 211, 238, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+      '0 12px 28px rgba(8, 51, 68, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
     chevronColor: '#CFFAFE',
     isLight: false,
   },
@@ -357,11 +370,11 @@ const PILL_THEMES: Record<string, PillTheme> = {
     topBg: 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 58%, #E2E8F0 100%)',
     topRim: '#CBD5E1',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 8px 18px rgba(15, 23, 42, 0.16), inset 0 2px 3px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(148, 163, 184, 0.18)',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 8px 18px rgba(15, 23, 42, 0.18), inset 0 2px 3px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(148, 163, 184, 0.20)',
     botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 100%)',
     botBorder: '#CBD5E1',
     botShadow:
-      '0 14px 32px rgba(15, 23, 42, 0.24), 0 0 0 1px rgba(255, 255, 255, 0.92), inset 0 2px 6px rgba(255, 255, 255, 1)',
+      '0 12px 28px rgba(15, 23, 42, 0.24), inset 0 2px 6px rgba(255, 255, 255, 1)',
     chevronColor: '#334155',
     isLight: true,
   },
@@ -369,11 +382,11 @@ const PILL_THEMES: Record<string, PillTheme> = {
     topBg: 'linear-gradient(180deg, #FFFFFF 0%, #EFF6FF 58%, #DBEAFE 100%)',
     topRim: '#60A5FA',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 8px 18px rgba(30, 58, 138, 0.18), inset 0 2px 3px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(59, 130, 246, 0.14)',
-    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F0F7FF 100%)',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 8px 18px rgba(30, 58, 138, 0.20), inset 0 2px 3px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(59, 130, 246, 0.16)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F2F7FF 100%)',
     botBorder: '#3B82F6',
     botShadow:
-      '0 14px 32px rgba(30, 58, 138, 0.24), 0 0 14px rgba(59, 130, 246, 0.28), inset 0 2px 6px rgba(255, 255, 255, 1)',
+      '0 12px 28px rgba(30, 58, 138, 0.24), inset 0 2px 6px rgba(255, 255, 255, 1)',
     chevronColor: '#1D4ED8',
     isLight: true,
   },
@@ -381,11 +394,11 @@ const PILL_THEMES: Record<string, PillTheme> = {
     topBg: 'linear-gradient(180deg, #FFFFFF 0%, #ECFDF5 58%, #D1FAE5 100%)',
     topRim: '#34D399',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 8px 18px rgba(6, 78, 59, 0.16), inset 0 2px 3px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(16, 185, 129, 0.14)',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 8px 18px rgba(6, 78, 59, 0.18), inset 0 2px 3px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(16, 185, 129, 0.16)',
     botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F2FDF9 100%)',
     botBorder: '#10B981',
     botShadow:
-      '0 14px 32px rgba(6, 78, 59, 0.22), 0 0 14px rgba(16, 185, 129, 0.26), inset 0 2px 6px rgba(255, 255, 255, 1)',
+      '0 12px 28px rgba(6, 78, 59, 0.22), inset 0 2px 6px rgba(255, 255, 255, 1)',
     chevronColor: '#047857',
     isLight: true,
   },
@@ -393,11 +406,11 @@ const PILL_THEMES: Record<string, PillTheme> = {
     topBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFBEB 55%, #FEF3C7 100%)',
     topRim: '#F59E0B',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 8px 18px rgba(120, 53, 15, 0.16), inset 0 2px 3px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(245, 158, 11, 0.16)',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 8px 18px rgba(120, 53, 15, 0.18), inset 0 2px 3px rgba(255, 255, 255, 1), inset 0 -2px 4px rgba(245, 158, 11, 0.18)',
     botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFDF7 100%)',
-    botBorder: '#F59E0B',
+    botBorder: '#D97706',
     botShadow:
-      '0 14px 32px rgba(120, 53, 15, 0.22), 0 0 14px rgba(245, 158, 11, 0.26), inset 0 2px 6px rgba(255, 255, 255, 1)',
+      '0 12px 28px rgba(120, 53, 15, 0.22), inset 0 2px 6px rgba(255, 255, 255, 1)',
     chevronColor: '#B45309',
     isLight: true,
   },
@@ -405,11 +418,11 @@ const PILL_THEMES: Record<string, PillTheme> = {
     topBg: 'linear-gradient(180deg, #334155 0%, #1E293B 54%, #090D16 100%)',
     topRim: '#94A3B8',
     topShadow:
-      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(2, 6, 23, 0.45), inset 0 1.5px 2px rgba(255, 255, 255, 0.38), inset 0 -3px 6px rgba(0, 0, 0, 0.5)',
+      '0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(2, 6, 23, 0.44), inset 0 1.5px 2px rgba(255, 255, 255, 0.38), inset 0 -3px 6px rgba(0, 0, 0, 0.50)',
     botBg: 'linear-gradient(180deg, #FFFFFF 0%, #F8FAFC 72%, #E2E8F0 100%)',
-    botBorder: '#1E293B',
+    botBorder: '#334155',
     botShadow:
-      '0 12px 30px rgba(2, 6, 23, 0.34), 0 0 12px rgba(15, 23, 42, 0.22), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+      '0 12px 28px rgba(2, 6, 23, 0.32), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
     chevronColor: '#38BDF8',
     isLight: false,
   },
@@ -432,12 +445,14 @@ function resolvePillTheme(themeId?: string, customHex?: string): PillTheme {
     return {
       topBg: light
         ? `linear-gradient(180deg, #FFFFFF 0%, #${full} 100%)`
-        : `linear-gradient(180deg, ${adj(1.25)} 0%, #${full} 54%, ${adj(0.66)} 100%)`,
-      topRim: light ? 'rgba(15, 23, 42, 0.22)' : `rgba(${Math.min(255, r + 90)}, ${Math.min(255, g + 90)}, ${Math.min(255, b + 90)}, 0.85)`,
-      topShadow: `0 0 0 2.5px rgba(255, 255, 255, 0.92), 0 10px 22px rgba(2, 6, 23, ${light ? 0.18 : 0.38}), 0 4px 12px rgba(${r}, ${g}, ${b}, 0.28), inset 0 1.5px 2px rgba(255, 255, 255, 0.65), inset 0 -3px 6px rgba(0, 0, 0, ${light ? 0.08 : 0.38})`,
+        : `linear-gradient(180deg, ${adj(1.22)} 0%, #${full} 54%, ${adj(0.68)} 100%)`,
+      topRim: light
+        ? 'rgba(15, 23, 42, 0.22)'
+        : `rgba(${Math.min(255, r + 90)}, ${Math.min(255, g + 90)}, ${Math.min(255, b + 90)}, 0.85)`,
+      topShadow: `0 0 0 2.5px rgba(255, 255, 255, 0.94), 0 10px 22px rgba(2, 6, 23, ${light ? 0.18 : 0.36}), inset 0 1.5px 2px rgba(255, 255, 255, 0.58), inset 0 -3px 6px rgba(0, 0, 0, ${light ? 0.10 : 0.38})`,
       botBg: `linear-gradient(180deg, #FFFFFF 0%, rgba(${Math.min(255, r + 225)}, ${Math.min(255, g + 225)}, ${Math.min(255, b + 225)}, 1) 100%)`,
       botBorder: `#${full}`,
-      botShadow: `0 12px 30px rgba(15, 23, 42, 0.28), 0 0 14px rgba(${r}, ${g}, ${b}, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)`,
+      botShadow: `0 12px 28px rgba(15, 23, 42, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)`,
       chevronColor: light ? '#0F172A' : '#E2E8F0',
       isLight: light,
     };
@@ -509,7 +524,8 @@ function phoneRowGeom(layer: WaCardLayer, phoneSize: number, phoneCount: number)
 /** 号码行（不含外层内边距）的宽度 */
 function phoneRowWidth(layer: WaCardLayer, phones: string[], g: PhoneRowGeom): number {
   const family = layer.fontFamily || WA_FONT_FAMILY;
-  const isHorizontal = layer.phoneLayout === 'horizontal' || layer.variant === 'sandwich';
+  const isHorizontal =
+    (layer.phoneLayout ?? (layer.variant === 'sandwich' ? 'horizontal' : 'vertical')) === 'horizontal';
   let pw = 0;
   if (isHorizontal && phones.length > 1) {
     const inlineGap = layer.phoneInlineGap ?? 28;
@@ -565,13 +581,45 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
   measureRef.current = onMeasure;
 
   const { phones, body } = useMemo(() => resolveWaContent(layer, text), [layer, text]);
-  const hasBody = body.trim().length > 0;
+  const isPill = layer.variant === 'dual-pill';
+  const isFree = layer.variant === 'free';
+  const effectiveOrder = isFree
+    ? layer.freeOrder || 'phones-top'
+    : layer.variant === 'sandwich'
+    ? 'sandwich'
+    : layer.variant === 'text-first'
+    ? 'text-top'
+    : 'phones-top';
+  const isSandwich = effectiveOrder === 'sandwich';
+  const hasBody = effectiveOrder !== 'phones-only' && body.trim().length > 0;
   const hasIcon = layer.iconStyle !== 'none';
   const isFullWidth = layer.sizing === 'fullWidth';
   const isFixed = layer.sizing === 'fixed';
-  const isPill = layer.variant === 'dual-pill';
-  const isSandwich = layer.variant === 'sandwich';
-  const isHorizontalPhones = layer.phoneLayout === 'horizontal' || isSandwich;
+  const isBoxOn = layer.boxEnabled !== false;
+  const bgOpacity =
+    typeof layer.bgOpacity === 'number' && Number.isFinite(layer.bgOpacity)
+      ? Math.max(0, Math.min(1, layer.bgOpacity))
+      : 1;
+  const featherMask = useMemo(
+    () => (isBoxOn ? buildFeatherMask(layer.feather ?? null) : undefined),
+    [isBoxOn, layer.feather]
+  );
+  const contentAlign = isFree ? layer.contentAlign || 'center' : 'center';
+  const flexAlign =
+    contentAlign === 'left' ? 'flex-start' : contentAlign === 'right' ? 'flex-end' : 'center';
+  const phoneStrokeCss =
+    layer.phoneStroke && layer.phoneStroke.width > 0
+      ? `${layer.phoneStroke.width}px ${layer.phoneStroke.color}`
+      : undefined;
+  const textStrokeCss =
+    layer.textStroke && layer.textStroke.width > 0
+      ? `${layer.textStroke.width}px ${layer.textStroke.color}`
+      : undefined;
+  const dropShadowCss = layer.textDropShadow
+    ? '0 2px 10px rgba(0, 0, 0, 0.72), 0 1px 3px rgba(0, 0, 0, 0.55)'
+    : undefined;
+  const isHorizontalPhones =
+    (layer.phoneLayout ?? (layer.variant === 'sandwich' ? 'horizontal' : 'vertical')) === 'horizontal';
   const family = layer.fontFamily || WA_FONT_FAMILY;
   const availW = isFullWidth
     ? Math.max(300, Math.round(layer.w || 1080))
@@ -631,7 +679,7 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
   const g = phoneRowGeom(layer, fit.phoneSize, phones.length);
   const u = fit.phoneSize / 50;
   const phoneLs = `${layer.phoneLetterSpacing ?? 0}px`;
-  const isDarkCardBase = !isLightColor(layer.cardBg || '#FFFFFF');
+  const isDarkCardBase = !isBoxOn || !isWaBackdropLight(layer);
   const adaptedBody = useMemo(
     () =>
       isDarkCardBase
@@ -639,31 +687,44 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
         : body,
     [body, isDarkCardBase]
   );
+  const hasTextStroke = Boolean(textStrokeCss);
+  const hasPhoneStroke = Boolean(phoneStrokeCss);
   const bodyHtml = useMemo(
-    () => (hasBody ? compileRichTextToHtml(adaptedBody) : ''),
-    [adaptedBody, hasBody]
+    () => (hasBody ? compileRichTextToHtml(adaptedBody, { baseWeight: layer.textWeight, hasTextStroke }) : ''),
+    [adaptedBody, hasBody, layer.textWeight, hasTextStroke]
   );
   const { topText, bottomText } = useMemo(
-    () => (isSandwich ? splitSandwichText(body) : { topText: '', bottomText: '' }),
-    [body, isSandwich]
+    () => (isSandwich ? splitSandwichText(adaptedBody) : { topText: '', bottomText: '' }),
+    [adaptedBody, isSandwich]
   );
-  const topHtml = useMemo(() => (topText ? compileRichTextToHtml(topText) : ''), [topText]);
-  const bottomHtml = useMemo(() => (bottomText ? compileRichTextToHtml(bottomText) : ''), [bottomText]);
+  const topHtml = useMemo(
+    () => (topText ? compileRichTextToHtml(topText, { baseWeight: layer.textWeight, hasTextStroke }) : ''),
+    [topText, layer.textWeight, hasTextStroke]
+  );
+  const bottomHtml = useMemo(
+    () => (bottomText ? compileRichTextToHtml(bottomText, { baseWeight: layer.textWeight, hasTextStroke }) : ''),
+    [bottomText, layer.textWeight, hasTextStroke]
+  );
 
   const renderRichBlock = (html: string, color: string) => {
     if (!html) return null;
     return (
       <div
         style={{
+          position: 'relative',
+          zIndex: 1,
           color,
           fontFamily: family,
           fontSize: `${fit.textSize}px`,
           fontWeight: layer.textWeight,
           lineHeight: layer.textLineHeight,
           whiteSpace: 'pre-line',
-          textAlign: 'center',
+          textAlign: contentAlign,
           overflowWrap: 'anywhere',
           letterSpacing: '-0.1px',
+          WebkitTextStroke: textStrokeCss,
+          paintOrder: textStrokeCss ? 'stroke fill' : undefined,
+          textShadow: dropShadowCss,
         }}
         dangerouslySetInnerHTML={{ __html: html }}
       />
@@ -672,15 +733,16 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
 
   const bodyText = (color: string) => renderRichBlock(bodyHtml, color);
 
-  const phoneColumn = (color: string, subtleDarkShadow: boolean) => (
+  const phoneColumn = (color: string, _subtleDarkShadow: boolean) => (
     <div
       style={{
         position: 'relative',
         zIndex: 1,
         display: 'flex',
         flexDirection: isHorizontalPhones ? 'row' : 'column',
-        alignItems: 'center',
-        justifyContent: 'center',
+        alignItems: flexAlign,
+        justifyContent:
+          contentAlign === 'left' ? 'flex-start' : contentAlign === 'right' ? 'flex-end' : 'center',
         flexWrap: isHorizontalPhones ? 'wrap' : 'nowrap',
         columnGap: isHorizontalPhones ? `${layer.phoneInlineGap ?? 28}px` : undefined,
         rowGap: `${layer.phoneLineGap}px`,
@@ -697,15 +759,16 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
             letterSpacing: phoneLs,
             whiteSpace: 'nowrap',
             lineHeight: isPill ? 1.05 : 1.08,
-            textShadow: subtleDarkShadow
-              ? isPill
-                ? '0 1px 3px rgba(2, 8, 28, 0.42)'
-                : '0 1px 3px rgba(15, 23, 42, 0.28)'
-              : isPill
-              ? '0 1px 1px rgba(15, 23, 42, 0.08)'
-              : undefined,
+            WebkitTextStroke: phoneStrokeCss,
+            paintOrder: phoneStrokeCss ? 'stroke fill' : undefined,
+            textShadow: dropShadowCss,
           }}
-          dangerouslySetInnerHTML={{ __html: compileRichTextToHtml(num) }}
+          dangerouslySetInnerHTML={{
+            __html: compileRichTextToHtml(num, {
+              baseWeight: layer.phoneWeight,
+              hasTextStroke: hasPhoneStroke,
+            }),
+          }}
         />
       ))}
     </div>
@@ -754,10 +817,12 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
     const isThemeManagedBg =
       !layer.pillColor &&
       (!curBg ||
-        curBg === '#FFFFFF' ||
         (presetThemeDef !== undefined && curBg === presetThemeDef.cardBg.toUpperCase()));
-    const botRadius = Math.max(20, Math.round(Math.min(28, Math.max(20, layer.cardRadius || 24)) * u));
-    const botBorderW = Math.max(2, Math.round(Math.min(3, Math.max(2, layer.cardBorderWidth || 2.5)) * u));
+    const rawRadius = typeof layer.cardRadius === 'number' ? layer.cardRadius : 24;
+    const botRadius = rawRadius <= 0 ? 0 : Math.max(0, Math.round(rawRadius * u));
+    const rawBorderW = typeof layer.cardBorderWidth === 'number' ? layer.cardBorderWidth : 2.5;
+    const botBorderW = rawBorderW <= 0 ? 0 : Math.max(1, Math.round(rawBorderW * u));
+    const pillShadow = layer.cardShadow ? `${theme.botShadow}, ${layer.cardShadow}` : theme.botShadow;
     const isDarkManagedPill =
       layer.pillTheme === 'obsidian-gold' ||
       layer.pillTheme === 'vivid-yellow-dark' ||
@@ -769,7 +834,7 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
 
     content = (
       <>
-        {/* 上层：精致珐琅双圈高光胶囊徽章（利落嵌合于下层底座顶部中央） */}
+        {/* 上层：精致立体胶囊（同色系光影渐变 + 柔和顶部高光 + 洁白外圈与自然浮起落影） */}
         <div
           style={{
             position: 'relative',
@@ -780,6 +845,7 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
             padding: `${padY}px ${padR}px ${padY}px ${padL}px`,
             marginLeft: sideWing,
             marginRight: sideWing,
+            minWidth: hasBody ? Math.round(340 * u) : undefined,
             maxWidth: isFixed ? `calc(100% - ${sideWing * 2}px)` : '100%',
             boxSizing: 'border-box',
             borderRadius: 9999,
@@ -789,7 +855,7 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
             marginBottom: hasBody ? -overlapY : 0,
           }}
         >
-          {/* 顶部清透弧形玻璃反光层 */}
+          {/* 顶部清透弧形柔光高光层（营造饱满立体圆柱质感） */}
           <div
             style={{
               position: 'absolute',
@@ -799,7 +865,7 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
               height: '40%',
               borderRadius: 9999,
               background:
-                'linear-gradient(180deg, rgba(255,255,255,0.40) 0%, rgba(255,255,255,0.06) 68%, rgba(255,255,255,0) 100%)',
+                'linear-gradient(180deg, rgba(255,255,255,0.34) 0%, rgba(255,255,255,0.05) 68%, rgba(255,255,255,0) 100%)',
               pointerEvents: 'none',
               zIndex: 0,
             }}
@@ -816,35 +882,110 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
           )}
         </div>
 
-        {/* 下层：宽幅圆角同色轻柔描边底座 */}
-        {hasBody && (
-          <div
-            style={{
-              position: 'relative',
-              zIndex: 2,
-              width: isFixed ? '98%' : '100%',
-              maxWidth: '100%',
-              background: isThemeManagedBg ? theme.botBg : layer.cardBg,
-              borderRadius: `${botRadius}px`,
-              padding: `${overlapY + Math.round(14 * u)}px ${Math.round(24 * u)}px ${Math.round(18 * u)}px`,
-              boxShadow: theme.botShadow,
-              border: `${botBorderW}px solid ${borderColor}`,
-              display: 'flex',
-              flexDirection: 'column',
-              alignItems: 'center',
-              boxSizing: 'border-box',
-            }}
-          >
-            {bodyText(bodyBaseColor)}
-          </div>
-        )}
+        {/* 下层：宽幅圆角微渐变立体托盘底卡（支持关闭底板 / 背景透明 / 渐变 / 边缘羽化） */}
+        {hasBody && (() => {
+          const pillHasCustomBackdrop =
+            !isBoxOn || Boolean(layer.bgGradient) || Boolean(featherMask) || bgOpacity < 0.999;
+          const trayBg = layer.bgGradient
+            ? gradientToCss(layer.bgGradient)
+            : isThemeManagedBg
+            ? theme.botBg
+            : layer.cardBg;
+          const trayBorder =
+            isBoxOn && botBorderW > 0 ? `${botBorderW}px solid ${borderColor}` : undefined;
+          if (!pillHasCustomBackdrop) {
+            return (
+              <div
+                style={{
+                  position: 'relative',
+                  zIndex: 2,
+                  width: isFixed ? '98%' : '100%',
+                  maxWidth: '100%',
+                  background: trayBg,
+                  borderRadius: `${botRadius}px`,
+                  padding: `${overlapY + Math.round(14 * u)}px ${Math.round(24 * u)}px ${Math.round(18 * u)}px`,
+                  border: trayBorder,
+                  boxShadow: pillShadow,
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  boxSizing: 'border-box',
+                }}
+              >
+                {bodyText(bodyBaseColor)}
+              </div>
+            );
+          }
+          return (
+            <div
+              style={{
+                position: 'relative',
+                zIndex: 2,
+                width: isFixed ? '98%' : '100%',
+                maxWidth: '100%',
+                borderRadius: `${botRadius}px`,
+                padding: `${overlapY + Math.round(14 * u)}px ${Math.round(24 * u)}px ${Math.round(18 * u)}px`,
+                boxShadow: !isBoxOn || featherMask ? undefined : pillShadow,
+                backdropFilter:
+                  isBoxOn && layer.backdropBlur?.enabled && layer.backdropBlur.amount > 0
+                    ? `blur(${layer.backdropBlur.amount}px)`
+                    : undefined,
+                WebkitBackdropFilter:
+                  isBoxOn && layer.backdropBlur?.enabled && layer.backdropBlur.amount > 0
+                    ? `blur(${layer.backdropBlur.amount}px)`
+                    : undefined,
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                boxSizing: 'border-box',
+              }}
+            >
+              {isBoxOn && bgOpacity > 0 && (
+                <div
+                  style={{
+                    position: 'absolute',
+                    inset: 0,
+                    background: trayBg,
+                    opacity: bgOpacity,
+                    borderRadius: `${botRadius}px`,
+                    border: trayBorder,
+                    boxSizing: 'border-box',
+                    maskImage: featherMask,
+                    WebkitMaskImage: featherMask,
+                    pointerEvents: 'none',
+                    zIndex: 0,
+                  }}
+                />
+              )}
+              {bodyText(bodyBaseColor)}
+            </div>
+          );
+        })()}
       </>
     );
   } else {
-    // 单卡：上号下文 / 上文下号（文案为空时自动收缩为紧凑号码条）
-    const cardIsLight = isLightColor(layer.cardBg || '#FFFFFF');
+    // 单卡 / 三明治 / 自由定制：支持独立背景透明、渐变填充、边缘透明羽化、无背景悬浮
+    const cardIsLight = !isBoxOn ? false : isWaBackdropLight(layer);
+    const radiusPx = isFullWidth ? 0 : `${layer.cardRadius}px`;
+    const bgFill = layer.bgGradient ? gradientToCss(layer.bgGradient) : (layer.cardBg || '#FFFFFF');
+    const borderCss =
+      isBoxOn && layer.cardBorderWidth > 0
+        ? `${layer.cardBorderWidth}px solid ${
+            layer.cardBorderColor || (cardIsLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(255, 255, 255, 0.16)')
+          }`
+        : undefined;
     const phoneRow = (
-      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'center', maxWidth: '100%' }}>
+      <div
+        style={{
+          position: 'relative',
+          zIndex: 1,
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent:
+            contentAlign === 'left' ? 'flex-start' : contentAlign === 'right' ? 'flex-end' : 'center',
+          maxWidth: '100%',
+        }}
+      >
         {hasIcon && (
           <WhatsAppInlineIcon iconStyle={layer.iconStyle} customIconSrc={layer.customIconSrc} size={g.iconSize} />
         )}
@@ -862,25 +1003,46 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
     content = (
       <div
         style={{
+          position: 'relative',
           boxSizing: 'border-box',
           width: isFullWidth ? '100%' : isFixed ? '100%' : 'max-content',
           maxWidth: '100%',
-          background: layer.cardBg,
-          borderRadius: isFullWidth ? 0 : `${layer.cardRadius}px`,
+          borderRadius: radiusPx,
           padding: `${layer.padY}px ${layer.padX}px`,
-          border:
-            layer.cardBorderWidth > 0
-              ? `${layer.cardBorderWidth}px solid ${
-                  layer.cardBorderColor || (cardIsLight ? 'rgba(15, 23, 42, 0.10)' : 'rgba(255, 255, 255, 0.16)')
-                }`
+          boxShadow: !isBoxOn || featherMask ? undefined : layer.cardShadow,
+          backdropFilter:
+            isBoxOn && layer.backdropBlur?.enabled && layer.backdropBlur.amount > 0
+              ? `blur(${layer.backdropBlur.amount}px)`
               : undefined,
-          boxShadow: layer.cardShadow,
+          WebkitBackdropFilter:
+            isBoxOn && layer.backdropBlur?.enabled && layer.backdropBlur.amount > 0
+              ? `blur(${layer.backdropBlur.amount}px)`
+              : undefined,
           display: 'flex',
           flexDirection: 'column',
-          alignItems: 'center',
+          alignItems: flexAlign,
           gap: `${layer.sectionGap}px`,
         }}
       >
+        {/* 独立背景底板层：背景不透明度、渐变、边缘羽化遮罩均仅作用于底板，文字与号码保持锐利不透明 */}
+        {isBoxOn && bgOpacity > 0 && (
+          <div
+            data-wa-backdrop=""
+            style={{
+              position: 'absolute',
+              inset: 0,
+              background: bgFill,
+              opacity: bgOpacity,
+              borderRadius: radiusPx,
+              border: borderCss,
+              boxSizing: 'border-box',
+              maskImage: featherMask,
+              WebkitMaskImage: featherMask,
+              pointerEvents: 'none',
+              zIndex: 0,
+            }}
+          />
+        )}
         {isSandwich ? (
           <>
             {topHtml && renderRichBlock(topHtml, layer.textColor)}
@@ -889,9 +1051,9 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
           </>
         ) : (
           <>
-            {layer.variant === 'text-first' && bodyText(layer.textColor)}
+            {effectiveOrder === 'text-top' && hasBody && bodyText(layer.textColor)}
             {phoneRow}
-            {layer.variant === 'phones-first' && bodyText(layer.textColor)}
+            {effectiveOrder === 'phones-top' && hasBody && bodyText(layer.textColor)}
           </>
         )}
       </div>

@@ -15,6 +15,7 @@ import {
   IxSubLabel,
   IxSwitch,
 } from '../ix.js';
+import { IxTrimControl } from './IxTrimControl.js';
 
 type StageMode = 'slot' | 'fullscreen';
 type SegmentState = 'fullscreen' | 'slot' | 'off';
@@ -177,9 +178,17 @@ export const StageSegmentsBlock: React.FC<StageSegmentsBlockProps> = ({
         if (field === 'shortIntro') {
           patch.enableIntro = true;
           patch.enableIntroOutro = true;
+          if (files[0] !== activeRow.shortIntro) {
+            patch.shortIntroStart = null;
+            patch.shortIntroEnd = null;
+          }
         } else if (field === 'shortOutro') {
           patch.enableOutro = true;
           patch.enableIntroOutro = true;
+          if (files[0] !== activeRow.shortOutro) {
+            patch.shortOutroStart = null;
+            patch.shortOutroEnd = null;
+          }
         }
         updateRow(activeRow.id, patch);
         probePaths([files[0]]);
@@ -244,7 +253,32 @@ export const StageSegmentsBlock: React.FC<StageSegmentsBlockProps> = ({
     const segState: SegmentState = !enabled ? 'off' : mode;
     const path = isIntro ? activeRow.shortIntro : activeRow.shortOutro;
     const field = isIntro ? 'shortIntro' : 'shortOutro';
+    const startKey = isIntro ? 'shortIntroStart' : 'shortOutroStart';
+    const endKey = isIntro ? 'shortIntroEnd' : 'shortOutroEnd';
     const framingKey = isIntro ? 'introFraming' : 'outroFraming';
+    const segDur = path ? probeMap[path]?.durationSec : undefined;
+    const segTrimStart = isIntro
+      ? activeRow.shortIntroStart ?? defaults.shortIntroStart ?? null
+      : activeRow.shortOutroStart ?? null;
+    const segTrimEnd = isIntro
+      ? activeRow.shortIntroEnd ?? defaults.shortIntroEnd ?? null
+      : activeRow.shortOutroEnd ?? null;
+    const isSegTrimmed =
+      (segTrimStart != null && segTrimStart > 0) ||
+      (segTrimEnd != null && segTrimEnd > (segTrimStart || 0));
+    const segDurTag = !has
+      ? ''
+      : isSegTrimmed
+      ? ` · ${Number((segTrimStart ?? 0).toFixed(1))}–${
+          segTrimEnd != null
+            ? Number(segTrimEnd.toFixed(1))
+            : segDur && segDur > 0
+            ? Number(segDur.toFixed(1))
+            : '尾'
+        }s`
+      : segDur && segDur > 0
+      ? ` · ${Number(segDur.toFixed(1))}s`
+      : '';
 
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
@@ -266,7 +300,13 @@ export const StageSegmentsBlock: React.FC<StageSegmentsBlockProps> = ({
               {has && (
                 <IxButton
                   variant="icon"
-                  onClick={() => updateRow(activeRow.id, { [field]: '' } as Partial<Row>)}
+                  onClick={() =>
+                    updateRow(activeRow.id, {
+                      [field]: '',
+                      [startKey]: null,
+                      [endKey]: null,
+                    } as Partial<Row>)
+                  }
                   title="移除此片段"
                 >
                   <X size={12} />
@@ -275,7 +315,7 @@ export const StageSegmentsBlock: React.FC<StageSegmentsBlockProps> = ({
             </div>
           }
         >
-          {isIntro ? '开场段' : '收尾段'}
+          {`${isIntro ? '开场段' : '收尾段'}${segDurTag}`}
         </IxSubLabel>
 
         {has && (
@@ -304,35 +344,51 @@ export const StageSegmentsBlock: React.FC<StageSegmentsBlockProps> = ({
             </IxRow>
 
             {segState !== 'off' && (
-              <IxRow label="定位">
-                <IxButton
-                  onClick={() =>
-                    setPreviewTime(isIntro ? 0 : Number((outroStartEst + 0.05).toFixed(2)))
-                  }
-                  title="跳到此段画面并在预览区直接拖动人物"
-                >
-                  <Play size={11} />
-                  <span>预览</span>
-                </IxButton>
-                <IxButton
-                  onClick={() => {
-                    if (segState === 'fullscreen' && !sync) {
-                      const cur = activeRow[framingKey] || shortF;
-                      updateRow(activeRow.id, {
-                        [framingKey]: { ...cur, focusX: 50, focusY: 50 },
-                      } as Partial<Row>);
-                    } else {
-                      updateRow(activeRow.id, {
-                        shortFraming: { ...shortF, focusX: 50, focusY: 50 },
-                      });
+              <>
+                <IxRow label="定位">
+                  <IxButton
+                    onClick={() =>
+                      setPreviewTime(isIntro ? 0 : Number((outroStartEst + 0.05).toFixed(2)))
                     }
-                  }}
-                  title="将此段人物恢复水平垂直居中"
-                >
-                  <Crosshair size={11} />
-                  <span>居中</span>
-                </IxButton>
-              </IxRow>
+                    title="跳到此段画面并在预览区直接拖动人物"
+                  >
+                    <Play size={11} />
+                    <span>预览</span>
+                  </IxButton>
+                  <IxButton
+                    onClick={() => {
+                      if (segState === 'fullscreen' && !sync) {
+                        const cur = activeRow[framingKey] || shortF;
+                        updateRow(activeRow.id, {
+                          [framingKey]: { ...cur, focusX: 50, focusY: 50 },
+                        } as Partial<Row>);
+                      } else {
+                        updateRow(activeRow.id, {
+                          shortFraming: { ...shortF, focusX: 50, focusY: 50 },
+                        });
+                      }
+                    }}
+                    title="将此段人物恢复水平垂直居中"
+                  >
+                    <Crosshair size={11} />
+                    <span>居中</span>
+                  </IxButton>
+                </IxRow>
+
+                <IxTrimControl
+                  label={isIntro ? '前置开场段截取' : '后置收尾段截取'}
+                  src={path || undefined}
+                  sourceDuration={segDur && segDur > 0 ? segDur : undefined}
+                  trimStart={segTrimStart}
+                  trimEnd={segTrimEnd}
+                  onChange={(start, end) =>
+                    updateRow(activeRow.id, {
+                      [startKey]: start,
+                      [endKey]: end,
+                    } as Partial<Row>)
+                  }
+                />
+              </>
             )}
 
             {segState === 'fullscreen' && renderFramingEditor(framingKey)}

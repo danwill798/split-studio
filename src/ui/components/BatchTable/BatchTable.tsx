@@ -893,8 +893,8 @@ export const BatchTable: React.FC = () => {
                         key={row.id}
                         className={`rbt-row ${isSelected ? 'rbt-row-selected' : ''}`}
                         onClick={(e) => {
+                          toggleRowSelection(row.id, e.shiftKey, e.ctrlKey || e.metaKey, false);
                           setActiveRow(row.id);
-                          toggleRowSelection(row.id, e.shiftKey, e.ctrlKey || e.metaKey);
                         }}
                         style={{
                           height: virtualRow.size,
@@ -906,7 +906,11 @@ export const BatchTable: React.FC = () => {
                           <input
                             type="checkbox"
                             checked={isSelected}
-                            onChange={(e) => toggleRowSelection(row.id, false, true)}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              toggleRowSelection(row.id, e.shiftKey, e.ctrlKey || e.metaKey, true);
+                            }}
+                            onChange={() => {}}
                           />
                         </td>
 

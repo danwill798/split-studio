@@ -3,7 +3,7 @@ import type { NamingSettings } from './types.js';
 const KNOWN_MEDIA_EXT_RE =
   /\.(?:mp4|mov|mkv|webm|avi|flv|wmv|m4v|mpg|mpeg|ts|3gp|mp3|wav|aac|m4a|flac|ogg|wma|srt|vtt|ass|lrc|txt|png|jpe?g|webp|gif|bmp|part)$/i;
 
-function getBasenameWithoutExt(filePath: string): string {
+export function getBasenameWithoutExt(filePath: string): string {
   if (!filePath) return '';
   // 清理首尾不可见字符（BOM/零宽字符）与外层成对引号（保留标题内部末尾的闭合引号，如 ..."Father” ）
   const trimmed = filePath
@@ -133,39 +133,251 @@ export function hasRawFilenameArtifacts(text: string): boolean {
   return false;
 }
 
-/**
- * 从文件路径或文件名中智能提取视频标题：
- * 1. 自动循环剔除末尾的重复下载 / 副本序号：如 " (1)", "[2]", "（3）", "_1", "-2", " - 2", " - 副本", "(副本)", 末尾 "_"
- * 2. 自动循环剔除带有明确标识的序号/日期前缀：如 "01. ", "01_", "1、", "01 - ", "06-", "第01讲 ", "EP01 ", "005_2026_", "261028-齐心-8-"
- * 3. 智能保护自然语言核心数字：如 "3 Truths About Tithing...", "7 Habits...", "10 Ways...", "3-Step Guide", "5个核心要点", "COVID-19", "John 3-16"
- * 4. 清理首尾冗余空白与符号
- */
-export function cleanTitleFromFilename(rawPathOrName: string): string {
-  if (!rawPathOrName) return '';
-  let name = getBasenameWithoutExt(rawPathOrName);
-  if (!name) return '';
+export type ImportTitleMode = 'smart' | 'split' | 'raw';
+export type ImportTitleConflictPolicy = 'fillEmpty' | 'overwrite';
 
-  // 1. 循环剔除末尾由浏览器/系统/下载产生的副本、数字序号与多余下划线
-  name = stripTrailingDuplicateSuffix(name);
+export interface ImportTitleRule {
+  /** 总开关：导入/拖入主视频时是否自动将文件名识别为封面标题 */
+  enabled: boolean;
+  /** 已有标题时的策略：fillEmpty=仅标题为空时填充 | overwrite=换主视频时同步更新 */
+  conflictPolicy: ImportTitleConflictPolicy;
+  /** 提取方式：smart=智能清理 | split=按符号分段截取 | raw=原样保留文件名(仅去扩展名) */
+  mode: ImportTitleMode;
+  /** 智能清理：去掉开头序号/日期/批次代号 */
+  stripLeadingIndex: boolean;
+  /** 智能清理：去掉末尾副本号/版本号/制作尾标 */
+  stripTrailingSuffix: boolean;
+  /** 智能清理：将蛇形下划线转空格 */
+  underscoreToSpace: boolean;
+  /** 疑问句自动补问号（及 Windows `_ ` 还原） */
+  autoQuestionMark: boolean;
+  /** 按符号分段：分隔符（如 '_' / '-' / ' - ' / ' ' 或自定义符号） */
+  splitDelimiter: string;
+  /** 按符号分段：去掉前几段 */
+  skipLeadingSegments: number;
+  /** 按符号分段：去掉后几段 */
+  skipTrailingSegments: number;
+  /** 按符号分段：保留片段拼回方式（delimiter=用原分隔符拼回保护连字符，space=用空格拼回） */
+  joinWith: 'delimiter' | 'space';
+  /** 额外要自动删掉的关键词/标签（自动同时兼容 _词、-词、空格词、[词]、(词)） */
+  ignoreWords: string[];
+}
 
-  // 2. 循环剔除前缀序号与日期/作者批次前缀
-  name = stripLeadingSequencePrefix(name);
+export const DEFAULT_IMPORT_TITLE_RULE: ImportTitleRule = {
+  enabled: true,
+  conflictPolicy: 'overwrite',
+  mode: 'smart',
+  stripLeadingIndex: true,
+  stripTrailingSuffix: true,
+  underscoreToSpace: true,
+  autoQuestionMark: true,
+  splitDelimiter: '-',
+  skipLeadingSegments: 1,
+  skipTrailingSegments: 0,
+  joinWith: 'delimiter',
+  ignoreWords: [],
+};
 
-  // 3. 剥离前缀后再次清理可能暴露的尾部序号（极端双层命名容错）
-  name = stripTrailingDuplicateSuffix(name);
+export function parseIgnoreWordsInput(raw: string | string[] | undefined): string[] {
+  if (!raw) return [];
+  const items = Array.isArray(raw) ? raw : String(raw).split(/[,，\n\r;；]+/);
+  const seen = new Set<string>();
+  const out: string[] = [];
+  for (const item of items) {
+    const cleaned = String(item || '').trim();
+    if (!cleaned) continue;
+    const key = cleaned.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    out.push(cleaned.slice(0, 40));
+    if (out.length >= 50) break;
+  }
+  return out;
+}
 
-  // 4. 将孤立的下划线转换为空格（如果是整个文件名由下划线连接如 snake_case）
-  if (name.includes('_') && !name.includes(' ')) {
-    name = name.replace(/_+/g, ' ');
+export function normalizeImportTitleRule(raw?: Partial<ImportTitleRule> | null): ImportTitleRule {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_IMPORT_TITLE_RULE, ignoreWords: [] };
+  }
+  const mode: ImportTitleMode =
+    raw.mode === 'smart' || raw.mode === 'split' || raw.mode === 'raw' ? raw.mode : 'smart';
+  const conflictPolicy: ImportTitleConflictPolicy =
+    raw.conflictPolicy === 'fillEmpty' || raw.conflictPolicy === 'overwrite'
+      ? raw.conflictPolicy
+      : 'overwrite';
+  const splitDelimiter =
+    typeof raw.splitDelimiter === 'string' && raw.splitDelimiter.length > 0 && !/[\x00-\x1F]/.test(raw.splitDelimiter)
+      ? raw.splitDelimiter.slice(0, 12)
+      : '-';
+  const skipLeadingSegments =
+    typeof raw.skipLeadingSegments === 'number' && Number.isFinite(raw.skipLeadingSegments)
+      ? Math.max(0, Math.min(20, Math.floor(raw.skipLeadingSegments)))
+      : 1;
+  const skipTrailingSegments =
+    typeof raw.skipTrailingSegments === 'number' && Number.isFinite(raw.skipTrailingSegments)
+      ? Math.max(0, Math.min(20, Math.floor(raw.skipTrailingSegments)))
+      : 0;
+  const joinWith = raw.joinWith === 'space' ? 'space' : 'delimiter';
+
+  return {
+    enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
+    conflictPolicy,
+    mode,
+    stripLeadingIndex: typeof raw.stripLeadingIndex === 'boolean' ? raw.stripLeadingIndex : true,
+    stripTrailingSuffix: typeof raw.stripTrailingSuffix === 'boolean' ? raw.stripTrailingSuffix : true,
+    underscoreToSpace: typeof raw.underscoreToSpace === 'boolean' ? raw.underscoreToSpace : true,
+    autoQuestionMark: typeof raw.autoQuestionMark === 'boolean' ? raw.autoQuestionMark : true,
+    splitDelimiter,
+    skipLeadingSegments,
+    skipTrailingSegments,
+    joinWith,
+    ignoreWords: parseIgnoreWordsInput(raw.ignoreWords),
+  };
+}
+
+export function shouldApplyImportTitle(
+  rule: Partial<ImportTitleRule> | null | undefined,
+  currentTitle: string | undefined
+): boolean {
+  const r = normalizeImportTitleRule(rule);
+  if (!r.enabled) return false;
+  const hasExisting = Boolean((currentTitle || '').trim());
+  if (!hasExisting) return true;
+  return r.conflictPolicy === 'overwrite';
+}
+
+function escapeRegExp(s: string): string {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+export function stripCustomIgnoreWords(input: string, ignoreWords: string[]): string {
+  if (!input || !ignoreWords || ignoreWords.length === 0) return input;
+  const variants = new Set<string>();
+  for (const rawWord of ignoreWords) {
+    const trimmed = String(rawWord || '').trim();
+    if (!trimmed) continue;
+    variants.add(trimmed);
+    const bare = trimmed.replace(/^[\s_＿\-–—\(\[（【]+|[\s_＿\-–—\)\]）】]+$/g, '').trim();
+    if (bare) variants.add(bare);
+  }
+  const sorted = Array.from(variants).sort((a, b) => b.length - a.length);
+  if (sorted.length === 0) return input;
+
+  let name = input;
+  for (let pass = 0; pass < 4; pass++) {
+    const prev = name;
+    for (const word of sorted) {
+      const esc = escapeRegExp(word);
+      // 1) 括号包裹标签（如 [终版]、(口播)、【去重】）
+      name = name.replace(new RegExp(`\\s*[\\(\\[（【]\\s*${esc}\\s*[\\)\\]）】]\\s*`, 'gi'), ' ');
+      // 2) 尾部带分隔符标签（自动兼容 _词 / -词 / 空格词）
+      name = name.replace(new RegExp(`(?:[\\s_＿\\-–—]+)${esc}\\s*$`, 'i'), '');
+      // 3) 开头带分隔符标签（自动兼容 词_ / 词- / 词空格）
+      name = name.replace(new RegExp(`^\\s*${esc}(?:[\\s_＿\\-–—]+)`, 'i'), '');
+      // 4) 词本身已带分隔符（如用户输入了 "_FL自媒体口播"）的尾部或开头精确匹配
+      if (/^[_＿\-–—]/.test(word)) {
+        name = name.replace(new RegExp(`${esc}\\s*$`, 'i'), '');
+      }
+      if (/[_＿\-–—]$/.test(word)) {
+        name = name.replace(new RegExp(`^\\s*${esc}`, 'i'), '');
+      }
+    }
+    name = name.replace(/\s{2,}/g, ' ').replace(/^[\s\-_＿.:]+|[\s\-_＿.:]+$/g, '').trim();
+    if (name === prev) break;
+  }
+  return name;
+}
+
+export interface SplitSegmentPreview {
+  text: string;
+  kept: boolean;
+}
+
+export interface ImportTitlePreviewResult {
+  rawBase: string;
+  result: string;
+  segments?: SplitSegmentPreview[];
+  fallbackUsed?: boolean;
+}
+
+export function previewImportTitleExtraction(
+  rawPathOrName: string,
+  rule?: Partial<ImportTitleRule> | null
+): ImportTitlePreviewResult {
+  const r = normalizeImportTitleRule(rule);
+  const rawBase = getBasenameWithoutExt(rawPathOrName);
+  if (!rawBase) return { rawBase: '', result: '' };
+
+  if (r.mode === 'raw') {
+    const out = r.ignoreWords.length > 0 ? stripCustomIgnoreWords(rawBase, r.ignoreWords) || rawBase : rawBase;
+    return { rawBase, result: out };
   }
 
-  // 5. 清理首尾空格与多余符号
+  if (r.mode === 'split') {
+    const delim = r.splitDelimiter || '-';
+    const parts = delim === ' ' ? rawBase.split(/\s+/).filter(Boolean) : rawBase.split(delim);
+    const startIdx = Math.max(0, r.skipLeadingSegments);
+    const endIdx = Math.max(startIdx, parts.length - Math.max(0, r.skipTrailingSegments));
+    const segments: SplitSegmentPreview[] = parts.map((text, idx) => ({
+      text,
+      kept: idx >= startIdx && idx < endIdx,
+    }));
+    const keptParts = segments.filter((s) => s.kept).map((s) => s.text);
+    const fallbackUsed = keptParts.length === 0;
+    const joiner = r.joinWith === 'space' ? ' ' : delim;
+    let joined = (fallbackUsed ? rawBase : keptParts.join(joiner)).trim();
+    if (r.ignoreWords.length > 0) {
+      joined = stripCustomIgnoreWords(joined, r.ignoreWords) || joined;
+    }
+    if (r.autoQuestionMark) {
+      joined = ensureQuestionPunctuation(joined);
+    }
+    return {
+      rawBase,
+      result: joined || rawBase,
+      segments,
+      fallbackUsed,
+    };
+  }
+
+  // mode === 'smart'
+  let name = rawBase;
+  if (r.ignoreWords.length > 0) {
+    name = stripCustomIgnoreWords(name, r.ignoreWords) || name;
+  }
+  if (r.stripTrailingSuffix) {
+    name = stripTrailingDuplicateSuffix(name);
+  }
+  if (r.stripLeadingIndex) {
+    name = stripLeadingSequencePrefix(name);
+  }
+  if (r.stripTrailingSuffix) {
+    name = stripTrailingDuplicateSuffix(name);
+  }
+  if (r.ignoreWords.length > 0) {
+    name = stripCustomIgnoreWords(name, r.ignoreWords) || name;
+  }
+  if (r.underscoreToSpace && name.includes('_') && !name.includes(' ')) {
+    name = name.replace(/_+/g, ' ');
+  }
   name = name.replace(/^[\s\-_.:]+|[\s\-_.:]+$/g, '').trim();
+  if (r.autoQuestionMark) {
+    name = ensureQuestionPunctuation(name);
+  }
+  return { rawBase, result: name || rawBase };
+}
 
-  // 6. 智能疑问语气识别与标点补全（让导入时、标题名称、视频预览时均能看到标准标点）
-  name = ensureQuestionPunctuation(name);
-
-  return name || getBasenameWithoutExt(rawPathOrName);
+/**
+ * 从文件路径或文件名中按规则提取视频标题：
+ * - 省略 rule 时保持默认智能清洗行为（100% 兼容既有逻辑与单测）
+ * - 传入 rule 时支持智能清理子开关、按符号分段截取（去前 N 段 + 去后 M 段保护连字符）、原样保留及自定义忽略词
+ */
+export function cleanTitleFromFilename(
+  rawPathOrName: string,
+  rule?: Partial<ImportTitleRule> | null
+): string {
+  if (!rawPathOrName) return '';
+  return previewImportTitleExtraction(rawPathOrName, rule).result;
 }
 
 /**
@@ -342,68 +554,304 @@ export interface NamingContext {
   longVideoPath: string;
   presetName: string;
   layout?: string;
+  canvasRatio?: string;
+  tabName?: string;
 }
 
-export type ExportNameSource = 'title' | 'longVideo' | 'exportName' | 'index' | 'date';
+export type ExportNameSource = 'title' | 'exportName' | 'longVideo' | 'index' | 'date' | 'custom';
+export type ExportDateFormat = 'YYYYMMDD' | 'YYMMDD' | 'YYYY-MM-DD' | 'MMDD';
+export type FilenameIllegalCharMode = 'smart' | 'underscore' | 'space';
+export type ExportSubfolderMode = 'none' | 'date' | 'date_tab' | 'date_layout' | 'tab' | 'layout';
 
 export interface ExportNamingOptions {
   /**
-   * 导出文件名主体来源：
-   * - 'title'：任务标题文案（完整不截断，清理问号/换行/非法字符；无标题回退主视频清洗名）
-   * - 'longVideo'：原主视频文件名（去扩展名；无主视频回退标题）
-   * - 'exportName'：表格「导出命名」列（手填优先，留空回退工程规则/标题）
-   * - 'index'：纯序号（如 001、002）
-   * - 'date'：当天日期 + 序号（如 20261202-01）
-   * 未指定时保持旧版默认兼容行为。
+   * 导出命名规则：
+   * - 'title'：标题文案（默认 · 推荐）
+   * - 'exportName'：表格导出名（手填列，空则回退标题）
+   * - 'longVideo'：主视频原名（去扩展名）
+   * - 'index'：纯序号 (001, 002...)
+   * - 'date'：按日期排序（支持起始日期 + 每天条数）
+   * - 'custom'：自由组合（支持中文/英文变量标签模板）
    */
   nameSource?: ExportNameSource;
+  /** 自由组合模板（仅 nameSource='custom' 时生效，如 "{序号}_{标题}_{模板}"） */
+  customTemplate?: string;
   /** 可选自定义前缀（默认空；不以 _ / - / 空格结尾时自动用 _ 连接） */
   customPrefix?: string;
+  /** 可选自定义后缀（默认空；不以 _ / - / 空格开头时自动用 _ 连接） */
+  customSuffix?: string;
   /** 是否在末尾附加布局标签（如 _split3 / _duet，默认 false） */
   includeLayoutTag?: boolean;
   /** 是否添加序号前缀 */
   includeIndex?: boolean;
   /** 序号格式 */
   indexFormat?: IndexFormat;
+  /** 起始序号（默认 1，可改为如 101） */
+  startIndex?: number;
+  /** 日期格式（默认 YYYYMMDD） */
+  dateFormat?: ExportDateFormat;
+  /** 按日期排序：起始日期 YYYY-MM-DD（留空默认今天） */
+  scheduleStartDate?: string;
+  /** 按日期排序：每天条数（0 表示不拆天直接当天递增；>=1 表示每天 N 条顺延日期） */
+  schedulePerDay?: number;
+  /** 标题最大截断字数（0 表示不截断，最终受安全上限 120 限制） */
+  maxTitleLength?: number;
+  /** 特殊/非法字符清理策略：smart=优雅清理 | underscore=转下划线 | space=转空格 */
+  illegalCharMode?: FilenameIllegalCharMode;
+  /** 归档子目录模式 */
+  subfolderMode?: ExportSubfolderMode;
+  /** 导入提取规则（用于回退或 {清洗名} 标签） */
+  importTitleRule?: Partial<ImportTitleRule> | null;
+}
+
+export interface ExportNamingConfig {
+  nameSource: ExportNameSource;
+  customTemplate: string;
+  includeIndex: boolean;
+  indexFormat: 'pad3' | 'pad2' | 'num' | 'dot';
+  startIndex: number;
+  customPrefix: string;
+  customSuffix: string;
+  includeLayoutTag: boolean;
+  dateFormat: ExportDateFormat;
+  scheduleStartDate: string;
+  schedulePerDay: number;
+  maxTitleLength: number;
+  illegalCharMode: FilenameIllegalCharMode;
+  subfolderMode: ExportSubfolderMode;
+}
+
+export const DEFAULT_EXPORT_NAMING_CONFIG: ExportNamingConfig = {
+  nameSource: 'title',
+  customTemplate: '{序号}_{标题}',
+  includeIndex: true,
+  indexFormat: 'pad3',
+  startIndex: 1,
+  customPrefix: '',
+  customSuffix: '',
+  includeLayoutTag: false,
+  dateFormat: 'YYYYMMDD',
+  scheduleStartDate: '',
+  schedulePerDay: 0,
+  maxTitleLength: 0,
+  illegalCharMode: 'smart',
+  subfolderMode: 'date',
+};
+
+export const EXPORT_TEMPLATE_TOKENS: ReadonlyArray<{
+  token: string;
+  label: string;
+  desc: string;
+}> = [
+  { token: '{序号}', label: '序号', desc: '按起始号与位数递增，如 001' },
+  { token: '{标题}', label: '标题', desc: '视频封面标题文案' },
+  { token: '{主视频名}', label: '主视频名', desc: '1号主视频原始文件名（去后缀）' },
+  { token: '{清洗名}', label: '清洗名', desc: '按导入规则提取后的主视频名' },
+  { token: '{导出名}', label: '表格导出名', desc: '批量表「导出命名」列手填内容' },
+  { token: '{日期}', label: '日期', desc: '当天日期或排期日期' },
+  { token: '{当日序号}', label: '当日序号', desc: '按天排期时的当日第几条' },
+  { token: '{模板}', label: '模板名', desc: '当前任务所用图层预设名' },
+  { token: '{布局}', label: '布局', desc: '布局代号，如 split2 / duet' },
+  { token: '{画幅}', label: '画幅', desc: '画布比例，如 9x16 / 1x1' },
+  { token: '{批次}', label: '批次名', desc: '当前标签页/批次名称' },
+  { token: '{前缀}', label: '前缀', desc: '上方填写的自定义前缀' },
+  { token: '{后缀}', label: '后缀', desc: '自定义后缀' },
+];
+
+export interface NamingConfigBundle {
+  version: 1;
+  name?: string;
+  importTitleRule: ImportTitleRule;
+  exportNaming: ExportNamingConfig;
+}
+
+export const BUILTIN_NAMING_PROFILES: ReadonlyArray<{
+  id: string;
+  label: string;
+  desc: string;
+  bundle: NamingConfigBundle;
+}> = [
+  {
+    id: 'recommended',
+    label: '常用推荐',
+    desc: '智能清理主视频名作封面 · 导出「001_标题」· 按当天日期建目录',
+    bundle: {
+      version: 1,
+      name: '常用推荐',
+      importTitleRule: { ...DEFAULT_IMPORT_TITLE_RULE, ignoreWords: [] },
+      exportNaming: { ...DEFAULT_EXPORT_NAMING_CONFIG },
+    },
+  },
+  {
+    id: 'daily-schedule',
+    label: '按日期排序',
+    desc: '仅空白时自动填封面 · 导出「20261204-01」（每天 3 条自动顺延）',
+    bundle: {
+      version: 1,
+      name: '按日期排序',
+      importTitleRule: {
+        ...DEFAULT_IMPORT_TITLE_RULE,
+        conflictPolicy: 'fillEmpty',
+        ignoreWords: [],
+      },
+      exportNaming: {
+        ...DEFAULT_EXPORT_NAMING_CONFIG,
+        nameSource: 'date',
+        includeIndex: false,
+        indexFormat: 'pad2',
+        schedulePerDay: 3,
+        subfolderMode: 'date',
+      },
+    },
+  },
+  {
+    id: 'raw-keep',
+    label: '原名直出',
+    desc: '导入不改封面标题 · 直接沿用主视频原文件名 · 不建子目录',
+    bundle: {
+      version: 1,
+      name: '原名直出',
+      importTitleRule: {
+        ...DEFAULT_IMPORT_TITLE_RULE,
+        enabled: false,
+        mode: 'raw',
+        conflictPolicy: 'fillEmpty',
+        ignoreWords: [],
+      },
+      exportNaming: {
+        ...DEFAULT_EXPORT_NAMING_CONFIG,
+        nameSource: 'longVideo',
+        includeIndex: false,
+        subfolderMode: 'none',
+      },
+    },
+  },
+];
+
+const VALID_EXPORT_SOURCES = new Set<string>(['title', 'exportName', 'longVideo', 'index', 'date', 'custom']);
+const VALID_INDEX_FMTS = new Set<string>(['pad3', 'pad2', 'num', 'dot']);
+const VALID_DATE_FMTS = new Set<string>(['YYYYMMDD', 'YYMMDD', 'YYYY-MM-DD', 'MMDD']);
+const VALID_ILLEGAL_MODES = new Set<string>(['smart', 'underscore', 'space']);
+const VALID_SUBFOLDER_MODES = new Set<string>(['none', 'date', 'date_tab', 'date_layout', 'tab', 'layout']);
+
+export function normalizeExportNamingConfig(
+  raw?: Partial<ExportNamingConfig> | null
+): ExportNamingConfig {
+  if (!raw || typeof raw !== 'object') {
+    return { ...DEFAULT_EXPORT_NAMING_CONFIG };
+  }
+  const cleanStr = (v: unknown, maxLen: number, fallback = ''): string =>
+    typeof v === 'string' && !/[\x00-\x1F]/.test(v) ? v.slice(0, maxLen) : fallback;
+
+  return {
+    nameSource:
+      typeof raw.nameSource === 'string' && VALID_EXPORT_SOURCES.has(raw.nameSource)
+        ? (raw.nameSource as ExportNameSource)
+        : DEFAULT_EXPORT_NAMING_CONFIG.nameSource,
+    customTemplate: cleanStr(raw.customTemplate, 120, DEFAULT_EXPORT_NAMING_CONFIG.customTemplate) || '{序号}_{标题}',
+    includeIndex: typeof raw.includeIndex === 'boolean' ? raw.includeIndex : DEFAULT_EXPORT_NAMING_CONFIG.includeIndex,
+    indexFormat:
+      typeof raw.indexFormat === 'string' && VALID_INDEX_FMTS.has(raw.indexFormat)
+        ? (raw.indexFormat as ExportNamingConfig['indexFormat'])
+        : DEFAULT_EXPORT_NAMING_CONFIG.indexFormat,
+    startIndex:
+      typeof raw.startIndex === 'number' && Number.isFinite(raw.startIndex)
+        ? Math.max(0, Math.min(999999, Math.floor(raw.startIndex)))
+        : 1,
+    customPrefix: cleanStr(raw.customPrefix, 40, ''),
+    customSuffix: cleanStr(raw.customSuffix, 40, ''),
+    includeLayoutTag:
+      typeof raw.includeLayoutTag === 'boolean' ? raw.includeLayoutTag : false,
+    dateFormat:
+      typeof raw.dateFormat === 'string' && VALID_DATE_FMTS.has(raw.dateFormat)
+        ? (raw.dateFormat as ExportDateFormat)
+        : 'YYYYMMDD',
+    scheduleStartDate:
+      typeof raw.scheduleStartDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(raw.scheduleStartDate.trim())
+        ? raw.scheduleStartDate.trim()
+        : '',
+    schedulePerDay:
+      typeof raw.schedulePerDay === 'number' && Number.isFinite(raw.schedulePerDay)
+        ? Math.max(0, Math.min(99, Math.floor(raw.schedulePerDay)))
+        : 0,
+    maxTitleLength:
+      typeof raw.maxTitleLength === 'number' && Number.isFinite(raw.maxTitleLength)
+        ? Math.max(0, Math.min(120, Math.floor(raw.maxTitleLength)))
+        : 0,
+    illegalCharMode:
+      typeof raw.illegalCharMode === 'string' && VALID_ILLEGAL_MODES.has(raw.illegalCharMode)
+        ? (raw.illegalCharMode as FilenameIllegalCharMode)
+        : 'smart',
+    subfolderMode:
+      typeof raw.subfolderMode === 'string' && VALID_SUBFOLDER_MODES.has(raw.subfolderMode)
+        ? (raw.subfolderMode as ExportSubfolderMode)
+        : 'date',
+  };
+}
+
+export function normalizeNamingConfigBundle(raw: unknown): NamingConfigBundle | null {
+  if (!raw || typeof raw !== 'object') return null;
+  const obj = raw as Record<string, unknown>;
+  if (!obj.importTitleRule && !obj.exportNaming) return null;
+  return {
+    version: 1,
+    name: typeof obj.name === 'string' ? obj.name.trim().slice(0, 40) : undefined,
+    importTitleRule: normalizeImportTitleRule(obj.importTitleRule as Partial<ImportTitleRule>),
+    exportNaming: normalizeExportNamingConfig(obj.exportNaming as Partial<ExportNamingConfig>),
+  };
 }
 
 /**
- * 清理 Windows / 文件系统非法字符 (方案 A: 优雅去除问号与冒号引号，保留纯净英文排版)
+ * 清理 Windows / 文件系统非法字符
+ * - 'smart'（默认，方案 A）：优雅省略末尾问号、句中问号转逗号、冒号转短横线、去引号
+ * - 'underscore'：非法字符统一转为下划线
+ * - 'space'：非法字符统一转为空格
  */
-export function sanitizeFilename(name: string): string {
+export function sanitizeFilename(
+  name: string,
+  mode: FilenameIllegalCharMode = 'smart',
+  maxLength = 120
+): string {
   if (!name) return 'output';
 
   let clean = name.replace(/\[\/?(?:color|c|bg|mark|size|icon|b|i|u|s)(?:=[^\]]*)?\]/gi, '');
 
-  // 1. 方案 A：针对半角问号 (?) 与全角问号 (？)
-  // 如果问号在句中（后面紧跟空格与词语），转为逗号加空格（例如 "Is It a Sin? Many..." -> "Is It a Sin, Many..."）
-  clean = clean.replace(/[?？]\s+(?=[A-Za-z0-9\u4e00-\u9fa5])/g, ', ');
-  // 其余问号（句尾或连续问号）直接移除，绝不保留下划线 _
-  clean = clean.replace(/[?？]+/g, '');
+  if (mode === 'underscore') {
+    clean = clean.replace(/[<>:"/\\|?？*\x00-\x1F]/g, '_');
+  } else if (mode === 'space') {
+    clean = clean.replace(/[<>:"/\\|?？*\x00-\x1F]/g, ' ');
+  } else {
+    // 1. 方案 A：针对半角问号 (?) 与全角问号 (？)
+    // 如果问号在句中（后面紧跟空格与词语），转为逗号加空格（例如 "Is It a Sin? Many..." -> "Is It a Sin, Many..."）
+    clean = clean.replace(/[?？]\s+(?=[A-Za-z0-9\u4e00-\u9fa5])/g, ', ');
+    // 其余问号（句尾或连续问号）直接移除，绝不保留下划线 _
+    clean = clean.replace(/[?？]+/g, '');
 
-  // 2. 针对冒号 (:)：转换为短横线（例如 "Lesson 1: Faith" -> "Lesson 1 - Faith"）
-  clean = clean.replace(/:\s*/g, ' - ');
+    // 2. 针对冒号 (:)：转换为短横线（例如 "Lesson 1: Faith" -> "Lesson 1 - Faith"）
+    clean = clean.replace(/:\s*/g, ' - ');
 
-  // 3. 针对引号 ("): 直接移除，不变成下划线
-  clean = clean.replace(/["“”'‘’]/g, '');
+    // 3. 针对引号 ("): 直接移除，不变成下划线
+    clean = clean.replace(/["“”'‘’]/g, '');
 
-  // 4. 移除非法字符: < > / \ | * 以及控制字符替换为下划线
-  clean = clean.replace(/[<>:"/\\|*\x00-\x1F]/g, '_');
+    // 4. 移除非法字符: < > / \ | * 以及控制字符替换为下划线
+    clean = clean.replace(/[<>:"/\\|*\x00-\x1F]/g, '_');
+  }
 
-  // 5. 移除多余下划线与空格
+  // 5. 移除多余下划线、连字符与空格
   clean = clean.replace(/_+/g, '_').replace(/-\s*-+/g, '-').replace(/\s+/g, ' ').trim();
 
   // 6. 移除首尾的点、空格、下划线、短横线
   clean = clean.replace(/^[.\s_\-]+|[.\s_\-]+$/g, '');
 
-  // 7. 长度截断为 120
-  if (clean.length > 120) {
-    clean = clean.slice(0, 120).trim();
+  // 7. 长度截断（默认安全上限 120）
+  const limit = Math.max(8, Math.min(120, maxLength || 120));
+  if (clean.length > limit) {
+    clean = clean.slice(0, limit).trim();
   }
   return clean || 'output';
 }
 
-/** 替换模板变量生成导出文件名（不含扩展名） */
+/** 替换模板变量生成导出文件名（不含扩展名，兼容旧版接口） */
 export function resolveExportName(pattern: string, ctx: NamingContext): string {
   const p = pattern || '{index}_{title}';
   const longBasename = ctx.longVideoPath
@@ -413,13 +861,24 @@ export function resolveExportName(pattern: string, ctx: NamingContext): string {
   const indexStr = String(ctx.index).padStart(3, '0');
   const safeTitle = ctx.title ? ctx.title.slice(0, 50).trim() : '';
 
-  let res = p
+  const res = p
     .replace(/\{index\}/gi, indexStr)
+    .replace(/\{序号\}/g, indexStr)
     .replace(/\{id\}/gi, ctx.id)
     .replace(/\{title\}/gi, safeTitle)
+    .replace(/\{标题\}/g, safeTitle)
     .replace(/\{longVideo\}/gi, longBasename)
+    .replace(/\{rawName\}/gi, longBasename)
+    .replace(/\{主视频名\}/g, longBasename)
     .replace(/\{template\}/gi, ctx.presetName)
-    .replace(/\{preset\}/gi, ctx.presetName);
+    .replace(/\{preset\}/gi, ctx.presetName)
+    .replace(/\{模板\}/g, ctx.presetName)
+    .replace(/\{layout\}/gi, ctx.layout || '')
+    .replace(/\{布局\}/g, ctx.layout || '')
+    .replace(/\{ratio\}/gi, (ctx.canvasRatio || '').replace(':', 'x'))
+    .replace(/\{画幅\}/g, (ctx.canvasRatio || '').replace(':', 'x'))
+    .replace(/\{tab\}/gi, ctx.tabName || '')
+    .replace(/\{批次\}/g, ctx.tabName || '');
 
   return sanitizeFilename(res);
 }
@@ -433,15 +892,41 @@ export const DEFAULT_NAMING: NamingSettings = {
   pad: 3,
 };
 
-function addDays(ymd: string, days: number): string {
-  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(ymd);
-  const base = m ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3])) : new Date();
-  if (!m) base.setUTCHours(0, 0, 0, 0);
+function formatDateParts(y: number, m: number, d: number, fmt: ExportDateFormat = 'YYYYMMDD'): string {
+  const yyyy = String(y);
+  const yy = yyyy.slice(-2);
+  const mm = String(m).padStart(2, '0');
+  const dd = String(d).padStart(2, '0');
+  switch (fmt) {
+    case 'YYMMDD':
+      return `${yy}${mm}${dd}`;
+    case 'YYYY-MM-DD':
+      return `${yyyy}-${mm}-${dd}`;
+    case 'MMDD':
+      return `${mm}${dd}`;
+    case 'YYYYMMDD':
+    default:
+      return `${yyyy}${mm}${dd}`;
+  }
+}
+
+function addDaysFormatted(
+  ymd: string,
+  days: number,
+  fmt: ExportDateFormat = 'YYYYMMDD',
+  now: Date = new Date()
+): string {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((ymd || '').trim());
+  const base = m
+    ? new Date(Date.UTC(+m[1], +m[2] - 1, +m[3]))
+    : new Date(Date.UTC(now.getFullYear(), now.getMonth(), now.getDate()));
   base.setUTCDate(base.getUTCDate() + days);
-  const y = base.getUTCFullYear();
-  const mo = String(base.getUTCMonth() + 1).padStart(2, '0');
-  const d = String(base.getUTCDate()).padStart(2, '0');
-  return `${y}${mo}${d}`;
+  return formatDateParts(
+    base.getUTCFullYear(),
+    base.getUTCMonth() + 1,
+    base.getUTCDate(),
+    fmt
+  );
 }
 
 export type IndexFormat = 'pad3' | 'pad2' | 'num' | 'dot' | 'none';
@@ -459,6 +944,20 @@ export function formatIndexPrefix(index: number, format: IndexFormat = 'pad3'): 
     case 'none':
     default:
       return '';
+  }
+}
+
+export function formatIndexNumber(index: number, format: IndexFormat = 'pad3'): string {
+  switch (format) {
+    case 'pad3':
+      return String(index).padStart(3, '0');
+    case 'pad2':
+      return String(index).padStart(2, '0');
+    case 'num':
+    case 'dot':
+    case 'none':
+    default:
+      return String(index);
   }
 }
 
@@ -484,28 +983,37 @@ export function applyIndexPrefix(
 }
 
 export function formatLocalTodayYmd(now: Date = new Date()): string {
-  const y = now.getFullYear();
-  const mo = String(now.getMonth() + 1).padStart(2, '0');
-  const d = String(now.getDate()).padStart(2, '0');
-  return `${y}${mo}${d}`;
+  return formatDateParts(now.getFullYear(), now.getMonth() + 1, now.getDate(), 'YYYYMMDD');
 }
 
-function resolveCleanTitleCore(ctx: NamingContext, manual: string): string {
+function truncateIfNeeded(s: string, maxLen?: number): string {
+  if (!maxLen || maxLen <= 0 || s.length <= maxLen) return s;
+  return s.slice(0, maxLen).trim();
+}
+
+function resolveCleanTitleCore(
+  ctx: NamingContext,
+  manual: string,
+  illegalCharMode: FilenameIllegalCharMode = 'smart',
+  maxTitleLength?: number,
+  importTitleRule?: Partial<ImportTitleRule> | null
+): string {
   const rawTitle = (ctx.title || '').replace(/[\r\n]+/g, ' ').trim();
   if (rawTitle) {
-    const cleaned = hasRawFilenameArtifacts(rawTitle)
-      ? cleanTitleFromFilename(rawTitle) || rawTitle
-      : rawTitle;
-    const safe = sanitizeFilename(cleaned);
+    const cleaned =
+      importTitleRule === undefined && hasRawFilenameArtifacts(rawTitle)
+        ? cleanTitleFromFilename(rawTitle) || rawTitle
+        : rawTitle;
+    const safe = sanitizeFilename(truncateIfNeeded(cleaned, maxTitleLength), illegalCharMode);
     if (safe && safe !== 'output') return safe;
   }
-  const fromVideo = ctx.longVideoPath ? cleanTitleFromFilename(ctx.longVideoPath) : '';
+  const fromVideo = ctx.longVideoPath ? cleanTitleFromFilename(ctx.longVideoPath, importTitleRule) : '';
   if (fromVideo) {
-    const safe = sanitizeFilename(fromVideo);
+    const safe = sanitizeFilename(truncateIfNeeded(fromVideo, maxTitleLength), illegalCharMode);
     if (safe && safe !== 'output') return safe;
   }
   if (manual && manual.trim()) {
-    const safe = sanitizeFilename(manual.trim());
+    const safe = sanitizeFilename(truncateIfNeeded(manual.trim(), maxTitleLength), illegalCharMode);
     if (safe && safe !== 'output') return safe;
   }
   return `视频_${ctx.index}`;
@@ -514,7 +1022,7 @@ function resolveCleanTitleCore(ctx: NamingContext, manual: string): string {
 /**
  * 按命名规则得到导出名（不含扩展名）。
  * - 当 options.nameSource 未指定时保持兼容行为：手填 exportName 优先，否则按 project.naming / pattern。
- * - 当 options.nameSource 指定时按用户选择的来源（标题 / 原视频名 / 表格导出名 / 纯序号 / 日期）生成。
+ * - 当 options.nameSource 指定时按用户选择的模式（标题文案 / 表格导出名 / 主视频原名 / 纯序号 / 按日期排序 / 自由组合）生成。
  * index 为表格行号（从 1 开始）。
  */
 export function resolveBaseName(
@@ -526,13 +1034,83 @@ export function resolveBaseName(
 ): string {
   let baseName = '';
   const source = options?.nameSource;
+  const illegalMode: FilenameIllegalCharMode = options?.illegalCharMode || 'smart';
+  const maxTitleLen = options?.maxTitleLength && options.maxTitleLength > 0 ? options.maxTitleLength : undefined;
+  const startIdx =
+    typeof options?.startIndex === 'number' && Number.isFinite(options.startIndex)
+      ? Math.max(0, Math.floor(options.startIndex))
+      : 1;
+  const effectiveIndex = startIdx + Math.max(0, ctx.index - 1);
+  const dateFmt: ExportDateFormat = options?.dateFormat || 'YYYYMMDD';
+  const scheduleStart = (options?.scheduleStartDate || '').trim();
+  const schedulePerDay =
+    typeof options?.schedulePerDay === 'number' && Number.isFinite(options.schedulePerDay)
+      ? Math.max(0, Math.floor(options.schedulePerDay))
+      : 0;
+
+  const computeSchedule = () => {
+    const zeroBased = Math.max(0, ctx.index - 1);
+    if (schedulePerDay >= 1) {
+      const dayOffset = Math.floor(zeroBased / schedulePerDay);
+      const daySeq = (zeroBased % schedulePerDay) + 1;
+      const dateStr = addDaysFormatted(scheduleStart, dayOffset, dateFmt);
+      return { dateStr, seq: daySeq };
+    }
+    const dateStr = addDaysFormatted(scheduleStart, 0, dateFmt);
+    return { dateStr, seq: effectiveIndex };
+  };
+
+  if (source === 'custom') {
+    const tpl = (options?.customTemplate || '{序号}_{标题}').trim() || '{序号}_{标题}';
+    const { dateStr, seq: daySeqNum } = computeSchedule();
+    const indexStr = formatIndexNumber(effectiveIndex, options?.indexFormat || 'pad3');
+    const daySeqStr = formatIndexNumber(
+      daySeqNum,
+      options?.indexFormat === 'pad3' ? 'pad3' : options?.indexFormat === 'num' ? 'num' : 'pad2'
+    );
+    const titleVal = resolveCleanTitleCore(ctx, manual, illegalMode, maxTitleLen, options?.importTitleRule);
+    const rawVideoVal = ctx.longVideoPath ? getBasenameWithoutExt(ctx.longVideoPath) : '';
+    const cleanVideoVal = ctx.longVideoPath
+      ? cleanTitleFromFilename(ctx.longVideoPath, options?.importTitleRule)
+      : '';
+    const exportColVal = (manual || '').trim() || titleVal;
+    const ratioVal = (ctx.canvasRatio || '').replace(':', 'x');
+    const prefixVal = (options?.customPrefix || '').trim();
+    const suffixVal = (options?.customSuffix || '').trim();
+
+    const replaced = tpl
+      .replace(/\{(?:序号|index)\}/gi, indexStr)
+      .replace(/\{(?:标题|title)\}/gi, titleVal)
+      .replace(/\{(?:主视频名|rawName|longVideo)\}/gi, rawVideoVal || titleVal)
+      .replace(/\{(?:清洗名|cleanName)\}/gi, cleanVideoVal || titleVal)
+      .replace(/\{(?:导出名|exportName)\}/gi, exportColVal)
+      .replace(/\{(?:日期|date|scheduleDate)\}/gi, dateStr)
+      .replace(/\{(?:当日序号|daySeq)\}/gi, daySeqStr)
+      .replace(/\{(?:模板|preset|template)\}/gi, ctx.presetName || '')
+      .replace(/\{(?:布局|layout)\}/gi, ctx.layout || '')
+      .replace(/\{(?:画幅|ratio)\}/gi, ratioVal)
+      .replace(/\{(?:批次|tab)\}/gi, ctx.tabName || '')
+      .replace(/\{(?:前缀|prefix)\}/gi, prefixVal)
+      .replace(/\{(?:后缀|suffix)\}/gi, suffixVal)
+      .replace(/\{id\}/gi, ctx.id);
+
+    // 清理空变量留下的相邻分隔符（如 "{前缀}_{序号}" 在前缀为空时变成 "_001"）
+    const cleaned = replaced
+      .replace(/([_\-])\1+/g, '$1')
+      .replace(/\s+([_\-])\s+/g, '$1');
+    const safe = sanitizeFilename(cleaned, illegalMode);
+    return safe && safe !== 'output' ? safe : `视频_${effectiveIndex}`;
+  }
 
   if (source === 'title') {
-    baseName = resolveCleanTitleCore(ctx, manual);
+    baseName = resolveCleanTitleCore(ctx, manual, illegalMode, maxTitleLen, options?.importTitleRule);
   } else if (source === 'longVideo') {
     const rawVideoBase = ctx.longVideoPath ? getBasenameWithoutExt(ctx.longVideoPath) : '';
-    const safeVideo = rawVideoBase ? sanitizeFilename(rawVideoBase) : '';
-    baseName = safeVideo && safeVideo !== 'output' ? safeVideo : resolveCleanTitleCore(ctx, manual);
+    const safeVideo = rawVideoBase ? sanitizeFilename(rawVideoBase, illegalMode) : '';
+    baseName =
+      safeVideo && safeVideo !== 'output'
+        ? safeVideo
+        : resolveCleanTitleCore(ctx, manual, illegalMode, maxTitleLen, options?.importTitleRule);
   } else if (source === 'index') {
     const padWidth =
       options?.indexFormat === 'pad2'
@@ -540,32 +1118,35 @@ export function resolveBaseName(
         : options?.indexFormat === 'num' || options?.indexFormat === 'dot'
         ? 1
         : Math.max(1, naming?.pad || 3);
-    baseName = String(ctx.index).padStart(padWidth, '0');
+    baseName = String(effectiveIndex).padStart(padWidth, '0');
   } else if (source === 'date') {
-    const today = formatLocalTodayYmd();
-    const seqPad = options?.indexFormat === 'pad3' ? 3 : 2;
-    baseName = `${today}-${String(ctx.index).padStart(seqPad, '0')}`;
-  } else {
-    // source === 'exportName' 或未指定（兼容旧版）
+    const { dateStr, seq } = computeSchedule();
+    const seqPad =
+      options?.indexFormat === 'pad3' ? 3 : options?.indexFormat === 'num' || options?.indexFormat === 'dot' ? 1 : 2;
+    baseName = `${dateStr}-${String(seq).padStart(seqPad, '0')}`;
+  } else if (source === 'exportName') {
     if (manual && manual.trim()) {
-      baseName = sanitizeFilename(manual.trim());
+      baseName = sanitizeFilename(manual.trim(), illegalMode);
+    } else {
+      baseName = resolveCleanTitleCore(ctx, '', illegalMode, maxTitleLen, options?.importTitleRule);
+    }
+  } else {
+    // 未指定 source（保持旧版兼容）
+    if (manual && manual.trim()) {
+      baseName = sanitizeFilename(manual.trim(), illegalMode);
     } else {
       const n = { ...DEFAULT_NAMING, ...(naming || {}) };
       if (n.mode === 'index') {
-        const num = String(ctx.index).padStart(Math.max(1, n.pad), '0');
-        baseName = sanitizeFilename(`${n.prefix}${num}${n.suffix}`);
+        const num = String(effectiveIndex).padStart(Math.max(1, n.pad), '0');
+        baseName = sanitizeFilename(`${n.prefix}${num}${n.suffix}`, illegalMode);
       } else if (n.mode === 'date') {
         const perDay = Math.max(1, Math.min(6, n.perDay || 1));
         const i = Math.max(0, ctx.index - 1);
-        const day = addDays(n.startDate, Math.floor(i / perDay));
+        const day = addDaysFormatted(n.startDate, Math.floor(i / perDay), 'YYYYMMDD');
         const seq = (i % perDay) + 1;
-        baseName = sanitizeFilename(`${n.prefix}${day}-${seq}${n.suffix}`);
+        baseName = sanitizeFilename(`${n.prefix}${day}-${seq}${n.suffix}`, illegalMode);
       } else {
-        const resolvedPattern = resolveExportName(pattern, ctx);
-        baseName =
-          source === 'exportName' && (!resolvedPattern || resolvedPattern === 'output')
-            ? resolveCleanTitleCore(ctx, '')
-            : resolvedPattern;
+        baseName = resolveExportName(pattern, ctx);
       }
     }
   }
@@ -574,16 +1155,29 @@ export function resolveBaseName(
   const rawCustomPrefix = (options?.customPrefix || '').trim();
   if (rawCustomPrefix) {
     const hasTrailingSep = /[_\-\s]$/.test(rawCustomPrefix);
-    const cleanPre = sanitizeFilename(rawCustomPrefix);
+    const cleanPre = sanitizeFilename(rawCustomPrefix, illegalMode);
     if (cleanPre && cleanPre !== 'output') {
       const sep = hasTrailingSep ? rawCustomPrefix.slice(-1) : '_';
-      baseName = sanitizeFilename(`${cleanPre}${sep}${baseName}`);
+      baseName = sanitizeFilename(`${cleanPre}${sep}${baseName}`, illegalMode);
+    }
+  }
+
+  // 可选自定义后缀（如 "成片" -> "xxx_成片"）
+  const rawCustomSuffix = (options?.customSuffix || '').trim();
+  if (rawCustomSuffix) {
+    const hasLeadingSep = /^[_\-\s]/.test(rawCustomSuffix);
+    const cleanSuf = sanitizeFilename(rawCustomSuffix, illegalMode);
+    if (cleanSuf && cleanSuf !== 'output') {
+      const sep = hasLeadingSep ? rawCustomSuffix[0] : '_';
+      const maxCoreLen = Math.max(10, 120 - cleanSuf.length - 1);
+      const trimmedCore = baseName.length > maxCoreLen ? baseName.slice(0, maxCoreLen).trim() : baseName;
+      baseName = sanitizeFilename(`${trimmedCore}${sep}${cleanSuf}`, illegalMode);
     }
   }
 
   // 可选末尾布局标签（如 _split3 / _duet）
   if (options?.includeLayoutTag && ctx.layout) {
-    const cleanTag = sanitizeFilename(ctx.layout);
+    const cleanTag = sanitizeFilename(ctx.layout, illegalMode);
     if (cleanTag && cleanTag !== 'output') {
       const suffixRe = new RegExp(`_${cleanTag.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}$`, 'i');
       if (!suffixRe.test(baseName)) {
@@ -597,7 +1191,7 @@ export function resolveBaseName(
   // 如果启用了序号前缀（纯序号/日期模式本身已含序号，不再重复叠加）
   const skipSeqPrefix = source === 'index' || source === 'date';
   if (!skipSeqPrefix && options?.includeIndex && options?.indexFormat && options.indexFormat !== 'none') {
-    baseName = applyIndexPrefix(baseName, ctx.index, options.indexFormat);
+    baseName = applyIndexPrefix(baseName, effectiveIndex, options.indexFormat);
   }
 
   return baseName;

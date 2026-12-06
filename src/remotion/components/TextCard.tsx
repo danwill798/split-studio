@@ -4,8 +4,11 @@ import {
   normalizeTextLayer,
   gradientToCss,
   shadowsToCss,
+  buildFeatherMask,
+  colorWithAlpha,
   NormalizedTextLayer,
 } from '../../shared/text-layer';
+export { buildFeatherMask, colorWithAlpha };
 import { renderInlineIconHtml } from '../../shared/inline-icons';
 import { parseRuns, serializeRuns, splitRunsByNewline, RichRun } from '../../shared/rich-runs';
 
@@ -138,12 +141,21 @@ function safeSize(v: string): string | null {
   return `${m[1]}${m[2] || '%'}`;
 }
 
+export interface RichTextCompileOptions {
+  /** 图层基础字重：当基础字重已 >= 600（如默认 Bold 700）时，为 [b] 追加轻微光学加粗描边，避免双字重字体（如 Roboto）下 700 与 900 毫无视觉差异 */
+  baseWeight?: number;
+  /** 图层已启用外描边时不覆盖 -webkit-text-stroke */
+  hasTextStroke?: boolean;
+  /** 图层使用渐变字时不加纯色 text-stroke */
+  useGradientText?: boolean;
+}
+
 /**
  * 将简易富文本标记转换为安全 HTML：
  * [color=#F00]词[/color]、<c #F00>词</c>、[bg=#FD0]词[/bg]、[mark=#FD0:#000]词[/mark]、[size=130%]词[/size]、[b] [i] [u] [s]
  * 输入中的原生 HTML 一律转义（表格/Excel 粘贴的文案不会被当作 HTML 执行）。
  */
-export function compileRichTextToHtml(raw: string): string {
+export function compileRichTextToHtml(raw: string, opts?: RichTextCompileOptions): string {
   if (!raw) return '';
   let out = raw.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   if (!/\[\/?(?:color|c|bg|mark|size|icon|b|i|u|s)(?:=[^\]]*)?\]|<c(?:\s+[^>]+)?\s*>|<\/c>/i.test(raw)) return out;
@@ -151,6 +163,12 @@ export function compileRichTextToHtml(raw: string): string {
   // 预处理：消除连续无意义重叠同类标签（如 [color=...][color=...] 保留最内层），避免标签无限堆积
   out = out.replace(/(?:\[(?:color|c)=[^\]]+\]\s*)+(?=\[(?:color|c)=[^\]]+\])/gi, '');
   out = out.replace(/(?:\[\/(?:color|c)\]\s*)+(?=\[\/(?:color|c)\])/gi, '');
+
+  const useOpticalHeavyBold =
+    (opts?.baseWeight ?? 400) >= 600 && !opts?.hasTextStroke && !opts?.useGradientText;
+  const boldStyle = useOpticalHeavyBold
+    ? 'font-weight:900;-webkit-text-stroke:0.04em currentColor;paint-order:stroke fill;'
+    : 'font-weight:900;';
 
   const pill = 'padding:0.04em 0.24em;border-radius:0.18em;-webkit-box-decoration-break:clone;box-decoration-break:clone;';
   for (let pass = 0; pass < 20; pass++) {
@@ -179,7 +197,7 @@ export function compileRichTextToHtml(raw: string): string {
         const s = safeSize(sz);
         return s ? `<span style="font-size:${s};">${inner}</span>` : inner;
       })
-      .replace(/\[b\]([\s\S]*?)\[\/b\]/gi, '<strong style="font-weight:900;">$1</strong>')
+      .replace(/\[b\]([\s\S]*?)\[\/b\]/gi, `<strong style="${boldStyle}">$1</strong>`)
       .replace(/\[i\]([\s\S]*?)\[\/i\]/gi, '<em style="font-style:italic;">$1</em>')
       .replace(/\[u\]([\s\S]*?)\[\/u\]/gi, '<span style="text-decoration:underline;text-underline-offset:0.12em;">$1</span>')
       .replace(/\[s\]([\s\S]*?)\[\/s\]/gi, '<span style="text-decoration:line-through;">$1</span>');
@@ -191,53 +209,6 @@ export function compileRichTextToHtml(raw: string): string {
     .replace(/\[\/?(?:color|c|bg|mark|size|icon|b|i|u|s)(?:=[^\]]*)?\]/gi, '')
     .replace(/&lt;\/?c(?:\s+[^&]*?)?&gt;/gi, '');
   return out;
-}
-
-/**
- * 构建背景边缘羽化 CSS mask-image（支持单向、左右双向、上下双向、四周椭圆羽化，实体边界 start 与全透边界 end 双向联动）
- */
-export function buildFeatherMask(feather: TextCardLayer['feather'] | null): string | undefined {
-  if (!feather || !feather.enabled) return undefined;
-  const s = Math.max(0, Math.min(100, feather.start ?? 50));
-  const e = Math.max(s + 1, Math.min(100, feather.end ?? 100));
-  switch (feather.dir) {
-    case 'bottom':
-      return `linear-gradient(to bottom, #000 ${s}%, transparent ${e}%)`;
-    case 'top':
-      return `linear-gradient(to top, #000 ${s}%, transparent ${e}%)`;
-    case 'left':
-      return `linear-gradient(to left, #000 ${s}%, transparent ${e}%)`;
-    case 'right':
-      return `linear-gradient(to right, #000 ${s}%, transparent ${e}%)`;
-    case 'top-bottom': {
-      const outer = Math.max(0, Math.min(48, Number(((100 - e) / 2).toFixed(1))));
-      const solid = Math.max(outer + 1, Math.min(49, Number(((100 - s) / 2).toFixed(1))));
-      return `linear-gradient(to bottom, transparent ${outer}%, #000 ${solid}%, #000 ${100 - solid}%, transparent ${100 - outer}%)`;
-    }
-    case 'left-right': {
-      const outer = Math.max(0, Math.min(48, Number(((100 - e) / 2).toFixed(1))));
-      const solid = Math.max(outer + 1, Math.min(49, Number(((100 - s) / 2).toFixed(1))));
-      return `linear-gradient(to right, transparent ${outer}%, #000 ${solid}%, #000 ${100 - solid}%, transparent ${100 - outer}%)`;
-    }
-    case 'radial':
-      return `radial-gradient(ellipse at center, #000 ${s}%, transparent ${e}%)`;
-    default:
-      return undefined;
-  }
-}
-
-/** 将十六进制色值与不透明度合成为 rgba */
-export function colorWithAlpha(hexOrColor: string, alpha = 1): string {
-  if (alpha >= 0.999) return hexOrColor;
-  const clean = (hexOrColor || '#ffffff').trim();
-  if (clean.startsWith('#') && (clean.length === 7 || clean.length === 4)) {
-    const full = clean.length === 4 ? `#${clean[1]}${clean[1]}${clean[2]}${clean[2]}${clean[3]}${clean[3]}` : clean;
-    const r = parseInt(full.slice(1, 3), 16);
-    const g = parseInt(full.slice(3, 5), 16);
-    const b = parseInt(full.slice(5, 7), 16);
-    return `rgba(${r}, ${g}, ${b}, ${Number(alpha.toFixed(3))})`;
-  }
-  return clean;
 }
 
 export interface TextFitResult {
@@ -331,17 +302,16 @@ export function measureTextFit(
   const availW = Math.max(20, (n.text.width ? Math.min(n.text.width, maxAvailW) : maxAvailW) - 4);
   const availH = Math.max(20, n.h - pad.top - pad.bottom);
 
-  const rawParagraphs = text.split('\n');
-  const lineRuns = rawParagraphs.map((p) => parseRuns(p));
-  const cleanParagraphs = rawParagraphs.map((p) =>
-    stripRichTextTags(p.replace(/\[icon=[^\]]+\]/gi, '国'))
+  const lineRuns = splitRunsByNewline(parseRuns(text.replace(/\r\n/g, '\n')));
+  const cleanParagraphs = lineRuns.map((runsForLine) =>
+    runsForLine.map((r) => (r.icon ? '国' : stripRichTextTags(r.text))).join('')
   );
   const tokenizedParagraphs = cleanParagraphs.map((p) => (p ? tokenizeForWrapping(p) : null));
   const canSatisfyMaxLines = n.maxLines > 0 && cleanParagraphs.length <= n.maxLines;
   const isHeightConstrained = n.sizing === 'fixed';
 
   if (typeof document === 'undefined') {
-    const approxH = rawParagraphs.reduce(
+    const approxH = lineRuns.reduce(
       (acc, _p, i) => acc + size * (lineScales[i] ?? 1) * lineHeight,
       0
     );
@@ -806,8 +776,13 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
     [displayText, n, fontsTick]
   );
   const richHtml = useMemo(
-    () => compileRichTextToHtml(applyLineScalesToText(displayText, n.text.lineScales)),
-    [displayText, n.text.lineScales]
+    () =>
+      compileRichTextToHtml(applyLineScalesToText(displayText, n.text.lineScales), {
+        baseWeight: n.text.weight,
+        hasTextStroke: Boolean(n.text.stroke),
+        useGradientText: Boolean(n.text.gradient),
+      }),
+    [displayText, n.text.lineScales, n.text.weight, n.text.stroke, n.text.gradient]
   );
 
   const { box, text: t, textBg, brush, deco, sizing, growFrom } = n;
@@ -930,14 +905,17 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
   };
 
   // 渐变字：background-clip:text；阴影改用 drop-shadow，避免盖住渐变
+  const activeGradientTextShadows = t.shadows.filter(
+    (s) => s && (s.blur > 0 || s.x !== 0 || s.y !== 0)
+  );
   const gradientTextCss: React.CSSProperties | undefined = useGradientText
     ? {
         backgroundImage: gradientToCss(t.gradient!),
         WebkitBackgroundClip: 'text',
         backgroundClip: 'text',
         WebkitTextFillColor: 'transparent',
-        filter: t.shadows.length
-          ? t.shadows.map((s) => `drop-shadow(${s.x}px ${s.y}px ${s.blur / 2}px ${s.color})`).join(' ')
+        filter: activeGradientTextShadows.length
+          ? activeGradientTextShadows.map((s) => `drop-shadow(${s.x}px ${s.y}px ${s.blur / 2}px ${s.color})`).join(' ')
           : undefined,
       }
     : undefined;
@@ -1078,11 +1056,14 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
     });
   }, [isJoinedInlineBg, brush, effectiveLineRects, textBg.padX, textBg.padTop, textBg.padBottom, textBg.radius]);
 
-  const joinedShadowCss = box.shadows.length
-    ? box.shadows
+  const activeJoinedShadows = box.shadows.filter(
+    (s) => s && (s.blur > 0 || s.x !== 0 || s.y !== 0)
+  );
+  const joinedShadowCss = activeJoinedShadows.length
+    ? activeJoinedShadows
         .map((s) => `drop-shadow(${s.x}px ${s.y}px ${Math.max(1, s.blur / 2)}px ${s.color})`)
         .join(' ')
-    : 'drop-shadow(0 4px 12px rgba(0, 0, 0, 0.18))';
+    : undefined;
 
   // 艺术笔刷 SVG 渲染 (VideoKit 笔刷风格: acrylic / watercolor / drybrush / tornpaper)
   const brushColor = textBg.mode !== 'none' ? textBg.color : box.color;

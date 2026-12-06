@@ -24,7 +24,7 @@ export const PromptModal: React.FC = () => {
 
   const handleConfirm = () => {
     const trimmed = val.trim();
-    if (!trimmed) return;
+    if (!trimmed && !promptModal.allowEmpty) return;
     promptModal.onConfirm(trimmed);
     closePrompt();
   };

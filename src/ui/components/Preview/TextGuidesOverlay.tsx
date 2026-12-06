@@ -222,20 +222,33 @@ export const TextGuidesOverlay: React.FC<TextGuidesOverlayProps> = ({
               borderTop: '1.5px dashed #f59e0b',
             }}
           />
-          {!hideLabels && (
-            <div
-              style={{
-                ...PILL_BASE,
-                left: 6,
-                top: splitLineY > 20 ? splitLineY - 17 : splitLineY + 3,
-                background: 'rgba(28, 25, 23, 0.9)',
-                color: '#fcd34d',
-                border: '1px solid rgba(245, 158, 11, 0.65)',
-              }}
-            >
-              分界线 · 偏移 {Math.round(layer.anchorOffsetY ?? 0)}px
-            </div>
-          )}
+          {!hideLabels && (() => {
+            // 避免「分界线 · 偏移」标签压在选中文字卡片正文上方（例如居中贴中缝时挡住首行左侧文字）
+            const defaultTop = splitLineY > 20 ? splitLineY - 17 : splitLineY + 3;
+            const overlapsBox =
+              boxRect != null &&
+              defaultTop + 16 > boxRect.top &&
+              defaultTop < boxRect.bottom;
+            const pillTop = overlapsBox && boxRect
+              ? boxRect.bottom + 4 <= canvasH * previewScale - 18
+                ? boxRect.bottom + 4
+                : Math.max(4, boxRect.top - 22)
+              : defaultTop;
+            return (
+              <div
+                style={{
+                  ...PILL_BASE,
+                  left: 6,
+                  top: pillTop,
+                  background: 'rgba(28, 25, 23, 0.9)',
+                  color: '#fcd34d',
+                  border: '1px solid rgba(245, 158, 11, 0.65)',
+                }}
+              >
+                分界线 · 偏移 {Math.round(layer.anchorOffsetY ?? 0)}px
+              </div>
+            );
+          })()}
         </>
       )}
 

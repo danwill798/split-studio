@@ -5,7 +5,17 @@ import { EventEmitter } from 'events';
 import { Row, Preset, Project, RenderSpec, TabLayout, GridNode } from '../../shared/types.js';
 import { BUILTIN_PRESETS, DEFAULT_PROJECT_DEFAULTS } from '../../shared/defaults.js';
 import { resolveRow, isRowIntroEnabled, isRowOutroEnabled } from '../../shared/resolve.js';
-import { IndexFormat, ExportNameSource, resolveBaseName, dedupeNames } from '../../shared/naming.js';
+import {
+  IndexFormat,
+  ExportNameSource,
+  ExportDateFormat,
+  FilenameIllegalCharMode,
+  ExportSubfolderMode,
+  ImportTitleRule,
+  resolveBaseName,
+  dedupeNames,
+  sanitizeFilename,
+} from '../../shared/naming.js';
 import { probeFiles } from './probe.js';
 import { renderCardStill, renderWatermarkStill, rasterizeSvgToPng } from './stills.js';
 import { renderRowWithFfmpeg, RenderRowProgress, killFfmpegProcess } from './ffmpeg.js';
@@ -25,7 +35,15 @@ export type TaskStatus =
   | 'skipped';
 
 export interface QueueItem {
-  id: string; // rowId
+  id: string; // unique jobId
+  rowId?: string; // original row.id
+  batchId?: string;
+  batchLabel?: string;
+  projectName?: string;
+  tabId?: string;
+  tabName?: string;
+  targetOutputDir?: string;
+  enqueuedAt?: number;
   index: number;
   row: Row;
   tabLayout?: TabLayout;
@@ -44,6 +62,8 @@ export interface QueueState {
   items: QueueItem[];
   isRunning: boolean;
   total: number;
+  pending: number;
+  running: number;
   completed: number;
   failed: number;
   skipped: number;
@@ -56,11 +76,22 @@ export interface EnqueueOptions {
   outputDir?: string;
   includeIndex?: boolean;
   indexFormat?: IndexFormat;
+  startIndex?: number;
   nameSource?: ExportNameSource;
+  customTemplate?: string;
   customPrefix?: string;
+  customSuffix?: string;
   includeLayoutTag?: boolean;
+  dateFormat?: ExportDateFormat;
+  scheduleStartDate?: string;
+  schedulePerDay?: number;
+  maxTitleLength?: number;
+  illegalCharMode?: FilenameIllegalCharMode;
+  subfolderMode?: ExportSubfolderMode;
+  importTitleRule?: Partial<ImportTitleRule> | null;
   performanceMode?: 'silent' | 'full';
   videoQuality?: 'ultra' | 'high' | 'fast';
+  maxFileSizeMB?: number | null;
   autoDateFolder?: boolean;
 }
 
@@ -70,29 +101,67 @@ interface QueueItemContext {
   opts: EnqueueOptions;
   /** 批内预去重后的安全文件名（不含 .mp4），彻底杜绝无序号前缀时同标题并发互覆 */
   dedupedBaseName?: string;
+  /** 单行目标输出目录（支持按布局/批次分子目录归档） */
+  targetOutputDir?: string;
+  /** 本批次顶层日期目录（用于后续并发入队自动顺延，避免撞同一空目录） */
+  batchBaseDir?: string;
 }
 
-class RenderQueue extends EventEmitter {
+export class RenderQueue extends EventEmitter {
   private items: Map<string, QueueItem> = new Map();
   private contexts: Map<string, QueueItemContext> = new Map();
+  private retryContexts: Map<string, QueueItemContext> = new Map();
   private isProcessing = false;
   private cancelledIds = new Set<string>();
   private currentOpts: EnqueueOptions = {};
   private activeOutputDir?: string;
   private progressTimer: NodeJS.Timeout | null = null;
+  private jobSeq = 0;
+  private batchSeq = 0;
+
+  /** 返回所有尚在进行中/排队中批次占用的输出目录，供 allocateDateOutputDir 自动顺延防撞车 */
+  public getReservedOutputDirs(): Set<string> {
+    const dirs = new Set<string>();
+    for (const item of this.items.values()) {
+      if (
+        item.status === 'pending' ||
+        item.status === 'probing' ||
+        item.status === 'stills' ||
+        item.status === 'encoding'
+      ) {
+        const ctx = this.contexts.get(item.id);
+        if (ctx?.batchBaseDir) dirs.add(ctx.batchBaseDir);
+        if (ctx?.targetOutputDir) dirs.add(ctx.targetOutputDir);
+        if (item.targetOutputDir) dirs.add(item.targetOutputDir);
+      }
+    }
+    return dirs;
+  }
 
   public getState(): QueueState {
     const rawItems = Array.from(this.items.values());
+    let pending = 0;
+    let running = 0;
     let completed = 0;
     let failed = 0;
     let skipped = 0;
     // SSE 高频推送仅传输轻量摘要字段，剥离 customLayers / gridLayout / shortExtraClips 等大对象，大幅降低序列化与前端解析开销
     const items: QueueItem[] = rawItems.map((i) => {
-      if (i.status === 'done') completed++;
+      if (i.status === 'pending') pending++;
+      else if (i.status === 'probing' || i.status === 'stills' || i.status === 'encoding') running++;
+      else if (i.status === 'done') completed++;
       else if (i.status === 'failed') failed++;
       else if (i.status === 'skipped') skipped++;
       return {
         id: i.id,
+        rowId: i.rowId,
+        batchId: i.batchId,
+        batchLabel: i.batchLabel,
+        projectName: i.projectName,
+        tabId: i.tabId,
+        tabName: i.tabName,
+        targetOutputDir: i.targetOutputDir,
+        enqueuedAt: i.enqueuedAt,
         index: i.index,
         row: {
           id: i.row.id,
@@ -117,6 +186,8 @@ class RenderQueue extends EventEmitter {
       items,
       isRunning: this.isProcessing,
       total: items.length,
+      pending,
+      running,
       completed,
       failed,
       skipped,
@@ -129,38 +200,103 @@ class RenderQueue extends EventEmitter {
     tabId: string,
     rowIds: string[],
     presets: Preset[] = BUILTIN_PRESETS,
-    opts: EnqueueOptions = {}
+    opts: EnqueueOptions = {},
+    autoStart = true
   ): QueueState {
-    this.currentOpts = opts;
+    this.currentOpts = { ...opts };
 
-    // 按日期（如 2026-10-09）自动新建批次输出目录，同日多次导出顺延 _02, _03；
-    // 若盘符在本机不存在（如跨电脑复制工程含 G:\），自动安全回退到软件内置 out 目录
+    // 按归档子目录模式分配输出目录：
+    // - none：直接放输出目录
+    // - date：当天日期目录（同日顺延 _02, _03；同时避开当前仍在排队/运行中的批次目录）
+    // - date_tab / tab：按批次名建子目录
+    // - date_layout / layout：按每行布局+画幅建子目录
+    const subfolderMode: ExportSubfolderMode =
+      opts.subfolderMode ?? (opts.autoDateFolder === false ? 'none' : 'date');
+    const useDateBase =
+      subfolderMode === 'date' || subfolderMode === 'date_tab' || subfolderMode === 'date_layout';
+
+    const reservedDirs = this.getReservedOutputDirs();
     let effectiveOutputDir = resolveSafeOutputBaseDir(opts.outputDir || project.outputDir);
-    if (opts.autoDateFolder ?? true) {
-      const allocated = allocateDateOutputDir(effectiveOutputDir, true);
+    let batchBaseDir: string | undefined;
+    if (useDateBase) {
+      const allocated = allocateDateOutputDir(effectiveOutputDir, true, reservedDirs);
       effectiveOutputDir = allocated.dirPath;
+      batchBaseDir = allocated.dirPath;
+    } else if (!fs.existsSync(effectiveOutputDir)) {
+      fs.mkdirSync(effectiveOutputDir, { recursive: true });
     }
-    this.activeOutputDir = effectiveOutputDir;
-    const projectSnapshot: Project = { ...project, outputDir: effectiveOutputDir };
 
-    const tab = projectSnapshot.tabs.find((t) => t.id === tabId) || projectSnapshot.tabs[0];
+    const tab = project.tabs.find((t) => t.id === tabId) || project.tabs[0];
     if (!tab) throw new Error('Tab not found');
 
-    const targetRows = rowIds.length > 0
-      ? tab.rows.filter((r) => rowIds.includes(r.id))
-      : tab.rows;
+    if (subfolderMode === 'date_tab' || subfolderMode === 'tab') {
+      const tabFolder = sanitizeFilename(tab.name || '默认批次', 'smart', 48);
+      if (tabFolder && tabFolder !== '.' && tabFolder !== '..') {
+        effectiveOutputDir = path.join(effectiveOutputDir, tabFolder);
+        if (!fs.existsSync(effectiveOutputDir)) {
+          fs.mkdirSync(effectiveOutputDir, { recursive: true });
+        }
+      }
+    }
 
-    // 批内预计算并去重全部目标文件名（大小写不敏感，重名自动追加 _2, _3），防止关闭序号前缀时并发覆盖丢片
+    this.activeOutputDir = effectiveOutputDir;
+    // 深拷贝快照，确保用户入队后继续切表/编辑/换工程完全不影响已排队任务
+    const projectSnapshot: Project = JSON.parse(
+      JSON.stringify({ ...project, outputDir: effectiveOutputDir })
+    );
+    const presetsSnapshot: Preset[] = JSON.parse(JSON.stringify(presets));
+    const snapshotTab =
+      projectSnapshot.tabs.find((t) => t.id === tab.id) || projectSnapshot.tabs[0];
+
+    const targetRows =
+      rowIds.length > 0
+        ? snapshotTab.rows.filter((r) => rowIds.includes(r.id))
+        : snapshotTab.rows;
+
+    // 批内预计算并按目标目录分组去重全部目标文件名（大小写不敏感，重名自动追加 _2, _3）
     const defaults = projectSnapshot.defaults || DEFAULT_PROJECT_DEFAULTS;
+    const namingOpts = {
+      includeIndex: opts.includeIndex,
+      indexFormat: opts.indexFormat,
+      startIndex: opts.startIndex,
+      nameSource: opts.nameSource,
+      customTemplate: opts.customTemplate,
+      customPrefix: opts.customPrefix,
+      customSuffix: opts.customSuffix,
+      includeLayoutTag: opts.includeLayoutTag,
+      dateFormat: opts.dateFormat,
+      scheduleStartDate: opts.scheduleStartDate,
+      schedulePerDay: opts.schedulePerDay,
+      maxTitleLength: opts.maxTitleLength,
+      illegalCharMode: opts.illegalCharMode,
+      subfolderMode,
+      importTitleRule: opts.importTitleRule,
+    };
+
+    const rowDirs: string[] = [];
     const rawNames = targetRows.map((row, i) => {
-      const rowIndex = tab.rows.findIndex((r) => r.id === row.id) + 1;
+      const rowIndex = snapshotTab.rows.findIndex((r) => r.id === row.id) + 1;
       const idx = rowIndex > 0 ? rowIndex : i + 1;
       const preset =
-        presets.find((p) => p.id === (row.presetId || defaults.presetId)) ||
+        presetsSnapshot.find((p) => p.id === (row.presetId || defaults.presetId)) ||
         BUILTIN_PRESETS.find((p) => p.id === (row.presetId || defaults.presetId)) ||
-        presets[0] ||
+        presetsSnapshot[0] ||
         BUILTIN_PRESETS[0];
-      const layout = row.layout || tab.layout || 'split2';
+      const layout = row.layout || snapshotTab.layout || 'split2';
+      const ratio = row.canvasRatio || snapshotTab.canvasRatio || defaults.canvasRatio || '9:16';
+
+      let rowTargetDir = effectiveOutputDir;
+      if (subfolderMode === 'date_layout' || subfolderMode === 'layout') {
+        const subFolder = sanitizeFilename(`${layout}_${ratio.replace(':', 'x')}`, 'smart', 48);
+        if (subFolder && subFolder !== '.' && subFolder !== '..') {
+          rowTargetDir = path.join(effectiveOutputDir, subFolder);
+          if (!fs.existsSync(rowTargetDir)) {
+            fs.mkdirSync(rowTargetDir, { recursive: true });
+          }
+        }
+      }
+      rowDirs.push(rowTargetDir);
+
       return resolveBaseName(
         row.exportName,
         projectSnapshot.naming,
@@ -172,34 +308,84 @@ class RenderQueue extends EventEmitter {
           longVideoPath: row.longVideo,
           presetName: preset?.name || '默认',
           layout,
+          canvasRatio: ratio,
+          tabName: snapshotTab.name || '',
         },
-        {
-          includeIndex: opts.includeIndex,
-          indexFormat: opts.indexFormat,
-          nameSource: opts.nameSource,
-          customPrefix: opts.customPrefix,
-          includeLayoutTag: opts.includeLayoutTag,
-        }
+        namingOpts
       );
     });
-    const uniqueNames = dedupeNames(rawNames);
+
+    // 同目录内去重（同时避开当前仍在队列中同目录的已排文件名，防止连续入队重名覆盖）
+    const existingNamesByDir = new Map<string, string[]>();
+    for (const [jid, item] of this.items.entries()) {
+      if (
+        item.status === 'pending' ||
+        item.status === 'probing' ||
+        item.status === 'stills' ||
+        item.status === 'encoding'
+      ) {
+        const ctx = this.contexts.get(jid);
+        const dirKey = (ctx?.targetOutputDir || item.targetOutputDir || '').toLowerCase();
+        const base = ctx?.dedupedBaseName;
+        if (dirKey && base) {
+          const arr = existingNamesByDir.get(dirKey) || [];
+          arr.push(base);
+          existingNamesByDir.set(dirKey, arr);
+        }
+      }
+    }
+
+    const uniqueNames: string[] = new Array(rawNames.length);
+    const groupIndices = new Map<string, number[]>();
+    for (let i = 0; i < rawNames.length; i++) {
+      const key = rowDirs[i].toLowerCase();
+      const arr = groupIndices.get(key) || [];
+      arr.push(i);
+      groupIndices.set(key, arr);
+    }
+    for (const [dirKey, indices] of groupIndices.entries()) {
+      const preExisting = existingNamesByDir.get(dirKey) || [];
+      const combined = [...preExisting, ...indices.map((idx) => rawNames[idx])];
+      const deduped = dedupeNames(combined);
+      const offset = preExisting.length;
+      indices.forEach((origIdx, j) => {
+        uniqueNames[origIdx] = deduped[offset + j];
+      });
+    }
+
+    const batchId = `batch-${++this.batchSeq}`;
+    const tabLabel = snapshotTab.name || '默认批次';
+    const projName = projectSnapshot.name || '未命名工程';
+    const nowTs = Date.now();
 
     for (let i = 0; i < targetRows.length; i++) {
       const row = targetRows[i];
-      this.cancelledIds.delete(row.id);
-      const rowIndex = tab.rows.findIndex((r) => r.id === row.id) + 1;
-      this.contexts.set(row.id, {
+      const jobId = `job-${nowTs.toString(36)}-${++this.jobSeq}`;
+      const rowIndex = snapshotTab.rows.findIndex((r) => r.id === row.id) + 1;
+      const ctx: QueueItemContext = {
         project: projectSnapshot,
-        presets,
-        opts: { ...opts, outputDir: effectiveOutputDir },
+        presets: presetsSnapshot,
+        opts: { ...opts, outputDir: rowDirs[i] },
         dedupedBaseName: uniqueNames[i],
-      });
-      this.items.set(row.id, {
-        id: row.id,
+        targetOutputDir: rowDirs[i],
+        batchBaseDir: batchBaseDir || effectiveOutputDir,
+      };
+      this.contexts.set(jobId, ctx);
+      this.retryContexts.set(jobId, ctx);
+      this.items.set(jobId, {
+        id: jobId,
+        rowId: row.id,
+        batchId,
+        batchLabel: tabLabel,
+        projectName: projName,
+        tabId: snapshotTab.id,
+        tabName: tabLabel,
+        targetOutputDir: rowDirs[i],
+        enqueuedAt: nowTs,
         index: rowIndex > 0 ? rowIndex : i + 1,
         row,
-        tabLayout: tab.layout,
-        tabGridLayout: tab.gridLayout,
+        tabLayout: snapshotTab.layout,
+        tabGridLayout: snapshotTab.gridLayout,
         status: 'pending',
         percent: 0,
         fps: 0,
@@ -208,16 +394,101 @@ class RenderQueue extends EventEmitter {
     }
 
     this.emitChange();
-    void this.processQueue(projectSnapshot, presets);
+    if (autoStart) {
+      void this.processQueue(projectSnapshot, presetsSnapshot);
+    }
     return this.getState();
   }
 
-  public cancel(rowId?: string): void {
-    if (rowId) {
-      this.cancelledIds.add(rowId);
-      killFfmpegProcess(rowId);
-      const item = this.items.get(rowId);
-      if (item && item.status !== 'done') {
+  /** 移除尚未开始渲染的排队任务 */
+  public removePending(jobId: string): boolean {
+    const item = this.items.get(jobId);
+    if (!item || item.status !== 'pending') return false;
+    this.items.delete(jobId);
+    this.contexts.delete(jobId);
+    this.retryContexts.delete(jobId);
+    this.cancelledIds.delete(jobId);
+    this.emitChange();
+    return true;
+  }
+
+  /** 将某个排队中的任务置顶插队（排到所有待渲染任务最前面） */
+  public prioritize(jobId: string): boolean {
+    const target = this.items.get(jobId);
+    if (!target || target.status !== 'pending') return false;
+    const ordered: Array<[string, QueueItem]> = [];
+    let inserted = false;
+    for (const [id, item] of this.items.entries()) {
+      if (id === jobId) continue;
+      if (!inserted && item.status === 'pending') {
+        ordered.push([jobId, target]);
+        inserted = true;
+      }
+      ordered.push([id, item]);
+    }
+    if (!inserted) {
+      ordered.push([jobId, target]);
+    }
+    this.items = new Map(ordered);
+    this.emitChange();
+    return true;
+  }
+
+  /** 清理已完成 / 已跳过 / 已失败的历史记录（保留正在渲染和排队中的任务） */
+  public clearFinished(): number {
+    let removed = 0;
+    for (const [id, item] of Array.from(this.items.entries())) {
+      if (item.status === 'done' || item.status === 'failed' || item.status === 'skipped') {
+        this.items.delete(id);
+        this.contexts.delete(id);
+        this.retryContexts.delete(id);
+        this.cancelledIds.delete(id);
+        removed++;
+      }
+    }
+    if (this.items.size === 0) {
+      this.activeOutputDir = undefined;
+    }
+    if (removed > 0) this.emitChange();
+    return removed;
+  }
+
+  /** 将失败任务重新放回排队（支持运行期间随时重试单个或全部失败项） */
+  public retryFailed(jobId?: string): number {
+    let retried = 0;
+    let firstCtx: QueueItemContext | undefined;
+    for (const [id, item] of this.items.entries()) {
+      if (jobId && id !== jobId && item.rowId !== jobId) continue;
+      if (item.status !== 'failed') continue;
+      const savedCtx = this.retryContexts.get(id);
+      if (!savedCtx) continue;
+      this.cancelledIds.delete(id);
+      this.contexts.set(id, savedCtx);
+      item.status = 'pending';
+      item.percent = 0;
+      item.fps = 0;
+      item.speed = '';
+      item.error = undefined;
+      item.elapsedMs = undefined;
+      if (!firstCtx) firstCtx = savedCtx;
+      retried++;
+    }
+    if (retried > 0) {
+      this.emitChange();
+      if (firstCtx) {
+        void this.processQueue(firstCtx.project, firstCtx.presets);
+      }
+    }
+    return retried;
+  }
+
+  public cancel(targetId?: string): void {
+    if (targetId) {
+      for (const [id, item] of this.items.entries()) {
+        if (id !== targetId && item.rowId !== targetId) continue;
+        if (item.status === 'done' || item.status === 'skipped') continue;
+        this.cancelledIds.add(id);
+        killFfmpegProcess(id);
         item.status = 'failed';
         item.error = '用户取消';
       }
@@ -281,7 +552,7 @@ class RenderQueue extends EventEmitter {
         // 纯 CPU 编码（无 NVIDIA 显卡或手动指定 libx264）时自动限制安全并发上限（1~2 路），避免低配/办公笔记本同时跑 4 路 x264 卡死
         let isCpuOnly = settings.encoder === 'libx264';
         const queueFfCheck = validateBinaryPath(settings.ffmpegPath, 'ffmpeg', rootDir);
-        if (!isCpuOnly && queueFfCheck.ok) {
+        if (!isCpuOnly && process.platform !== 'darwin' && queueFfCheck.ok) {
           const caps = await detectGpuCapabilities(queueFfCheck.resolved);
           if (!caps.nvencAvailable) {
             isCpuOnly = true;
@@ -313,7 +584,8 @@ class RenderQueue extends EventEmitter {
               ctx?.presets || fallbackPresets,
               concurrency,
               ctx?.opts || this.currentOpts,
-              ctx?.dedupedBaseName
+              ctx?.dedupedBaseName,
+              ctx?.targetOutputDir
             );
           }
         };
@@ -333,7 +605,8 @@ class RenderQueue extends EventEmitter {
     presets: Preset[],
     concurrency: number = 1,
     opts: EnqueueOptions = this.currentOpts,
-    dedupedBaseName?: string
+    dedupedBaseName?: string,
+    targetOutputDir?: string
   ): Promise<void> {
     if (this.cancelledIds.has(item.id)) return;
 
@@ -460,16 +733,29 @@ class RenderQueue extends EventEmitter {
         {
           includeIndex: opts.includeIndex,
           indexFormat: opts.indexFormat,
+          startIndex: opts.startIndex,
           nameSource: opts.nameSource,
+          customTemplate: opts.customTemplate,
           customPrefix: opts.customPrefix,
+          customSuffix: opts.customSuffix,
           includeLayoutTag: opts.includeLayoutTag,
+          dateFormat: opts.dateFormat,
+          scheduleStartDate: opts.scheduleStartDate,
+          schedulePerDay: opts.schedulePerDay,
+          maxTitleLength: opts.maxTitleLength,
+          illegalCharMode: opts.illegalCharMode,
+          subfolderMode: opts.subfolderMode,
+          importTitleRule: opts.importTitleRule,
         },
         item.tabLayout,
         item.tabGridLayout
       );
-      // 若批内存在同标题重名任务，使用预去重后的唯一文件名
+      // 若批内存在同标题重名任务或分子目录归档，使用预计算的目标目录与唯一文件名
+      const finalDir = targetOutputDir || project.outputDir;
       if (dedupedBaseName) {
-        spec.outputPath = path.join(project.outputDir, `${dedupedBaseName}.mp4`);
+        spec.outputPath = path.join(finalDir, `${dedupedBaseName}.mp4`);
+      } else if (targetOutputDir && targetOutputDir !== project.outputDir) {
+        spec.outputPath = path.join(targetOutputDir, path.basename(spec.outputPath));
       }
       // 将内置贴纸或相对路径媒体图层解析为本地磁盘绝对路径，供 FFmpeg 直接读取
       for (const layer of spec.layers) {
@@ -544,6 +830,7 @@ class RenderQueue extends EventEmitter {
         watermarkPath,
         performanceMode: opts.performanceMode || 'full',
         videoQuality: opts.videoQuality,
+        maxFileSizeMB: opts.maxFileSizeMB,
         concurrency,
         isCancelled: () => this.cancelledIds.has(item.id),
         onProgress: (p: RenderRowProgress) => {
@@ -568,6 +855,9 @@ class RenderQueue extends EventEmitter {
       this.emitChange();
     } finally {
       this.contexts.delete(item.id);
+      if (item.status === 'done' || item.status === 'skipped') {
+        this.retryContexts.delete(item.id);
+      }
     }
   }
 }

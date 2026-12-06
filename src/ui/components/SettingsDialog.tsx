@@ -1,12 +1,27 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { useStore } from '../store/index.js';
 import * as api from '../api/index.js';
-import { resolveBaseName, type ExportNameSource } from '../../shared/naming.js';
 import {
-  ExportNamingControl,
-  loadExportNamingPrefs,
-  persistExportNamingPrefsToLocalStorage,
-} from './ExportNamingControl.js';
+  BUILTIN_NAMING_PROFILES,
+  DEFAULT_EXPORT_NAMING_CONFIG,
+  DEFAULT_IMPORT_TITLE_RULE,
+  normalizeNamingConfigBundle,
+  type ExportNamingConfig,
+  type ImportTitleRule,
+  type NamingConfigBundle,
+} from '../../shared/naming.js';
+import { ExportNamingControl } from './ExportNamingControl.js';
+import { ImportTitleRuleControl } from './ImportTitleRuleControl.js';
+import { UpdatePanelCard } from './UpdatePanelCard.js';
+import {
+  computeExportPreviewBaseNames,
+  exportNamingConfigToServerPatch,
+  loadExportNamingConfig,
+  loadImportTitleRule,
+  persistExportNamingConfig,
+  persistImportTitleRule,
+} from '../utils/namingPrefs.js';
+import { downloadJsonFile } from '../utils/download.js';
 import {
   X,
   Settings as SettingsIcon,
@@ -15,12 +30,17 @@ import {
   FolderOpen,
   Leaf,
   Gauge,
-  Calendar,
   Cpu,
   ChevronDown,
   ChevronRight,
   Plug,
   Copy,
+  RefreshCw,
+  ShieldCheck,
+  Terminal,
+  Sparkles,
+  Download,
+  Upload,
 } from 'lucide-react';
 
 export const SettingsDialog: React.FC = () => {
@@ -34,13 +54,21 @@ export const SettingsDialog: React.FC = () => {
   const [performanceMode, setPerformanceMode] = useState<'silent' | 'full'>('silent');
   const [outputDir, setOutputDir] = useState('');
   const [syncToCurrentProject, setSyncToCurrentProject] = useState(true);
-  const [autoDateFolder, setAutoDateFolder] = useState(true);
-  const [nameSource, setNameSource] = useState<ExportNameSource>('title');
-  const [includeIndex, setIncludeIndex] = useState(true);
-  const [indexFormat, setIndexFormat] = useState<'pad3' | 'pad2' | 'num' | 'dot'>('pad3');
-  const [customPrefix, setCustomPrefix] = useState('');
-  const [includeLayoutTag, setIncludeLayoutTag] = useState(false);
+  const [exportConfig, setExportConfig] = useState<ExportNamingConfig>({
+    ...DEFAULT_EXPORT_NAMING_CONFIG,
+  });
+  const [importRule, setImportRule] = useState<ImportTitleRule>({
+    ...DEFAULT_IMPORT_TITLE_RULE,
+    ignoreWords: [],
+  });
+  const [namingBundleTip, setNamingBundleTip] = useState('');
+  const importConfigFileRef = useRef<HTMLInputElement | null>(null);
   const [mcpEnabled, setMcpEnabled] = useState(false);
+  const [mcpServerName, setMcpServerName] = useState('split-studio');
+  const [mcpStatus, setMcpStatus] = useState<api.McpStatusInfo | null>(null);
+  const [mcpTestResult, setMcpTestResult] = useState<api.McpTestResult | null>(null);
+  const [isTestingMcp, setIsTestingMcp] = useState(false);
+  const [showMcpSnippet, setShowMcpSnippet] = useState(false);
   const [copiedMcpTip, setCopiedMcpTip] = useState('');
   const [showAdvancedToolchain, setShowAdvancedToolchain] = useState(false);
 
@@ -52,8 +80,8 @@ export const SettingsDialog: React.FC = () => {
       const savedConc = localStorage.getItem('split_studio_concurrency');
       const savedPerf = localStorage.getItem('split_studio_perf_mode') as 'silent' | 'full' | null;
       const savedQual = localStorage.getItem('split_studio_video_quality') as 'ultra' | 'high' | 'fast' | null;
-      const savedDate = localStorage.getItem('split_studio_auto_date_folder');
-      const namingPrefs = loadExportNamingPrefs(settings || undefined);
+      const loadedExportCfg = loadExportNamingConfig(settings || undefined);
+      const loadedImportRule = loadImportTitleRule(settings || undefined);
 
       setFfmpegPath(settings?.ffmpegPath || '');
       setFfprobePath(settings?.ffprobePath || '');
@@ -66,62 +94,87 @@ export const SettingsDialog: React.FC = () => {
       );
       setPerformanceMode(savedPerf || settings?.performanceMode || 'silent');
       setOutputDir(project?.outputDir || settings?.outputDir || '');
-      setAutoDateFolder(
-        savedDate !== null ? savedDate === 'true' : (settings?.autoDateFolder ?? true)
-      );
-      setNameSource(namingPrefs.nameSource);
-      setIncludeIndex(namingPrefs.includeIndex);
-      setIndexFormat(namingPrefs.indexFormat);
-      setCustomPrefix(namingPrefs.customPrefix);
-      setIncludeLayoutTag(namingPrefs.includeLayoutTag);
+      setExportConfig(loadedExportCfg);
+      setImportRule(loadedImportRule);
+      setNamingBundleTip('');
       setMcpEnabled(Boolean(settings?.mcpEnabled));
+      setMcpServerName(settings?.mcpServerName || 'split-studio');
+      setMcpTestResult(null);
       setCopiedMcpTip('');
+      api
+        .fetchMcpStatus()
+        .then((st) => {
+          setMcpStatus(st);
+          if (!settings?.mcpServerName && st.serverName) {
+            setMcpServerName(st.serverName);
+          }
+        })
+        .catch(() => {
+          setMcpStatus(null);
+        });
     }
   }, [dialogs.settings, settings, project?.outputDir]);
 
+  const currentTab = project?.tabs?.find((t) => t.id === activeTabId) || project?.tabs?.[0];
+
+  const sampleMainVideo = useMemo(() => {
+    const firstWithVideo = currentTab?.rows?.find((r) => Boolean(r?.longVideo?.trim()));
+    if (!firstWithVideo?.longVideo) return undefined;
+    return firstWithVideo.longVideo.split(/[\\/]/).pop() || firstWithVideo.longVideo;
+  }, [currentTab?.rows]);
+
   const previewNames = useMemo(() => {
-    const tab = project?.tabs?.find((t) => t.id === activeTabId) || project?.tabs?.[0];
-    const rows = tab?.rows || [];
+    const rows = currentTab?.rows || [];
     if (rows.length === 0) return [];
-    const defaultPresetId = project?.defaults?.presetId;
-    const defaultPattern = project?.defaults?.exportNamePattern || '{index}_{title}';
-    return rows.slice(0, 2).map((r, i) => {
-      const idx = i + 1;
-      const presetName =
-        presets.find((p) => p.id === (r?.presetId || defaultPresetId))?.name || '默认';
-      const layout = r?.layout || tab?.layout || 'split2';
-      const base = resolveBaseName(
-        r?.exportName || '',
-        project?.naming,
-        defaultPattern,
-        {
-          index: idx,
-          id: r?.id || `row_${idx}`,
-          title: r?.texts?.title || '',
-          longVideoPath: r?.longVideo || '',
-          presetName,
-          layout,
-        },
-        {
-          nameSource,
-          customPrefix,
-          includeLayoutTag,
-          includeIndex,
-          indexFormat,
+    return computeExportPreviewBaseNames(
+      rows.slice(0, 2),
+      project,
+      presets,
+      currentTab,
+      exportConfig,
+      importRule
+    ).map((base) => `${base}.mp4`);
+  }, [project, presets, currentTab, exportConfig, importRule]);
+
+  const handleApplyNamingProfile = (bundle: NamingConfigBundle, label: string) => {
+    setImportRule({ ...bundle.importTitleRule, ignoreWords: [...bundle.importTitleRule.ignoreWords] });
+    setExportConfig({ ...bundle.exportNaming });
+    setNamingBundleTip(`已套用「${label}」，点底部「保存并应用设置」生效`);
+  };
+
+  const handleExportNamingJson = () => {
+    const bundle: NamingConfigBundle = {
+      version: 1,
+      name: 'Split Studio 命名配置',
+      importTitleRule: importRule,
+      exportNaming: exportConfig,
+    };
+    downloadJsonFile('split-studio-naming-config.json', bundle);
+    setNamingBundleTip('已导出命名配置 JSON，可直接发给同事导入');
+  };
+
+  const handleImportNamingJson = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || ''));
+        const bundle = normalizeNamingConfigBundle(parsed);
+        if (!bundle) {
+          alert('文件格式无效：请选择由 Split Studio 导出的命名配置 JSON 文件。');
+          return;
         }
-      );
-      return `${base}.mp4`;
-    });
-  }, [
-    project,
-    presets,
-    activeTabId,
-    nameSource,
-    customPrefix,
-    includeLayoutTag,
-    includeIndex,
-    indexFormat,
-  ]);
+        setImportRule(bundle.importTitleRule);
+        setExportConfig(bundle.exportNaming);
+        setNamingBundleTip(`已导入配置「${bundle.name || file.name}」，点底部保存生效`);
+      } catch {
+        alert('解析 JSON 失败，请确认文件内容完整。');
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+  };
 
   if (!dialogs.settings) return null;
 
@@ -150,9 +203,51 @@ export const SettingsDialog: React.FC = () => {
     }
   };
 
+  const handleTestMcp = async () => {
+    setIsTestingMcp(true);
+    setMcpTestResult(null);
+    try {
+      const cleanName =
+        mcpServerName
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'split-studio';
+      // 若已在界面勾选启用或修改了服务名，测试前先同步写入后端，避免“勾了但未点底部保存导致误报关闭”
+      if (
+        mcpEnabled &&
+        (!mcpStatus?.enabled || cleanName !== (mcpStatus?.serverName || 'split-studio'))
+      ) {
+        const updated = await api.saveSettings({
+          mcpEnabled: true,
+          mcpServerName: cleanName,
+        });
+        useStore.setState({ settings: updated });
+      }
+      const freshStatus = await api.fetchMcpStatus().catch(() => null);
+      if (freshStatus) setMcpStatus(freshStatus);
+      const res = await api.testMcpConnection();
+      setMcpTestResult(res);
+    } catch (err) {
+      setMcpTestResult({
+        ok: false,
+        latencyMs: 0,
+        toolsCount: 0,
+        error: (err as Error).message || '测试失败',
+      });
+    } finally {
+      setIsTestingMcp(false);
+    }
+  };
+
   const handleSave = async () => {
     try {
       const clampedConc = Math.max(1, Math.min(4, concurrency));
+      const cleanMcpName =
+        mcpServerName
+          .trim()
+          .replace(/[^a-zA-Z0-9_-]+/g, '-')
+          .replace(/^-+|-+$/g, '') || 'split-studio';
+      const serverNamingPatch = exportNamingConfigToServerPatch(exportConfig);
       const updated = await api.saveSettings({
         ffmpegPath,
         ffprobePath,
@@ -160,28 +255,19 @@ export const SettingsDialog: React.FC = () => {
         videoQuality,
         concurrency: clampedConc,
         performanceMode,
-        autoDateFolder,
-        includeIndex,
-        indexFormat,
-        exportNameSource: nameSource,
-        exportNamePrefix: customPrefix,
-        exportIncludeLayoutTag: includeLayoutTag,
+        ...serverNamingPatch,
+        importTitleRule: importRule,
         mcpEnabled,
+        mcpServerName: cleanMcpName,
         outputDir,
       });
 
-      // 同步写入 localStorage，确保顶栏与导出面板即时联动
+      // 同步写入 localStorage，确保顶栏、批量表与导出面板即时联动
       localStorage.setItem('split_studio_concurrency', String(clampedConc));
       localStorage.setItem('split_studio_perf_mode', performanceMode);
       localStorage.setItem('split_studio_video_quality', videoQuality);
-      localStorage.setItem('split_studio_auto_date_folder', String(autoDateFolder));
-      persistExportNamingPrefsToLocalStorage({
-        nameSource,
-        includeIndex,
-        indexFormat,
-        customPrefix,
-        includeLayoutTag,
-      });
+      persistExportNamingConfig(exportConfig);
+      persistImportTitleRule(importRule);
 
       useStore.setState({ settings: updated });
       if (syncToCurrentProject && outputDir.trim()) {
@@ -311,37 +397,120 @@ export const SettingsDialog: React.FC = () => {
               </button>
             </div>
 
-            {/* 按日期归档 & 自动序号前缀 */}
-            <div style={{ display: 'flex', flexDirection: 'column', gap: 8, marginTop: 2, paddingTop: 8, borderTop: '1px solid #1b1b38' }}>
-              <label style={{ display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: autoDateFolder ? '#e2e8f0' : '#94a3b8', cursor: 'pointer' }}>
-                <input
-                  type="checkbox"
-                  checked={autoDateFolder}
-                  onChange={(e) => setAutoDateFolder(e.target.checked)}
-                />
-                <Calendar size={13} color="#38bdf8" />
-                <span>自动按当天日期新建子文件夹归档（如 <code style={{ color: '#38bdf8' }}>2026-10-17</code>，同一天多批自动顺延 <code style={{ color: '#38bdf8' }}>_02</code>, <code style={{ color: '#38bdf8' }}>_03</code>）</span>
-              </label>
-
-              <div style={{ paddingTop: 6, borderTop: '1px solid #1b1b38' }}>
-                <ExportNamingControl
-                  nameSource={nameSource}
-                  onChangeNameSource={setNameSource}
-                  includeIndex={includeIndex}
-                  onChangeIncludeIndex={setIncludeIndex}
-                  indexFormat={indexFormat}
-                  onChangeIndexFormat={setIndexFormat}
-                  customPrefix={customPrefix}
-                  onChangeCustomPrefix={setCustomPrefix}
-                  includeLayoutTag={includeLayoutTag}
-                  onChangeIncludeLayoutTag={setIncludeLayoutTag}
-                  previewNames={previewNames}
-                />
+            {/* 导出命名与子目录归档（支持一键套用/导入导出配置） */}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 9, marginTop: 2, paddingTop: 8, borderTop: '1px solid #1b1b38' }}>
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                  <span style={{ fontSize: 11, color: '#94a3b8' }}>一键套用习惯:</span>
+                  {BUILTIN_NAMING_PROFILES.map((prof) => (
+                    <button
+                      key={prof.id}
+                      type="button"
+                      onClick={() => handleApplyNamingProfile(prof.bundle, prof.label)}
+                      title={prof.desc}
+                      style={{
+                        padding: '2px 8px',
+                        fontSize: 11,
+                        borderRadius: 4,
+                        cursor: 'pointer',
+                        background: 'rgba(56, 189, 248, 0.1)',
+                        border: '1px solid rgba(56, 189, 248, 0.28)',
+                        color: '#7dd3fc',
+                      }}
+                    >
+                      {prof.label}
+                    </button>
+                  ))}
+                </div>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+                  <button
+                    type="button"
+                    onClick={handleExportNamingJson}
+                    title="导出当前的导入识别与导出命名配置 JSON，发给同事一键同步"
+                    style={{
+                      padding: '2px 8px',
+                      fontSize: 11,
+                      borderRadius: 4,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      background: 'rgba(255,255,255,0.05)',
+                      border: '1px solid rgba(255,255,255,0.14)',
+                      color: '#cbd5e1',
+                    }}
+                  >
+                    <Download size={11} />
+                    <span>导出命名配置</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => importConfigFileRef.current?.click()}
+                    title="导入同事分享的命名配置 JSON 文件"
+                    style={{
+                      padding: '2px 8px',
+                      fontSize: 11,
+                      borderRadius: 4,
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 4,
+                      background: 'rgba(255,255,255,0.05)',
+                      border: '1px solid rgba(255,255,255,0.14)',
+                      color: '#cbd5e1',
+                    }}
+                  >
+                    <Upload size={11} />
+                    <span>导入命名配置</span>
+                  </button>
+                  <input
+                    ref={importConfigFileRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleImportNamingJson}
+                    style={{ display: 'none' }}
+                  />
+                </div>
               </div>
+
+              {namingBundleTip && (
+                <div style={{ fontSize: 11, color: '#34d399' }}>✓ {namingBundleTip}</div>
+              )}
+
+              <ExportNamingControl
+                config={exportConfig}
+                onChange={(patch) => setExportConfig((prev) => ({ ...prev, ...patch }))}
+                previewNames={previewNames}
+                showSubfolderOption
+              />
             </div>
           </div>
 
-          {/* ══════════ 2. 默认运行模式（静默 vs 全速）与默认线程数 ══════════ */}
+          {/* ══════════ 2. 导入主视频 → 自动填封面标题 ══════════ */}
+          <div
+            style={{
+              background: '#0d0d1d',
+              border: '1px solid #232346',
+              borderRadius: 8,
+              padding: 14,
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <span style={{ fontSize: 13, fontWeight: 700, color: '#fbbf24', display: 'flex', alignItems: 'center', gap: 6 }}>
+              <Sparkles size={15} color="#fbbf24" />
+              <span>2. 导入主视频 → 自动填封面标题</span>
+            </span>
+
+            <ImportTitleRuleControl
+              rule={importRule}
+              onChange={setImportRule}
+              sampleFilename={sampleMainVideo}
+            />
+          </div>
+
+          {/* ══════════ 3. 默认运行模式（静默 vs 全速）与默认线程数 ══════════ */}
           <div
             style={{
               background: '#0d0d1d',
@@ -355,7 +524,7 @@ export const SettingsDialog: React.FC = () => {
           >
             <span style={{ fontSize: 13, fontWeight: 700, color: '#34d399', display: 'flex', alignItems: 'center', gap: 6 }}>
               <Gauge size={15} color="#10b981" />
-              <span>2. 默认导出运行模式 & 并发线程数</span>
+              <span>3. 默认导出运行模式 & 并发线程数</span>
             </span>
 
             {/* 静默 vs 全速 双卡片选择 */}
@@ -486,9 +655,9 @@ export const SettingsDialog: React.FC = () => {
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ fontSize: 13, fontWeight: 700, color: '#c084fc', display: 'flex', alignItems: 'center', gap: 6 }}>
                 <Cpu size={15} color="#c084fc" />
-                <span>3. 视频编码器与显卡硬件加速</span>
+                <span>4. 视频编码器与显卡硬件加速</span>
               </span>
-              <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <button
                   type="button"
                   onClick={() => window.dispatchEvent(new Event('split-studio-open-ffmpeg-setup'))}
@@ -497,32 +666,33 @@ export const SettingsDialog: React.FC = () => {
                     fontSize: 11,
                     padding: '3px 10px',
                     color: '#34d399',
-                    background: 'rgba(16, 185, 129, 0.1)',
+                    background: 'rgba(16, 185, 129, 0.12)',
                     border: '1px solid rgba(16, 185, 129, 0.3)',
                     borderRadius: 4,
+                    cursor: 'pointer',
                   }}
                 >
-                  ⬇️ 一键安装/修复 FFmpeg
+                  ⚡ 一键下载配置 FFmpeg
                 </button>
                 <button
                   type="button"
                   onClick={handleCheck}
                   disabled={isChecking}
-                className="ghost"
-                style={{
-                  fontSize: 11,
-                  padding: '3px 10px',
-                  color: '#38bdf8',
-                  background: 'rgba(56, 189, 248, 0.1)',
-                  border: '1px solid rgba(56, 189, 248, 0.3)',
-                  borderRadius: 4,
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <Zap size={12} />
-                <span>{isChecking ? '正在检测显卡...' : '⚡ 测试硬件加速'}</span>
+                  className="ghost"
+                  style={{
+                    fontSize: 11,
+                    padding: '3px 10px',
+                    color: '#38bdf8',
+                    background: 'rgba(56, 189, 248, 0.1)',
+                    border: '1px solid rgba(56, 189, 248, 0.3)',
+                    borderRadius: 4,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                  }}
+                >
+                  <Zap size={12} />
+                  <span>{isChecking ? '正在检测...' : '⚡ 测试硬件加速'}</span>
                 </button>
               </div>
             </div>
@@ -690,7 +860,7 @@ export const SettingsDialog: React.FC = () => {
               <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
                 <Plug size={15} color={mcpEnabled ? '#34d399' : '#94a3b8'} />
                 <span style={{ fontWeight: 700, fontSize: 13.5, color: '#e2e8f0' }}>
-                  4. MCP 外部 AI 控制接口（按需开关）
+                  5. MCP 外部 AI 控制接口（按需开关）
                 </span>
               </div>
               <span
@@ -730,17 +900,44 @@ export const SettingsDialog: React.FC = () => {
 
             <div style={{ fontSize: 11.5, color: '#94a3b8', lineHeight: 1.55 }}>
               默认关闭；关闭后后端会立即拒绝所有 <code style={{ color: '#cbd5e1' }}>/mcp</code> 与 Stdio 桥接调用，且前端不建立实时监听连接。
-              开启后仅绑定本机 <code style={{ color: '#cbd5e1' }}>127.0.0.1</code>，支持 16 个结构化工具（读写任务/批量增删改贴纸与文字覆层、自动同步标题消失时间、离线 Fluent Emoji 库、去重省算力拼图审图、批量改文案与 WA 号码、启动导出队列）。
+              开启后仅绑定本机 <code style={{ color: '#cbd5e1' }}>127.0.0.1</code>，支持 {mcpStatus?.toolsCount || 16} 个结构化工具，并启用<strong style={{ color: '#cbd5e1' }}>目录指纹防串号</strong>（多软件或多副本并行绝不串端口）。
             </div>
 
-            {mcpEnabled && (() => {
-              const mcpPort =
-                typeof window !== 'undefined' && window.location.port ? window.location.port : '5174';
-              const httpEndpoint = `http://127.0.0.1:${mcpPort}/mcp`;
+            {(() => {
+              const effectivePort =
+                mcpStatus?.port ||
+                Number(typeof window !== 'undefined' && window.location.port ? window.location.port : 5174);
+              const effectiveHost = mcpStatus?.host || '127.0.0.1';
+              const effectiveRoot = mcpStatus?.rootDir || '（未获取到后端目录，请确认服务已重启）';
+              const effectiveInstanceId = mcpStatus?.instanceId || '—';
+              const cleanServerName =
+                mcpServerName
+                  .trim()
+                  .replace(/[^a-zA-Z0-9_-]+/g, '-')
+                  .replace(/^-+|-+$/g, '') || 'split-studio';
+              const httpEndpoint = mcpStatus?.httpEndpoint || `http://${effectiveHost}:${effectivePort}/mcp`;
+              const stdioCommand = mcpStatus?.stdioCommand || 'node';
+              const stdioArgs = mcpStatus?.stdioArgs || [
+                `${effectiveRoot}\\node_modules\\tsx\\dist\\cli.mjs`,
+                `${effectiveRoot}\\src\\server\\mcp\\stdio.ts`,
+              ];
+
+              const stdioConfigSnippet = JSON.stringify(
+                {
+                  mcpServers: {
+                    [cleanServerName]: {
+                      command: stdioCommand,
+                      args: stdioArgs,
+                    },
+                  },
+                },
+                null,
+                2
+              );
               const httpConfigSnippet = JSON.stringify(
                 {
                   mcpServers: {
-                    'split-studio': {
+                    [cleanServerName]: {
                       url: httpEndpoint,
                     },
                   },
@@ -748,29 +945,26 @@ export const SettingsDialog: React.FC = () => {
                 null,
                 2
               );
-              const stdioConfigSnippet = JSON.stringify(
-                {
-                  mcpServers: {
-                    'split-studio': {
-                      command: 'npx',
-                      args: ['tsx', 'src/server/mcp/stdio.ts'],
-                      cwd: '<你的 Split Studio 源码目录>',
-                    },
-                  },
-                },
-                null,
-                2
-              );
+              const agentPromptSnippet = [
+                `请帮我把当前本地软件「${cleanServerName}」接入 Antigravity 的 MCP 配置（~/.gemini/config/mcp_config.json），保留我已有的其他 MCP 配置不要覆盖，仅新增/更新 "${cleanServerName}" 这一项：`,
+                '```json',
+                stdioConfigSnippet,
+                '```',
+                `（安装目录：${effectiveRoot} · 实例指纹：${effectiveInstanceId} · 端口：${effectivePort}）`,
+              ].join('\n');
+
               const copySnippet = async (text: string, label: string) => {
                 try {
                   await navigator.clipboard.writeText(text);
                   setCopiedMcpTip(`已复制 ${label}`);
-                  setTimeout(() => setCopiedMcpTip(''), 2000);
+                  setTimeout(() => setCopiedMcpTip(''), 2500);
                 } catch {
-                  setCopiedMcpTip('复制失败，请手动选中复制');
-                  setTimeout(() => setCopiedMcpTip(''), 2000);
+                  setCopiedMcpTip('复制失败，请展开下方 JSON 手动复制');
+                  setShowMcpSnippet(true);
+                  setTimeout(() => setCopiedMcpTip(''), 2500);
                 }
               };
+
               return (
                 <div
                   style={{
@@ -780,44 +974,197 @@ export const SettingsDialog: React.FC = () => {
                     padding: '10px 12px',
                     display: 'flex',
                     flexDirection: 'column',
-                    gap: 8,
+                    gap: 9,
                   }}
                 >
-                  <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
-                    <div style={{ fontSize: 11.5, color: '#cbd5e1' }}>
-                      HTTP 端点：<code style={{ color: '#38bdf8' }}>{httpEndpoint}</code>
+                  {/* 实例身份卡片：一眼确认当前运行的真实目录、端口与防串号指纹 */}
+                  <div
+                    style={{
+                      display: 'flex',
+                      flexDirection: 'column',
+                      gap: 5,
+                      padding: '8px 10px',
+                      borderRadius: 6,
+                      background: 'rgba(15, 23, 42, 0.7)',
+                      border: '1px solid rgba(56, 189, 248, 0.22)',
+                    }}
+                  >
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#e2e8f0', fontWeight: 600 }}>
+                        <ShieldCheck size={13} color="#38bdf8" />
+                        <span>当前运行实例身份（防串号校验）</span>
+                      </div>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 10.5, fontFamily: 'monospace' }}>
+                        <span style={{ padding: '1px 6px', borderRadius: 4, background: 'rgba(56, 189, 248, 0.14)', color: '#7dd3fc' }}>
+                          指纹 #{effectiveInstanceId}
+                        </span>
+                        <span style={{ padding: '1px 6px', borderRadius: 4, background: 'rgba(16, 185, 129, 0.14)', color: '#6ee7b7' }}>
+                          {effectiveHost}:{effectivePort}
+                        </span>
+                        {mcpStatus?.pid && (
+                          <span style={{ color: '#94a3b8' }}>PID {mcpStatus.pid}</span>
+                        )}
+                      </div>
                     </div>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
-                      <button
-                        type="button"
-                        className="ghost"
-                        onClick={() => copySnippet(httpConfigSnippet, 'HTTP MCP 配置')}
-                        style={{ fontSize: 11, padding: '3px 8px', display: 'flex', alignItems: 'center', gap: 4 }}
-                      >
-                        <Copy size={12} />
-                        <span>复制 HTTP 配置</span>
-                      </button>
-                      <button
-                        type="button"
-                        className="ghost"
-                        onClick={() => copySnippet(stdioConfigSnippet, 'Stdio MCP 配置')}
-                        style={{ fontSize: 11, padding: '3px 8px', display: 'flex', alignItems: 'center', gap: 4 }}
-                      >
-                        <Copy size={12} />
-                        <span>复制 Stdio 配置</span>
-                      </button>
+                    <div style={{ fontSize: 11, color: '#94a3b8', display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                      <span>运行目录：</span>
+                      <code style={{ color: '#f8fafc', background: '#0b0c18', padding: '1px 6px', borderRadius: 4, wordBreak: 'break-all' }}>
+                        {effectiveRoot}
+                      </code>
                     </div>
                   </div>
-                  {copiedMcpTip && (
-                    <div style={{ fontSize: 11, color: '#34d399' }}>✅ {copiedMcpTip}</div>
+
+                  {mcpEnabled && (
+                    <>
+                      {/* 服务名设置 + 一键测试连通 */}
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11.5, color: '#cbd5e1' }}>
+                          <span>MCP 服务名：</span>
+                          <input
+                            type="text"
+                            value={mcpServerName}
+                            onChange={(e) => setMcpServerName(e.target.value)}
+                            placeholder="split-studio"
+                            style={{
+                              width: 150,
+                              fontFamily: 'monospace',
+                              fontSize: 11.5,
+                              padding: '3px 7px',
+                            }}
+                            title="写入 mcp_config.json 时的键名；多开副本时可改为 split-studio-dev 等避免重名"
+                          />
+                        </div>
+                        <button
+                          type="button"
+                          onClick={handleTestMcp}
+                          disabled={isTestingMcp}
+                          style={{
+                            fontSize: 11.5,
+                            padding: '4px 10px',
+                            borderRadius: 6,
+                            border: '1px solid rgba(52, 211, 153, 0.45)',
+                            background: 'rgba(16, 185, 129, 0.16)',
+                            color: '#6ee7b7',
+                            cursor: isTestingMcp ? 'wait' : 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 5,
+                            fontWeight: 600,
+                          }}
+                        >
+                          <RefreshCw size={12} className={isTestingMcp ? 'animate-spin' : undefined} />
+                          <span>{isTestingMcp ? '正在测试握手...' : '⚡ 一键测试连通'}</span>
+                        </button>
+                      </div>
+
+                      {mcpTestResult && (
+                        <div
+                          style={{
+                            fontSize: 11.5,
+                            padding: '6px 10px',
+                            borderRadius: 6,
+                            background: mcpTestResult.ok ? 'rgba(16, 185, 129, 0.12)' : 'rgba(239, 68, 68, 0.12)',
+                            border: mcpTestResult.ok
+                              ? '1px solid rgba(52, 211, 153, 0.35)'
+                              : '1px solid rgba(248, 113, 113, 0.35)',
+                            color: mcpTestResult.ok ? '#6ee7b7' : '#fca5a5',
+                            lineHeight: 1.5,
+                          }}
+                        >
+                          {mcpTestResult.ok
+                            ? `✅ MCP 握手通过（${mcpTestResult.latencyMs}ms · 实例指纹 #${mcpTestResult.instanceId} 匹配 · ${mcpTestResult.toolsCount} 个工具就绪 · 目录 ${mcpTestResult.rootDir}）`
+                            : `❌ 测试未通过：${mcpTestResult.error}`}
+                        </div>
+                      )}
+
+                      {/* 3 种快捷接入按钮 */}
+                      <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 6 }}>
+                        <button
+                          type="button"
+                          onClick={() => copySnippet(stdioConfigSnippet, 'Stdio MCP 配置（推荐 · 防串号）')}
+                          style={{
+                            fontSize: 11,
+                            padding: '4px 9px',
+                            borderRadius: 5,
+                            border: '1px solid rgba(56, 189, 248, 0.45)',
+                            background: 'rgba(56, 189, 248, 0.14)',
+                            color: '#7dd3fc',
+                            cursor: 'pointer',
+                            display: 'inline-flex',
+                            alignItems: 'center',
+                            gap: 4,
+                            fontWeight: 600,
+                          }}
+                          title="推荐：直接用 node 绝对路径启动，0 端口冲突、不依赖 npx、未开界面也能连"
+                        >
+                          <Copy size={12} />
+                          <span>复制 Stdio 配置（推荐·防串号）</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => copySnippet(httpConfigSnippet, 'HTTP MCP 配置')}
+                          style={{ fontSize: 11, padding: '4px 8px', display: 'inline-flex', alignItems: 'center', gap: 4 }}
+                          title={`复制本机 HTTP 端点 ${httpEndpoint}`}
+                        >
+                          <Copy size={12} />
+                          <span>复制 HTTP 配置</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => copySnippet(agentPromptSnippet, '给 Agent 的一键接入指令')}
+                          style={{ fontSize: 11, padding: '4px 8px', display: 'inline-flex', alignItems: 'center', gap: 4, color: '#c4b5fd' }}
+                          title="复制一段完整接入指令，直接发给 Antigravity 即可自动写入 mcp_config.json 且不覆盖其他软件"
+                        >
+                          <Terminal size={12} />
+                          <span>复制给 Agent 一键配置</span>
+                        </button>
+                        <button
+                          type="button"
+                          className="ghost"
+                          onClick={() => setShowMcpSnippet((v) => !v)}
+                          style={{ fontSize: 11, padding: '4px 8px', color: '#94a3b8', marginLeft: 'auto' }}
+                        >
+                          {showMcpSnippet ? '收起 JSON' : '查看 JSON'}
+                        </button>
+                      </div>
+
+                      {copiedMcpTip && (
+                        <div style={{ fontSize: 11, color: '#34d399' }}>✅ {copiedMcpTip}</div>
+                      )}
+
+                      {showMcpSnippet && (
+                        <pre
+                          style={{
+                            margin: 0,
+                            padding: '8px 10px',
+                            borderRadius: 6,
+                            background: '#090b14',
+                            border: '1px solid #1e2246',
+                            color: '#cbd5e1',
+                            fontSize: 10.5,
+                            fontFamily: 'monospace',
+                            overflowX: 'auto',
+                            lineHeight: 1.45,
+                          }}
+                        >
+                          {stdioConfigSnippet}
+                        </pre>
+                      )}
+
+                      <div style={{ fontSize: 11, color: '#64748b', lineHeight: 1.5 }}>
+                        多软件建议均用 <strong style={{ color: '#94a3b8' }}>Stdio 配置</strong>（每款软件保持「MCP 服务名」唯一）：启动时通过同目录 <code style={{ color: '#94a3b8' }}>data/runtime.json</code> 与实例指纹自动匹配本目录界面，绝不串到其他软件或副本。
+                      </div>
+                    </>
                   )}
-                  <div style={{ fontSize: 11, color: '#64748b' }}>
-                    提示：点击底部「保存并应用设置」后生效；AI 改动工程后界面会自动实时刷新，且支持 Ctrl+Z 撤销。
-                  </div>
                 </div>
               );
             })()}
           </div>
+
+          {/* ══════════ 5. 软件版本与更新通道（VideoKit 同款双通道） ══════════ */}
+          <UpdatePanelCard visible={Boolean(dialogs.settings)} />
         </div>
 
         {/* 底部按钮 */}

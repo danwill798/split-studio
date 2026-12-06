@@ -9,9 +9,11 @@ import {
   FaceFramingPreset,
 } from '../../ai/faceFraming.js';
 import {
+  formatFaceAxesShort,
   nudgeBatchFaceFraming,
   runBatchFaceFraming,
   useFaceAvoidTitle,
+  useFaceFramingAxes,
   useFaceFramingBusy,
   useFaceFramingPreset,
   useFaceTargetYRatio,
@@ -72,6 +74,14 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
   const [preset, setPreset] = useFaceFramingPreset();
   const [targetYRatio, setTargetYRatio] = useFaceTargetYRatio();
   const [avoidTitleCard, setAvoidTitleCard] = useFaceAvoidTitle();
+  const [axes, setAxes] = useFaceFramingAxes();
+  const axesShort = formatFaceAxesShort(axes);
+  const isAllAxes = axes.adjustX && axes.adjustY && axes.adjustZoom;
+  const toggleAxis = (key: 'adjustX' | 'adjustY' | 'adjustZoom') => {
+    const next = { ...axes, [key]: !axes[key] };
+    if (!next.adjustX && !next.adjustY && !next.adjustZoom) return;
+    setAxes(next);
+  };
   const [mode, setMode] = useState<BatchFaceTargetMode>(() =>
     readLs<BatchFaceTargetMode>(MODE_KEY, ['subs', 'short', 'all', 'long'], 'subs')
   );
@@ -159,13 +169,24 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
       preset,
       targetYRatio,
       avoidTitleCard,
+      adjustX: axes.adjustX,
+      adjustY: axes.adjustY,
+      adjustZoom: axes.adjustZoom,
     });
     if (!res) return;
-    setDoneTip(`完成 ${res.rowsOk}/${res.rowsTotal} 行 · ${res.slotsOk}/${res.slotsTotal} 个视频 ✔`);
-    setTimeout(() => setDoneTip(''), 3000);
+    const missed = Math.max(0, res.slotsTotal - res.slotsOk);
+    setDoneTip(
+      missed > 0
+        ? `完成 ${res.slotsOk}/${res.slotsTotal} 个视频（${missed} 个未检出人脸）`
+        : `完成 ${res.rowsOk}/${res.rowsTotal} 行 · ${res.slotsOk}/${res.slotsTotal} 个视频 ✔`
+    );
+    setTimeout(() => setDoneTip(''), missed > 0 ? 4500 : 3000);
   };
 
-  const handleNudge = (label: string, delta: { deltaScreenY?: number; deltaZoom?: number }) => {
+  const handleNudge = (
+    label: string,
+    delta: { deltaScreenY?: number; deltaZoom?: number; resetZoom?: boolean }
+  ) => {
     if (targetRows.length === 0 || busy) return;
     const res = nudgeBatchFaceFraming(targetRows, rows, { mode, ...delta });
     setNudgeTip(`${label} · 已微调 ${res.rowsUpdated} 行 (${res.slotsUpdated} 格)`);
@@ -241,10 +262,14 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
         onClick={() => void handleRun()}
         disabled={Boolean(busy) || rows.length === 0}
         style={{ ...btnBase, padding: '0 8px', borderRadius: '4px 0 0 4px', borderRight: 'none' }}
-        title={`批量追脸：${FACE_FRAMING_PRESETS[preset].label} · 纵向 ${yPct}%${avoidTitleCard ? '（避标题）' : ''} · ${modeLabel} · ${targetRows.length} 个任务（点 ▾ 修改选项）`}
+        title={`批量追脸：${axesShort}${axes.adjustZoom ? ` · ${FACE_FRAMING_PRESETS[preset].label}` : '（保持原缩放）'}${axes.adjustY ? ` · 纵向 ${yPct}%${avoidTitleCard ? '（避标题）' : ''}` : ''} · ${modeLabel} · ${targetRows.length} 个任务（点 ▾ 修改选项）`}
       >
         <ScanFace size={11} />
-        <span>{busy || doneTip || `批量追脸 · ${modeLabel}`}</span>
+        <span>
+          {busy ||
+            doneTip ||
+            `批量追脸 · ${modeLabel}${isAllAxes ? '' : ` · ${axesShort}`}`}
+        </span>
       </button>
       <button
         type="button"
@@ -278,9 +303,116 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
             gap: 9,
           }}
         >
-          {/* 1. 构图风格 */}
+          {/* 0. 调整维度（控制 X 左右 / Y 上下 / 缩放尺寸，可自由组合） */}
           <div>
-            <div style={{ fontSize: 10.5, color: '#94a3b8', marginBottom: 4 }}>构图风格</div>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                marginBottom: 4,
+              }}
+            >
+              <span style={{ fontSize: 10.5, color: '#94a3b8' }}>调整维度（勾选生效）</span>
+              <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 9.5 }}>
+                <button
+                  type="button"
+                  onClick={() => setAxes({ adjustX: false, adjustY: true, adjustZoom: false })}
+                  style={{
+                    padding: 0,
+                    border: 'none',
+                    background: 'none',
+                    color: !axes.adjustX && axes.adjustY && !axes.adjustZoom ? '#38bdf8' : '#64748b',
+                    cursor: 'pointer',
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    transform: 'none',
+                  }}
+                  title="仅上下移动 Y 轴对齐人脸，绝不左右偏移也不放大尺寸（适合主视频）"
+                >
+                  仅Y轴
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAxes({ adjustX: true, adjustY: true, adjustZoom: false })}
+                  style={{
+                    padding: 0,
+                    border: 'none',
+                    background: 'none',
+                    color: axes.adjustX && axes.adjustY && !axes.adjustZoom ? '#38bdf8' : '#64748b',
+                    cursor: 'pointer',
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    transform: 'none',
+                  }}
+                  title="仅调整 X/Y 坐标位置，保持原有缩放比例不变"
+                >
+                  仅XY
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setAxes({ adjustX: true, adjustY: true, adjustZoom: true })}
+                  style={{
+                    padding: 0,
+                    border: 'none',
+                    background: 'none',
+                    color: isAllAxes ? '#38bdf8' : '#64748b',
+                    cursor: 'pointer',
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    transform: 'none',
+                  }}
+                  title="同时自动控制 XY 位置与放大缩小"
+                >
+                  全部
+                </button>
+              </div>
+            </div>
+            <div style={{ display: 'flex', gap: 4 }}>
+              <button
+                type="button"
+                style={chip(axes.adjustX)}
+                onClick={() => toggleAxis('adjustX')}
+                title="勾选：允许自动水平居中（修改 X）；取消：保留原 X 不动"
+              >
+                {`${axes.adjustX ? '✓ ' : ''}X 左右`}
+              </button>
+              <button
+                type="button"
+                style={chip(axes.adjustY)}
+                onClick={() => toggleAxis('adjustY')}
+                title="勾选：允许自动上下对齐（修改 Y）；取消：保留原 Y 不动"
+              >
+                {`${axes.adjustY ? '✓ ' : ''}Y 上下`}
+              </button>
+              <button
+                type="button"
+                style={chip(axes.adjustZoom)}
+                onClick={() => toggleAxis('adjustZoom')}
+                title="勾选：允许自动放大特写（修改缩放）；取消：绝不放大，按原尺寸算位置"
+              >
+                {`${axes.adjustZoom ? '✓ ' : ''}缩放尺寸`}
+              </button>
+            </div>
+          </div>
+
+          {/* 1. 构图风格 */}
+          <div style={{ opacity: axes.adjustZoom ? 1 : 0.48 }}>
+            <div
+              style={{
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                fontSize: 10.5,
+                color: '#94a3b8',
+                marginBottom: 4,
+              }}
+            >
+              <span>构图风格</span>
+              {!axes.adjustZoom && (
+                <span style={{ fontSize: 9.5, color: '#fbbf24' }}>未勾选缩放，保持原尺寸</span>
+              )}
+            </div>
             <div style={{ display: 'flex', gap: 4 }}>
               {PRESET_OPTIONS.map((p) => (
                 <button
@@ -306,10 +438,13 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
               display: 'flex',
               flexDirection: 'column',
               gap: 6,
+              opacity: axes.adjustY ? 1 : 0.48,
             }}
           >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-              <span style={{ fontSize: 10.5, color: '#94a3b8' }}>脸部纵向位置（Y 轴）</span>
+              <span style={{ fontSize: 10.5, color: '#94a3b8' }}>
+                脸部纵向位置（Y 轴）{!axes.adjustY ? ' · 未勾选' : ''}
+              </span>
               <span style={{ fontSize: 10.5, fontWeight: 700, color: '#7dd3fc' }}>{yPct}%</span>
             </div>
             <div style={{ display: 'flex', gap: 4 }}>
@@ -487,6 +622,21 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
               >
                 <Plus size={10} />
                 <span>0.1×</span>
+              </button>
+              <button
+                type="button"
+                style={{
+                  ...nudgeBtnStyle,
+                  flex: '0 0 auto',
+                  padding: '0 6px',
+                  color: '#fbbf24',
+                  borderColor: 'rgba(251, 191, 36, 0.35)',
+                }}
+                disabled={targetRows.length === 0 || Boolean(busy)}
+                title="一键把目标视频的缩放恢复回 1.0× 原尺寸（保留当前 XY 位置，支持 Ctrl+Z 撤销）"
+                onClick={() => handleNudge('1.0× 复原尺寸', { resetZoom: true })}
+              >
+                1×
               </button>
             </div>
           </div>

@@ -420,22 +420,72 @@ export const AssignDialog: React.FC = () => {
             </div>
           </div>
 
-          {/* 素材文件列表折叠预览 */}
-          <div style={{ background: '#0e0e1a', borderRadius: 6, padding: '6px 10px', border: '1px solid #1e1e36', maxHeight: 110, overflowY: 'auto' }}>
+          {/* 素材文件列表（支持上下调序与单项移除） */}
+          <div style={{ background: '#0e0e1a', borderRadius: 6, padding: '6px 10px', border: '1px solid #1e1e36', maxHeight: 150, overflowY: 'auto' }}>
             <div style={{ fontSize: 11, color: '#64748b', marginBottom: 4, display: 'flex', justifyContent: 'space-between' }}>
               <span>待填入文件 ({files.length} 个):</span>
               <span>{selectedRowIds.length > 0 ? `当前勾选了 ${selectedRowIds.length} 行` : '未勾选行（默认作用于全表）'}</span>
             </div>
-            {files.slice(0, 10).map((f, i) => (
-              <div key={i} style={{ fontSize: 10.5, color: '#94a3b8', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' }}>
-                {i + 1}. {basename(f)}
-              </div>
-            ))}
-            {files.length > 10 && (
-              <div style={{ fontSize: 10, color: '#64748b', textAlign: 'center', marginTop: 2 }}>
-                ... 还有 {files.length - 10} 个文件
-              </div>
-            )}
+            <div style={{ display: 'flex', flexDirection: 'column', gap: 2 }}>
+              {files.map((f, i) => (
+                <div
+                  key={`${f}-${i}`}
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 6,
+                    fontSize: 11,
+                    color: '#cbd5e1',
+                    padding: '2px 4px',
+                    borderRadius: 4,
+                    background: 'rgba(255,255,255,0.02)',
+                  }}
+                >
+                  <span style={{ color: '#64748b', minWidth: 22, fontSize: 10 }}>{i + 1}.</span>
+                  <span
+                    title={f}
+                    style={{
+                      flex: 1,
+                      minWidth: 0,
+                      whiteSpace: 'nowrap',
+                      overflow: 'hidden',
+                      textOverflow: 'ellipsis',
+                    }}
+                  >
+                    {basename(f)}
+                  </span>
+                  <button
+                    type="button"
+                    onClick={() => move(i, -1)}
+                    disabled={i === 0}
+                    title="上移一位"
+                    className="ghost"
+                    style={{ width: 20, height: 20, padding: 0, opacity: i === 0 ? 0.3 : 0.9 }}
+                  >
+                    <ArrowUp size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => move(i, 1)}
+                    disabled={i === files.length - 1}
+                    title="下移一位"
+                    className="ghost"
+                    style={{ width: 20, height: 20, padding: 0, opacity: i === files.length - 1 ? 0.3 : 0.9 }}
+                  >
+                    <ArrowDown size={11} />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setFiles((prev) => prev.filter((_, idx) => idx !== i))}
+                    title="移除该文件"
+                    className="ghost"
+                    style={{ width: 20, height: 20, padding: 0, color: '#f87171' }}
+                  >
+                    <Trash2 size={11} />
+                  </button>
+                </div>
+              ))}
+            </div>
           </div>
         </div>
 

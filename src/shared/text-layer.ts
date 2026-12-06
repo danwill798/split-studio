@@ -279,6 +279,53 @@ export function shadowsToCss(shadows: TextShadowSpec[]): string | undefined {
   return list.map((s) => `${num(s.x, 0)}px ${num(s.y, 0)}px ${num(s.blur, 0)}px ${s.color}`).join(', ');
 }
 
+/**
+ * 构建背景边缘羽化 CSS mask-image（支持单向、左右双向、上下双向、四周椭圆羽化，实体边界 start 与全透边界 end 双向联动）
+ */
+export function buildFeatherMask(feather: TextCardLayer['feather'] | null | undefined): string | undefined {
+  if (!feather || !feather.enabled) return undefined;
+  const s = Math.max(0, Math.min(100, feather.start ?? 50));
+  const e = Math.max(s + 1, Math.min(100, feather.end ?? 100));
+  switch (feather.dir) {
+    case 'bottom':
+      return `linear-gradient(to bottom, #000 ${s}%, transparent ${e}%)`;
+    case 'top':
+      return `linear-gradient(to top, #000 ${s}%, transparent ${e}%)`;
+    case 'left':
+      return `linear-gradient(to left, #000 ${s}%, transparent ${e}%)`;
+    case 'right':
+      return `linear-gradient(to right, #000 ${s}%, transparent ${e}%)`;
+    case 'top-bottom': {
+      const outer = Math.max(0, Math.min(48, Number(((100 - e) / 2).toFixed(1))));
+      const solid = Math.max(outer + 1, Math.min(49, Number(((100 - s) / 2).toFixed(1))));
+      return `linear-gradient(to bottom, transparent ${outer}%, #000 ${solid}%, #000 ${100 - solid}%, transparent ${100 - outer}%)`;
+    }
+    case 'left-right': {
+      const outer = Math.max(0, Math.min(48, Number(((100 - e) / 2).toFixed(1))));
+      const solid = Math.max(outer + 1, Math.min(49, Number(((100 - s) / 2).toFixed(1))));
+      return `linear-gradient(to right, transparent ${outer}%, #000 ${solid}%, #000 ${100 - solid}%, transparent ${100 - outer}%)`;
+    }
+    case 'radial':
+      return `radial-gradient(ellipse at center, #000 ${s}%, transparent ${e}%)`;
+    default:
+      return undefined;
+  }
+}
+
+/** 将十六进制色值与不透明度合成为 rgba */
+export function colorWithAlpha(hexOrColor: string, alpha = 1): string {
+  if (alpha >= 0.999) return hexOrColor;
+  const clean = (hexOrColor || '#ffffff').trim();
+  if (clean.startsWith('#') && (clean.length === 7 || clean.length === 4)) {
+    const full = clean.length === 4 ? `#${clean[1]}${clean[1]}${clean[2]}${clean[2]}${clean[3]}${clean[3]}` : clean;
+    const r = parseInt(full.slice(1, 3), 16);
+    const g = parseInt(full.slice(3, 5), 16);
+    const b = parseInt(full.slice(5, 7), 16);
+    return `rgba(${r}, ${g}, ${b}, ${Number(alpha.toFixed(3))})`;
+  }
+  return clean;
+}
+
 /** 深合并：内置模板 = BASE_TEXT_LAYER + 补丁 */
 export function makeTextLayer(
   id: string,

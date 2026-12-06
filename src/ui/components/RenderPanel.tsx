@@ -3,12 +3,15 @@ import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
 import * as api from '../api/index.js';
 import { parseRangeString } from '../../shared/range.js';
-import { resolveBaseName, dedupeNames, ExportNameSource, IndexFormat } from '../../shared/naming.js';
+import { resolveBaseName, type ExportNamingConfig } from '../../shared/naming.js';
+import { ExportNamingControl } from './ExportNamingControl.js';
 import {
-  ExportNamingControl,
-  loadExportNamingPrefs,
-  persistExportNamingPrefsToLocalStorage,
-} from './ExportNamingControl.js';
+  computeExportPreviewBaseNames,
+  exportNamingConfigToServerPatch,
+  loadExportNamingConfig,
+  loadImportTitleRule,
+  persistExportNamingConfig,
+} from '../utils/namingPrefs.js';
 import {
   X,
   Play,
@@ -26,6 +29,9 @@ import {
   Gauge,
   Calendar,
   Settings,
+  Trash2,
+  ArrowUpToLine,
+  ListPlus,
 } from 'lucide-react';
 
 export const RenderPanel: React.FC = () => {
@@ -63,14 +69,17 @@ export const RenderPanel: React.FC = () => {
   const [outputDir, setLocalOutputDir] = useState<string>(project.outputDir || '');
   const [isStarting, setIsStarting] = useState(false);
   const [rangeInput, setRangeInput] = useState('');
+  const [queueFilter, setQueueFilter] = useState<'all' | 'active' | 'done' | 'failed'>('all');
+  const [enqueueNotice, setEnqueueNotice] = useState('');
 
-  // 导出文件命名设置（默认使用标题文案 + 序号前缀，彻底避免被旧表 exportName 覆盖）
-  const initialNaming = loadExportNamingPrefs(settings || undefined);
-  const [nameSource, setNameSource] = useState<ExportNameSource>(initialNaming.nameSource);
-  const [includeIndex, setIncludeIndex] = useState<boolean>(initialNaming.includeIndex);
-  const [indexFormat, setIndexFormat] = useState<IndexFormat>(initialNaming.indexFormat);
-  const [customPrefix, setCustomPrefix] = useState<string>(initialNaming.customPrefix);
-  const [includeLayoutTag, setIncludeLayoutTag] = useState<boolean>(initialNaming.includeLayoutTag);
+  // 导出文件命名与子目录归档配置（与全局设置中心 100% 同源）
+  const [exportConfig, setExportConfig] = useState<ExportNamingConfig>(() =>
+    loadExportNamingConfig(settings || undefined)
+  );
+  const autoDateFolder =
+    exportConfig.subfolderMode === 'date' ||
+    exportConfig.subfolderMode === 'date_tab' ||
+    exportConfig.subfolderMode === 'date_layout';
 
   // 资源控制模式：'silent' (后台静默低占用，不卡顿电脑) vs 'full' (全力极速渲染)
   const [performanceMode, setPerformanceMode] = useState<'silent' | 'full'>(() => {
@@ -84,11 +93,13 @@ export const RenderPanel: React.FC = () => {
     return saved === 'ultra' || saved === 'high' || saved === 'fast' ? saved : 'high';
   });
 
-  // 日期归档设置（默认开启，如 2026-10-09，同一天自动顺延 _02, _03...）
-  const [autoDateFolder, setAutoDateFolder] = useState<boolean>(() => {
-    const saved = localStorage.getItem('split_studio_auto_date_folder');
-    return saved !== null ? saved === 'true' : true;
+  // 导出体积上限（null = 不限，128 = 严格控制在 128MB 以内，优先保 1080P 清晰度 + 超标自动二次精压）
+  const [maxFileSizeMB, setMaxFileSizeMB] = useState<number | null>(() => {
+    const saved = localStorage.getItem('split_studio_max_file_size_mb');
+    const n = saved ? Number(saved) : 0;
+    return Number.isFinite(n) && n > 0 ? n : null;
   });
+
   const [nextDateFolder, setNextDateFolder] = useState<string>('');
 
   // 监听全局设置或顶部栏的实时变更并同步
@@ -100,14 +111,7 @@ export const RenderPanel: React.FC = () => {
       if (savedMode === 'silent' || savedMode === 'full') setPerformanceMode(savedMode);
       const savedQual = localStorage.getItem('split_studio_video_quality');
       if (savedQual === 'ultra' || savedQual === 'high' || savedQual === 'fast') setVideoQuality(savedQual);
-      const savedDate = localStorage.getItem('split_studio_auto_date_folder');
-      if (savedDate !== null) setAutoDateFolder(savedDate === 'true');
-      const namingPrefs = loadExportNamingPrefs(useStore.getState().settings || undefined);
-      setNameSource(namingPrefs.nameSource);
-      setIncludeIndex(namingPrefs.includeIndex);
-      setIndexFormat(namingPrefs.indexFormat);
-      setCustomPrefix(namingPrefs.customPrefix);
-      setIncludeLayoutTag(namingPrefs.includeLayoutTag);
+      setExportConfig(loadExportNamingConfig(useStore.getState().settings || undefined));
     };
     if (dialogs.render) {
       syncFromLocalStorage();
@@ -146,29 +150,13 @@ export const RenderPanel: React.FC = () => {
   }, []);
 
   const updateNamingOpt = (
-    patch: Partial<{
-      nameSource: ExportNameSource;
-      includeIndex: boolean;
-      indexFormat: 'pad3' | 'pad2' | 'num' | 'dot';
-      customPrefix: string;
-      includeLayoutTag: boolean;
-    }>,
+    patch: Partial<ExportNamingConfig>,
     debounceSync = false
   ) => {
-    if (patch.nameSource !== undefined) setNameSource(patch.nameSource);
-    if (patch.includeIndex !== undefined) setIncludeIndex(patch.includeIndex);
-    if (patch.indexFormat !== undefined) setIndexFormat(patch.indexFormat);
-    if (patch.customPrefix !== undefined) setCustomPrefix(patch.customPrefix);
-    if (patch.includeLayoutTag !== undefined) setIncludeLayoutTag(patch.includeLayoutTag);
-    persistExportNamingPrefsToLocalStorage(patch);
+    const merged = persistExportNamingConfig(patch, exportConfig);
+    setExportConfig(merged);
 
-    const serverPatch: Record<string, any> = {
-      ...(patch.nameSource !== undefined ? { exportNameSource: patch.nameSource } : {}),
-      ...(patch.includeIndex !== undefined ? { includeIndex: patch.includeIndex } : {}),
-      ...(patch.indexFormat !== undefined ? { indexFormat: patch.indexFormat } : {}),
-      ...(patch.customPrefix !== undefined ? { exportNamePrefix: patch.customPrefix } : {}),
-      ...(patch.includeLayoutTag !== undefined ? { exportIncludeLayoutTag: patch.includeLayoutTag } : {}),
-    };
+    const serverPatch = exportNamingConfigToServerPatch(patch);
     pendingNamingPatchRef.current = { ...pendingNamingPatchRef.current, ...serverPatch };
 
     const flushSave = () => {
@@ -195,48 +183,16 @@ export const RenderPanel: React.FC = () => {
   // 实时计算前 2 个任务的导出文件名预览（与后端 resolveBaseName + dedupeNames 100% 同源）
   const previewNames = useMemo(() => {
     if (!rows || rows.length === 0) return [];
-    const defaultPresetId = project?.defaults?.presetId;
-    const defaultPattern = project?.defaults?.exportNamePattern || '{index}_{title}';
-    const rawBases = rows.slice(0, 2).map((r, i) => {
-      const idx = i + 1;
-      const presetName =
-        presets.find((p) => p.id === (r?.presetId || defaultPresetId))?.name || '默认';
-      const layout = r?.layout || currentTab?.layout || 'split2';
-      return resolveBaseName(
-        r?.exportName || '',
-        project?.naming,
-        defaultPattern,
-        {
-          index: idx,
-          id: r?.id || `row_${idx}`,
-          title: r?.texts?.title || '',
-          longVideoPath: r?.longVideo || '',
-          presetName,
-          layout,
-        },
-        {
-          nameSource,
-          customPrefix,
-          includeLayoutTag,
-          includeIndex,
-          indexFormat,
-        }
-      );
-    });
-    return dedupeNames(rawBases).map((base) => `${base}.mp4`);
-  }, [
-    rows,
-    presets,
-    project?.defaults?.presetId,
-    project?.defaults?.exportNamePattern,
-    project?.naming,
-    currentTab?.layout,
-    nameSource,
-    customPrefix,
-    includeLayoutTag,
-    includeIndex,
-    indexFormat,
-  ]);
+    const importRule = loadImportTitleRule(settings || undefined);
+    return computeExportPreviewBaseNames(
+      rows.slice(0, 2),
+      project,
+      presets,
+      currentTab,
+      exportConfig,
+      importRule
+    ).map((base) => `${base}.mp4`);
+  }, [rows, presets, project, currentTab, settings, exportConfig]);
 
   if (!dialogs.render) return null;
 
@@ -245,9 +201,31 @@ export const RenderPanel: React.FC = () => {
   const completed = queueState?.completed || 0;
   const failed = queueState?.failed || 0;
   const skipped = queueState?.skipped || 0;
-  const isRunning = queueState?.isRunning || false;
+  const pendingCount =
+    queueState?.pending ?? items.filter((i: any) => i.status === 'pending').length;
+  const runningCount =
+    queueState?.running ??
+    items.filter(
+      (i: any) => i.status === 'probing' || i.status === 'stills' || i.status === 'encoding'
+    ).length;
+  const finishedCount = completed + failed + skipped;
+  const isRunning = Boolean(queueState?.isRunning) || runningCount > 0;
 
   const overallPercent = total > 0 ? Math.round(((completed + skipped) / total) * 100) : 0;
+
+  const filteredItems = items.filter((i: any) => {
+    if (queueFilter === 'active') {
+      return (
+        i.status === 'pending' ||
+        i.status === 'probing' ||
+        i.status === 'stills' ||
+        i.status === 'encoding'
+      );
+    }
+    if (queueFilter === 'done') return i.status === 'done' || i.status === 'skipped';
+    if (queueFilter === 'failed') return i.status === 'failed';
+    return true;
+  });
 
   const handlePickFolder = async () => {
     try {
@@ -301,6 +279,7 @@ export const RenderPanel: React.FC = () => {
 
       const ids = rowIdsToRender || (selectedRowIds.length > 0 ? selectedRowIds : rows.map((r) => r.id));
 
+      const wasRunning = isRunning || pendingCount > 0;
       await api.startRenderQueue({
         projectName: project.name,
         tabId: activeTabId,
@@ -309,15 +288,31 @@ export const RenderPanel: React.FC = () => {
         overwrite,
         concurrency,
         outputDir: outputDir || project.outputDir,
-        includeIndex,
-        indexFormat,
-        nameSource,
-        customPrefix,
-        includeLayoutTag,
+        includeIndex: exportConfig.includeIndex,
+        indexFormat: exportConfig.indexFormat,
+        startIndex: exportConfig.startIndex,
+        nameSource: exportConfig.nameSource,
+        customTemplate: exportConfig.customTemplate,
+        customPrefix: exportConfig.customPrefix,
+        customSuffix: exportConfig.customSuffix,
+        includeLayoutTag: exportConfig.includeLayoutTag,
+        dateFormat: exportConfig.dateFormat,
+        scheduleStartDate: exportConfig.scheduleStartDate,
+        schedulePerDay: exportConfig.schedulePerDay,
+        maxTitleLength: exportConfig.maxTitleLength,
+        illegalCharMode: exportConfig.illegalCharMode,
+        subfolderMode: exportConfig.subfolderMode,
         performanceMode,
         videoQuality,
+        maxFileSizeMB,
         autoDateFolder,
       });
+      setEnqueueNotice(
+        wasRunning
+          ? `已追加 ${ids.length} 条任务进入渲染队列（来自「${currentTab?.name || '当前批次'}」）`
+          : `已启动渲染队列（共 ${ids.length} 条）`
+      );
+      setTimeout(() => setEnqueueNotice(''), 3200);
     } catch (err) {
       alert(`启动渲染失败: ${(err as Error).message}`);
     } finally {
@@ -344,10 +339,18 @@ export const RenderPanel: React.FC = () => {
     }
   };
 
-  const handleRetryFailed = async () => {
-    const failedIds = items.filter((i: any) => i.status === 'failed').map((i: any) => i.id);
-    if (failedIds.length === 0) return;
-    handleStartRender(failedIds);
+  const handleRetryFailed = async (jobId?: string) => {
+    try {
+      await api.retryFailedQueue(jobId);
+      setEnqueueNotice(jobId ? '已将该失败任务重新加入队列' : `已将 ${failed} 条失败任务重新加入队列`);
+      setTimeout(() => setEnqueueNotice(''), 2600);
+    } catch (err) {
+      alert(`重试失败: ${(err as Error).message}`);
+    }
+  };
+
+  const handleClearFinished = async () => {
+    await api.clearFinishedQueue();
   };
 
   return (
@@ -461,7 +464,7 @@ export const RenderPanel: React.FC = () => {
               <button
                 onClick={handlePickFolder}
                 className="ghost"
-                disabled={isRunning || isStarting}
+                disabled={isStarting}
                 style={{
                   padding: '4px 12px',
                   fontSize: 12,
@@ -472,7 +475,7 @@ export const RenderPanel: React.FC = () => {
                   borderRadius: 4,
                   cursor: 'pointer',
                 }}
-                title="浏览并选择视频导出的自定义根文件夹"
+                title="浏览并选择视频导出的自定义根文件夹（运行中修改仅对新追加排队批次生效）"
               >
                 <Folder size={13} style={{ marginRight: 4 }} />
                 <span>更改根目录...</span>
@@ -511,35 +514,11 @@ export const RenderPanel: React.FC = () => {
               </button>
             </div>
 
-            {/* 日期子文件夹归档设置 */}
-            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12, paddingLeft: 100 }}>
-              <label
-                style={{
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 6,
-                  cursor: isRunning ? 'not-allowed' : 'pointer',
-                  fontWeight: 600,
-                  color: autoDateFolder ? '#38bdf8' : 'var(--text-muted)',
-                }}
-              >
-                <input
-                  type="checkbox"
-                  checked={autoDateFolder}
-                  disabled={isRunning || isStarting}
-                  onChange={(e) => {
-                    const checked = e.target.checked;
-                    setAutoDateFolder(checked);
-                    localStorage.setItem('split_studio_auto_date_folder', String(checked));
-                  }}
-                />
-                <span>按日期新建文件夹归档 (如 2026-10-09，同一天自动顺延 _02, _03...)</span>
-              </label>
-
-              {autoDateFolder && (nextDateFolder || queueState?.outputDir) && (
+            {/* 本次归档目录提示（如有） */}
+            {queueState?.outputDir && (
+              <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'flex-end', fontSize: 11, paddingLeft: 100 }}>
                 <span
                   style={{
-                    fontSize: 11,
                     color: '#38bdf8',
                     background: 'rgba(56, 189, 248, 0.12)',
                     padding: '2px 10px',
@@ -552,27 +531,21 @@ export const RenderPanel: React.FC = () => {
                 >
                   <Calendar size={12} color="#38bdf8" />
                   <span>
-                    本次归档目标: <strong style={{ color: '#fff' }}>{queueState?.outputDir ? queueState.outputDir.split(/[\\/]/).pop() : nextDateFolder}</strong>
+                    本次归档目标: <strong style={{ color: '#fff' }}>{queueState.outputDir.split(/[\\/]/).pop()}</strong>
                   </span>
                 </span>
-              )}
-            </div>
+              </div>
+            )}
           </div>
 
-          {/* 2. 导出文件命名规则（来源 + 序号前缀 + 可选自定义前缀/布局后缀 + 实时预览） */}
+          {/* 2. 导出文件命名规则与子目录归档（大白话下拉 + 自由组合 + 实时预览） */}
           <ExportNamingControl
-            nameSource={nameSource}
-            onChangeNameSource={(v) => updateNamingOpt({ nameSource: v })}
-            includeIndex={includeIndex}
-            onChangeIncludeIndex={(v) => updateNamingOpt({ includeIndex: v })}
-            indexFormat={indexFormat}
-            onChangeIndexFormat={(v) => updateNamingOpt({ indexFormat: v })}
-            customPrefix={customPrefix}
-            onChangeCustomPrefix={(v) => updateNamingOpt({ customPrefix: v }, true)}
-            includeLayoutTag={includeLayoutTag}
-            onChangeIncludeLayoutTag={(v) => updateNamingOpt({ includeLayoutTag: v })}
+            config={exportConfig}
+            onChange={updateNamingOpt}
             previewNames={previewNames}
-            disabled={isRunning || isStarting}
+            nextDateFolder={nextDateFolder}
+            showSubfolderOption
+            disabled={isStarting}
             compact
           />
 
@@ -592,13 +565,13 @@ export const RenderPanel: React.FC = () => {
                     localStorage.setItem('split_studio_perf_mode', 'silent');
                     window.dispatchEvent(new Event('split-studio-settings-changed'));
                   }}
-                  disabled={isRunning || isStarting}
+                  disabled={isStarting}
                   style={{
                     padding: '3px 12px',
                     fontSize: 11,
                     fontWeight: performanceMode === 'silent' ? 700 : 500,
                     borderRadius: 4,
-                    cursor: isRunning ? 'not-allowed' : 'pointer',
+                    cursor: isStarting ? 'not-allowed' : 'pointer',
                     border: performanceMode === 'silent' ? '1px solid #10b981' : '1px solid var(--border-subtle)',
                     background: performanceMode === 'silent' ? 'rgba(16, 185, 129, 0.22)' : 'rgba(255, 255, 255, 0.04)',
                     color: performanceMode === 'silent' ? '#34d399' : 'var(--text-muted)',
@@ -619,13 +592,13 @@ export const RenderPanel: React.FC = () => {
                     localStorage.setItem('split_studio_perf_mode', 'full');
                     window.dispatchEvent(new Event('split-studio-settings-changed'));
                   }}
-                  disabled={isRunning || isStarting}
+                  disabled={isStarting}
                   style={{
                     padding: '3px 12px',
                     fontSize: 11,
                     fontWeight: performanceMode === 'full' ? 700 : 500,
                     borderRadius: 4,
-                    cursor: isRunning ? 'not-allowed' : 'pointer',
+                    cursor: isStarting ? 'not-allowed' : 'pointer',
                     border: performanceMode === 'full' ? '1px solid #f59e0b' : '1px solid var(--border-subtle)',
                     background: performanceMode === 'full' ? 'rgba(245, 158, 11, 0.22)' : 'rgba(255, 255, 255, 0.04)',
                     color: performanceMode === 'full' ? '#fbbf24' : 'var(--text-muted)',
@@ -655,13 +628,13 @@ export const RenderPanel: React.FC = () => {
                     <button
                       key={t}
                       onClick={() => handleSetConcurrency(t)}
-                      disabled={isRunning || isStarting}
+                      disabled={isStarting}
                       style={{
                         padding: '2px 8px',
                         fontSize: 11,
                         fontWeight: isSelected ? 700 : 500,
                         borderRadius: 3,
-                        cursor: isRunning ? 'not-allowed' : 'pointer',
+                        cursor: isStarting ? 'not-allowed' : 'pointer',
                         border: isSelected ? activeBorder : '1px solid var(--border-subtle)',
                         background: isSelected ? activeBg : 'rgba(255, 255, 255, 0.04)',
                         color: isSelected ? activeColor : 'var(--text-muted)',
@@ -734,13 +707,13 @@ export const RenderPanel: React.FC = () => {
                         localStorage.setItem('split_studio_video_quality', q.key);
                         window.dispatchEvent(new Event('split-studio-settings-changed'));
                       }}
-                      disabled={isRunning || isStarting}
+                      disabled={isStarting}
                       style={{
                         padding: '3px 12px',
                         fontSize: 11,
                         fontWeight: isSel ? 700 : 500,
                         borderRadius: 4,
-                        cursor: isRunning ? 'not-allowed' : 'pointer',
+                        cursor: isStarting ? 'not-allowed' : 'pointer',
                         border: isSel ? q.border : '1px solid var(--border-subtle)',
                         background: isSel ? q.bg : 'rgba(255, 255, 255, 0.04)',
                         color: isSel ? q.color : 'var(--text-muted)',
@@ -752,21 +725,56 @@ export const RenderPanel: React.FC = () => {
                     </button>
                   );
                 })}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    const next = maxFileSizeMB ? null : 128;
+                    setMaxFileSizeMB(next);
+                    if (next) {
+                      localStorage.setItem('split_studio_max_file_size_mb', String(next));
+                    } else {
+                      localStorage.removeItem('split_studio_max_file_size_mb');
+                    }
+                  }}
+                  disabled={isStarting}
+                  style={{
+                    padding: '3px 10px',
+                    fontSize: 11,
+                    fontWeight: maxFileSizeMB ? 700 : 500,
+                    borderRadius: 4,
+                    cursor: isStarting ? 'not-allowed' : 'pointer',
+                    border: maxFileSizeMB
+                      ? '1px solid #f59e0b'
+                      : '1px solid var(--border-subtle)',
+                    background: maxFileSizeMB
+                      ? 'rgba(245, 158, 11, 0.22)'
+                      : 'rgba(255, 255, 255, 0.04)',
+                    color: maxFileSizeMB ? '#fbbf24' : 'var(--text-muted)',
+                    transition: 'all 0.15s ease',
+                  }}
+                  title="开启后严格将单条成片控制在 128MB 以内：保持 1080P 原分辨率，动态优化码率分配，若首遍偶发超标自动二次保清晰度精压"
+                >
+                  {maxFileSizeMB ? `📦 体积 ≤ ${maxFileSizeMB}MB ✓` : '📦 限制 ≤ 128MB'}
+                </button>
               </div>
             </div>
 
             <span
               style={{
                 fontSize: 11,
-                color:
-                  videoQuality === 'ultra'
-                    ? '#c084fc'
-                    : videoQuality === 'fast'
-                    ? '#34d399'
-                    : '#38bdf8',
+                color: maxFileSizeMB
+                  ? '#fbbf24'
+                  : videoQuality === 'ultra'
+                  ? '#c084fc'
+                  : videoQuality === 'fast'
+                  ? '#34d399'
+                  : '#38bdf8',
               }}
             >
-              {videoQuality === 'ultra'
+              {maxFileSizeMB
+                ? `📦 已开启 ≤ ${maxFileSizeMB}MB 体积控制：保留 1080P 原清晰度与 AQ 画质优化，长视频动态控码率，超标自动二次精压`
+                : videoQuality === 'ultra'
                 ? '💎 1080P Lanczos + CQ16 全前瞻超高码率 (约 25~45MB/15s · 抗平台二压)'
                 : videoQuality === 'fast'
                 ? '🚀 1080P Bicubic + CQ21 + 2s 关键帧 · 两遍前瞻 (约 8~14MB/15s · 提速且全程清晰)'
@@ -775,118 +783,241 @@ export const RenderPanel: React.FC = () => {
           </div>
         </div>
 
-        {/* 顶部控制与进度总览 */}
+        {/* 顶部控制与进度总览（支持运行中随时追加排队） */}
         <div
           style={{
-            padding: '14px 20px',
+            padding: '12px 20px',
             background: 'var(--bg-app)',
             borderBottom: '1px solid var(--border-subtle)',
             display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            gap: 16,
+            flexDirection: 'column',
+            gap: 8,
           }}
         >
-          <div style={{ display: 'flex', alignItems: 'center', gap: 12 }}>
-            <button
-              onClick={() => handleStartRender()}
-              className="primary"
-              disabled={isRunning || isStarting}
-              style={{ padding: '7px 16px' }}
-            >
-              <Play size={14} />
-              <span>
-                {selectedRowIds.length > 0
-                  ? `导出已选 ${selectedRowIds.length} 行`
-                  : `导出本批次 (${rows.length} 行)`}
-              </span>
-            </button>
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 12,
+              flexWrap: 'wrap',
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' }}>
+              <button
+                onClick={() => handleStartRender()}
+                className="primary"
+                disabled={isStarting || rows.length === 0}
+                style={{
+                  padding: '7px 15px',
+                  ...(isRunning
+                    ? {
+                        background: 'linear-gradient(135deg, #059669, #10b981)',
+                        borderColor: '#34d399',
+                      }
+                    : {}),
+                }}
+                title={
+                  isRunning
+                    ? '当前队列正在渲染中：点击将本表/所选任务直接追加到队尾自动排队'
+                    : '将当前选中的任务（或整个工作表）加入渲染队列并开始导出'
+                }
+              >
+                {isRunning ? <ListPlus size={14} /> : <Play size={14} />}
+                <span>
+                  {isRunning
+                    ? selectedRowIds.length > 0
+                      ? `+ 加入队列 (已选 ${selectedRowIds.length} 行)`
+                      : `+ 加入队列 (本表 ${rows.length} 行)`
+                    : selectedRowIds.length > 0
+                    ? `导出已选 ${selectedRowIds.length} 行`
+                    : `导出本批次 (${rows.length} 行)`}
+                </span>
+              </button>
 
-            {/* Canva 风格手动范围快速导出 */}
+              {/* Canva 风格手动范围快速导出 / 追加排队 */}
+              <div
+                style={{
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: 4,
+                  background: 'rgba(255, 255, 255, 0.05)',
+                  padding: '3px 8px',
+                  borderRadius: 5,
+                  border: '1px solid var(--border-subtle)',
+                }}
+              >
+                <span style={{ fontSize: 11, color: '#818cf8', fontWeight: 600 }}>🎯 范围:</span>
+                <input
+                  type="text"
+                  value={rangeInput}
+                  onChange={(e) => setRangeInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
+                      handleStartRangeRender();
+                    }
+                  }}
+                  placeholder="如 1-10 或 1,3,5"
+                  style={{
+                    width: 96,
+                    height: 22,
+                    fontSize: 11,
+                    padding: '0 5px',
+                    background: 'var(--bg-input)',
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 3,
+                    color: '#fff',
+                    outline: 'none',
+                  }}
+                  title="输入 1-10、149, 151 或 1-5, 8；运行中按回车也会自动追加到队尾排队"
+                />
+                <button
+                  onClick={handleStartRangeRender}
+                  className="ghost"
+                  disabled={isStarting || !rangeInput.trim()}
+                  style={{
+                    height: 22,
+                    padding: '0 8px',
+                    fontSize: 11,
+                    color: rangeInput.trim() ? (isRunning ? '#34d399' : '#38bdf8') : 'var(--text-muted)',
+                    fontWeight: 600,
+                    cursor: rangeInput.trim() ? 'pointer' : 'not-allowed',
+                  }}
+                  title={isRunning ? '将指定范围任务追加到当前渲染队列末尾' : '根据上方输入的范围立即启动导出'}
+                >
+                  {isRunning ? '+ 按范围排队' : '按范围导出'}
+                </button>
+              </div>
+
+              {(isRunning || pendingCount > 0) && (
+                <button onClick={handleCancelAll} className="danger" style={{ padding: '6px 12px', fontSize: 12 }}>
+                  <Square size={13} />
+                  <span>全部取消</span>
+                </button>
+              )}
+
+              {failed > 0 && (
+                <button
+                  onClick={() => void handleRetryFailed()}
+                  className="ghost"
+                  style={{
+                    color: '#f87171',
+                    padding: '5px 10px',
+                    fontSize: 12,
+                    border: '1px solid rgba(248, 113, 113, 0.35)',
+                    borderRadius: 5,
+                  }}
+                >
+                  <RotateCcw size={13} />
+                  <span>重试失败 ({failed})</span>
+                </button>
+              )}
+
+              {finishedCount > 0 && (
+                <button
+                  onClick={() => void handleClearFinished()}
+                  className="ghost"
+                  style={{
+                    color: '#94a3b8',
+                    padding: '5px 10px',
+                    fontSize: 12,
+                    border: '1px solid var(--border-subtle)',
+                    borderRadius: 5,
+                  }}
+                  title="清理已完成/跳过/失败的列表记录（不影响正在渲染与排队中的任务）"
+                >
+                  <Trash2 size={13} />
+                  <span>清理已结束 ({finishedCount})</span>
+                </button>
+              )}
+
+              <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', marginLeft: 4 }}>
+                <input
+                  type="checkbox"
+                  checked={overwrite}
+                  onChange={(e) => setOverwrite(e.target.checked)}
+                />
+                <span>覆盖已存在视频</span>
+              </label>
+            </div>
+
+            {/* 进度计数 */}
+            <div style={{ display: 'flex', alignItems: 'center', gap: 12, fontSize: 12 }}>
+              <span style={{ color: 'var(--text-muted)' }}>总计: {total}</span>
+              {runningCount > 0 && <span style={{ color: '#38bdf8', fontWeight: 600 }}>渲染中: {runningCount}</span>}
+              {pendingCount > 0 && <span style={{ color: '#fbbf24', fontWeight: 600 }}>排队: {pendingCount}</span>}
+              <span style={{ color: '#10b981', fontWeight: 600 }}>完成: {completed}</span>
+              {skipped > 0 && <span style={{ color: '#94a3b8' }}>跳过: {skipped}</span>}
+              {failed > 0 && <span style={{ color: '#ef4444', fontWeight: 600 }}>失败: {failed}</span>}
+            </div>
+          </div>
+
+          {/* 队列状态与追加排队提示条 */}
+          {(isRunning || enqueueNotice) && (
             <div
               style={{
                 display: 'flex',
                 alignItems: 'center',
-                gap: 4,
-                background: 'rgba(255, 255, 255, 0.05)',
-                padding: '3px 8px',
-                borderRadius: 5,
-                border: '1px solid var(--border-subtle)',
+                justifyContent: 'space-between',
+                gap: 10,
+                padding: '5px 10px',
+                borderRadius: 6,
+                background: enqueueNotice
+                  ? 'rgba(16, 185, 129, 0.14)'
+                  : 'rgba(56, 189, 248, 0.1)',
+                border: enqueueNotice
+                  ? '1px solid rgba(52, 211, 153, 0.35)'
+                  : '1px solid rgba(56, 189, 248, 0.25)',
+                fontSize: 11.5,
+                color: enqueueNotice ? '#6ee7b7' : '#bae6fd',
               }}
             >
-              <span style={{ fontSize: 11, color: '#818cf8', fontWeight: 600 }}>🎯 范围:</span>
-              <input
-                type="text"
-                value={rangeInput}
-                onChange={(e) => setRangeInput(e.target.value)}
-                onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.nativeEvent.isComposing && e.keyCode !== 229) {
-                    handleStartRangeRender();
-                  }
-                }}
-                placeholder="如 1-10 或 1,3,5"
-                style={{
-                  width: 90,
-                  height: 22,
-                  fontSize: 11,
-                  padding: '0 4px',
-                  background: 'var(--bg-input)',
-                  border: '1px solid var(--border-subtle)',
-                  borderRadius: 3,
-                  color: '#fff',
-                  outline: 'none',
-                }}
-                title="Canva 风格手动范围导出：输入 1-10、149, 151, 153 或 1-5, 8。按回车即刻触发导出"
-              />
-              <button
-                onClick={handleStartRangeRender}
-                className="ghost"
-                disabled={isRunning || isStarting || !rangeInput.trim()}
-                style={{
-                  height: 22,
-                  padding: '0 8px',
-                  fontSize: 11,
-                  color: rangeInput.trim() ? '#38bdf8' : 'var(--text-muted)',
-                  fontWeight: 600,
-                  cursor: rangeInput.trim() ? 'pointer' : 'not-allowed',
-                }}
-                title="根据上方输入的范围立即启动导出"
-              >
-                按范围导出
-              </button>
+              <span>
+                {enqueueNotice ||
+                  '⚡ 队列正在后台渲染：可随时关闭弹窗切换到其他工作表/工程，再打开点「+ 加入队列」继续追加排队，已排队批次会自动保存快照互不干扰。'}
+              </span>
+              {isRunning && (
+                <span style={{ fontSize: 11, color: '#7dd3fc', flexShrink: 0, fontWeight: 600 }}>
+                  当前表: {currentTab?.name || '默认批次'}
+                </span>
+              )}
             </div>
+          )}
 
-            {isRunning && (
-              <button onClick={handleCancelAll} className="danger" style={{ padding: '7px 14px' }}>
-                <Square size={14} />
-                <span>全部取消</span>
-              </button>
-            )}
-
-            {failed > 0 && !isRunning && (
-              <button onClick={handleRetryFailed} className="ghost" style={{ color: '#f87171' }}>
-                <RotateCcw size={14} />
-                <span>重试失败 ({failed})</span>
-              </button>
-            )}
-
-            <label style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 12, cursor: 'pointer', marginLeft: 8 }}>
-              <input
-                type="checkbox"
-                checked={overwrite}
-                onChange={(e) => setOverwrite(e.target.checked)}
-              />
-              <span>覆盖已存在视频</span>
-            </label>
-          </div>
-
-          {/* 进度计数 */}
-          <div style={{ display: 'flex', alignItems: 'center', gap: 14, fontSize: 12 }}>
-            <span style={{ color: 'var(--text-muted)' }}>总计: {total}</span>
-            <span style={{ color: '#10b981', fontWeight: 600 }}>完成: {completed}</span>
-            {skipped > 0 && <span style={{ color: '#94a3b8' }}>跳过: {skipped}</span>}
-            {failed > 0 && <span style={{ color: '#ef4444', fontWeight: 600 }}>失败: {failed}</span>}
-          </div>
+          {/* 队列状态筛选条 */}
+          {items.length > 0 && (
+            <div style={{ display: 'flex', alignItems: 'center', gap: 6, fontSize: 11 }}>
+              {(
+                [
+                  { key: 'all', label: `全部 (${total})` },
+                  { key: 'active', label: `进行中与排队 (${runningCount + pendingCount})` },
+                  { key: 'done', label: `已完成 (${completed + skipped})` },
+                  { key: 'failed', label: `失败 (${failed})` },
+                ] as const
+              ).map((tab) => {
+                const active = queueFilter === tab.key;
+                return (
+                  <button
+                    key={tab.key}
+                    type="button"
+                    onClick={() => setQueueFilter(tab.key)}
+                    style={{
+                      padding: '2px 10px',
+                      borderRadius: 12,
+                      fontSize: 11,
+                      fontWeight: active ? 700 : 500,
+                      background: active ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+                      border: active ? '1px solid #38bdf8' : '1px solid var(--border-subtle)',
+                      color: active ? '#7dd3fc' : 'var(--text-muted)',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    {tab.label}
+                  </button>
+                );
+              })}
+            </div>
+          )}
         </div>
 
         {/* 总进度条 */}
@@ -904,20 +1035,32 @@ export const RenderPanel: React.FC = () => {
         )}
 
         {/* 任务列表 */}
-        <div style={{ flex: 1, padding: 20, overflowY: 'auto' }}>
-          {items.length === 0 ? (
+        <div style={{ flex: 1, padding: '14px 20px', overflowY: 'auto' }}>
+          {filteredItems.length === 0 ? (
             <div style={{ textAlign: 'center', padding: '60px 0', color: 'var(--text-muted)' }}>
-              队列为空，点击上方按钮开始导出
+              {items.length === 0
+                ? '队列为空，点击上方按钮开始导出或加入排队'
+                : '当前筛选分类下暂无任务'}
             </div>
           ) : (
             <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
-              {items.map((item: any) => {
+              {filteredItems.map((item: any) => {
+                const isPending = item.status === 'pending';
+                const isActiveItem =
+                  item.status === 'probing' || item.status === 'stills' || item.status === 'encoding';
+                const folderTag = (item.targetOutputDir || '').split(/[\\/]/).filter(Boolean).pop();
+                const batchTag = item.tabName
+                  ? item.projectName && item.projectName !== project?.name
+                    ? `${item.projectName} · ${item.tabName}`
+                    : item.tabName
+                  : '';
+
                 const getStatusBadge = () => {
                   switch (item.status) {
                     case 'done':
                       return <span style={{ color: '#10b981', display: 'flex', alignItems: 'center', gap: 4 }}><CheckCircle2 size={13} />完成</span>;
                     case 'encoding':
-                      return <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}><Play size={13} className="animate-pulse" />⚡ GPU加速编码 {item.percent}%</span>;
+                      return <span style={{ color: '#38bdf8', display: 'flex', alignItems: 'center', gap: 4 }}><Play size={13} className="animate-pulse" />⚡ 编码中 {item.percent}%</span>;
                     case 'stills':
                       return <span style={{ color: '#fbbf24', display: 'flex', alignItems: 'center', gap: 4 }}><Layers size={13} />渲染卡片覆层...</span>;
                     case 'probing':
@@ -927,7 +1070,7 @@ export const RenderPanel: React.FC = () => {
                     case 'failed':
                       return <span style={{ color: '#ef4444', display: 'flex', alignItems: 'center', gap: 4 }}><AlertCircle size={13} />失败</span>;
                     default:
-                      return <span style={{ color: 'var(--text-muted)' }}>等待中</span>;
+                      return <span style={{ color: '#fbbf24', display: 'flex', alignItems: 'center', gap: 4 }}><Clock size={12} />排队等待</span>;
                   }
                 };
 
@@ -935,8 +1078,10 @@ export const RenderPanel: React.FC = () => {
                   <div
                     key={item.id}
                     style={{
-                      background: 'var(--bg-input)',
-                      border: '1px solid var(--border-subtle)',
+                      background: isActiveItem ? 'rgba(56, 189, 248, 0.08)' : 'var(--bg-input)',
+                      border: isActiveItem
+                        ? '1px solid rgba(56, 189, 248, 0.45)'
+                        : '1px solid var(--border-subtle)',
                       borderRadius: 8,
                       padding: '10px 14px',
                       display: 'flex',
@@ -946,10 +1091,38 @@ export const RenderPanel: React.FC = () => {
                       containIntrinsicSize: '0 64px',
                     }}
                   >
-                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 13 }}>
-                      <div style={{ display: 'flex', alignItems: 'center', gap: 8, fontWeight: 600 }}>
-                        <span style={{ color: 'var(--text-muted)', fontSize: 11 }}>#{item.index}</span>
-                        <span>
+                    <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 10, fontSize: 13 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontWeight: 600, minWidth: 0, flex: 1 }}>
+                        <span style={{ color: 'var(--text-muted)', fontSize: 11, flexShrink: 0 }}>#{item.index}</span>
+                        {batchTag && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              fontWeight: 600,
+                              padding: '1px 6px',
+                              borderRadius: 4,
+                              background: 'rgba(99, 102, 241, 0.16)',
+                              border: '1px solid rgba(129, 140, 248, 0.35)',
+                              color: '#c7d2fe',
+                              flexShrink: 0,
+                              maxWidth: 150,
+                              overflow: 'hidden',
+                              textOverflow: 'ellipsis',
+                              whiteSpace: 'nowrap',
+                            }}
+                            title={`来源工作表：${batchTag}`}
+                          >
+                            {batchTag}
+                          </span>
+                        )}
+                        <span
+                          style={{
+                            overflow: 'hidden',
+                            textOverflow: 'ellipsis',
+                            whiteSpace: 'nowrap',
+                            minWidth: 0,
+                          }}
+                        >
                           {(() => {
                             if (item?.outputPath) {
                               return item.outputPath.split(/[\\/]/).pop()?.replace(/\.mp4$/i, '');
@@ -965,19 +1138,143 @@ export const RenderPanel: React.FC = () => {
                                 longVideoPath: item?.row?.longVideo || '',
                                 presetName: '默认',
                                 layout: item?.row?.layout || item?.tabLayout || currentTab?.layout || 'split2',
+                                canvasRatio:
+                                  item?.row?.canvasRatio ||
+                                  currentTab?.canvasRatio ||
+                                  project?.defaults?.canvasRatio ||
+                                  '9:16',
+                                tabName: item?.tabName || currentTab?.name || '',
                               },
                               {
-                                nameSource,
-                                customPrefix,
-                                includeLayoutTag,
-                                includeIndex,
-                                indexFormat,
+                                nameSource: exportConfig.nameSource,
+                                customTemplate: exportConfig.customTemplate,
+                                customPrefix: exportConfig.customPrefix,
+                                customSuffix: exportConfig.customSuffix,
+                                includeLayoutTag: exportConfig.includeLayoutTag,
+                                includeIndex: exportConfig.includeIndex,
+                                indexFormat: exportConfig.indexFormat,
+                                startIndex: exportConfig.startIndex,
+                                dateFormat: exportConfig.dateFormat,
+                                scheduleStartDate: exportConfig.scheduleStartDate,
+                                schedulePerDay: exportConfig.schedulePerDay,
+                                maxTitleLength: exportConfig.maxTitleLength,
+                                illegalCharMode: exportConfig.illegalCharMode,
+                                subfolderMode: exportConfig.subfolderMode,
+                                importTitleRule: loadImportTitleRule(settings || undefined),
                               }
                             );
                           })()}
                         </span>
+                        {folderTag && (isPending || isActiveItem) && (
+                          <span
+                            style={{
+                              fontSize: 10,
+                              color: '#94a3b8',
+                              background: 'rgba(255,255,255,0.05)',
+                              padding: '1px 5px',
+                              borderRadius: 4,
+                              flexShrink: 0,
+                            }}
+                            title={`输出目录：${item.targetOutputDir}`}
+                          >
+                            📂 {folderTag}
+                          </span>
+                        )}
                       </div>
-                      <div style={{ fontSize: 12 }}>{getStatusBadge()}</div>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexShrink: 0 }}>
+                        <div style={{ fontSize: 12 }}>{getStatusBadge()}</div>
+
+                        {isPending && (
+                          <>
+                            <button
+                              type="button"
+                              onClick={() => void api.prioritizeQueueItem(item.id)}
+                              className="ghost"
+                              style={{
+                                height: 22,
+                                padding: '0 6px',
+                                fontSize: 10.5,
+                                color: '#7dd3fc',
+                                border: '1px solid rgba(56, 189, 248, 0.35)',
+                                borderRadius: 4,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 3,
+                              }}
+                              title="插队置顶：排到待渲染队列最前面优先导出"
+                            >
+                              <ArrowUpToLine size={11} />
+                              <span>插队</span>
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => void api.removeQueueItem(item.id)}
+                              className="ghost"
+                              style={{
+                                height: 22,
+                                width: 22,
+                                padding: 0,
+                                color: '#fca5a5',
+                                border: '1px solid rgba(239, 68, 68, 0.35)',
+                                borderRadius: 4,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                              title="移出排队列表"
+                            >
+                              <X size={11} />
+                            </button>
+                          </>
+                        )}
+
+                        {isActiveItem && (
+                          <button
+                            type="button"
+                            onClick={() => void api.cancelRenderQueue(item.id)}
+                            className="ghost"
+                            style={{
+                              height: 22,
+                              padding: '0 6px',
+                              fontSize: 10.5,
+                              color: '#fca5a5',
+                              border: '1px solid rgba(239, 68, 68, 0.38)',
+                              borderRadius: 4,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                            }}
+                            title="仅取消当前正在渲染的这一条（其余排队继续）"
+                          >
+                            <Square size={10} />
+                            <span>取消</span>
+                          </button>
+                        )}
+
+                        {item.status === 'failed' && (
+                          <button
+                            type="button"
+                            onClick={() => void handleRetryFailed(item.id)}
+                            className="ghost"
+                            style={{
+                              height: 22,
+                              padding: '0 6px',
+                              fontSize: 10.5,
+                              color: '#34d399',
+                              border: '1px solid rgba(52, 211, 153, 0.38)',
+                              borderRadius: 4,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              gap: 3,
+                            }}
+                            title="重新加入渲染队列"
+                          >
+                            <RotateCcw size={10.5} />
+                            <span>重试</span>
+                          </button>
+                        )}
+                      </div>
                     </div>
 
                     {/* 单行进度条 */}

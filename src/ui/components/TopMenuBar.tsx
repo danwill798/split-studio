@@ -1,6 +1,7 @@
-import React from 'react';
+import React, { useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
+import * as api from '../api/index.js';
 import { parseTSV } from '../../shared/tsv.js';
 import { MediaHealthButton } from './MediaHealthButton.js';
 import { Dropdown, MenuDivider, MenuItem, MenuLabel, TOPBAR_CSS, useElementWidth } from './topbar/TopBarMenu.js';
@@ -43,6 +44,7 @@ export const TopMenuBar: React.FC = () => {
     project,
     activeTabId,
     selectedRowIds,
+    queueState,
     isSaving,
     openDialog,
     openMultiPaste,
@@ -63,6 +65,7 @@ export const TopMenuBar: React.FC = () => {
       project: s.project,
       activeTabId: s.activeTabId,
       selectedRowIds: s.selectedRowIds,
+      queueState: s.queueState,
       isSaving: s.isSaving,
       openDialog: s.openDialog,
       openMultiPaste: s.openMultiPaste,
@@ -182,6 +185,24 @@ export const TopMenuBar: React.FC = () => {
   };
   const moreTitle = `更多操作：${[...collapsed.map((k) => collapsedLabel[k]), '大量制作', '添加任务行', '粘贴文案'].join(' / ')}`;
 
+  const [appVersion, setAppVersion] = useState('1.1.0');
+  const [hasUpdateDot, setHasUpdateDot] = useState(false);
+
+  useEffect(() => {
+    const refreshInfo = () => {
+      api
+        .fetchUpdateInfo()
+        .then((info) => {
+          if (info?.version) setAppVersion(info.version);
+          setHasUpdateDot(info?.status?.state === 'available' || info?.status?.state === 'ready');
+        })
+        .catch(() => {});
+    };
+    refreshInfo();
+    window.addEventListener('split-studio-update-changed', refreshInfo);
+    return () => window.removeEventListener('split-studio-update-changed', refreshInfo);
+  }, []);
+
   const saveStatusTitle = isSaving ? '正在自动保存...' : '已自动同步保存';
 
   return (
@@ -219,23 +240,42 @@ export const TopMenuBar: React.FC = () => {
             cursor: 'default',
             flexShrink: 0,
           }}
-          title="Split Studio PRO"
+          title={`Split Studio v${appVersion}\n点击查看版本与检查更新`}
+          onClick={() => openDialog('settings')}
         >
           <Film size={17} color="#38bdf8" />
           {!compactLeft && (
             <>
-              <span style={{ fontWeight: 800, fontSize: 13.5, color: '#f8fafc', letterSpacing: -0.3 }}>Split Studio</span>
+              <span style={{ fontWeight: 800, fontSize: 13.5, color: '#f8fafc', letterSpacing: -0.3, cursor: 'pointer' }}>Split Studio</span>
               <span
                 style={{
-                  fontSize: 9,
-                  background: 'rgba(56, 189, 248, 0.16)',
-                  color: '#38bdf8',
-                  padding: '1px 4px',
-                  borderRadius: 3,
-                  fontWeight: 800,
+                  position: 'relative',
+                  fontSize: 9.5,
+                  fontFamily: 'monospace',
+                  background: 'rgba(56, 189, 248, 0.14)',
+                  color: '#7dd3fc',
+                  border: '1px solid rgba(56, 189, 248, 0.25)',
+                  padding: '1px 5px',
+                  borderRadius: 4,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 3,
                 }}
               >
-                PRO
+                <span>v{appVersion}</span>
+                {hasUpdateDot && (
+                  <span
+                    style={{
+                      width: 5,
+                      height: 5,
+                      borderRadius: '50%',
+                      background: '#34d399',
+                      display: 'inline-block',
+                    }}
+                  />
+                )}
               </span>
             </>
           )}
@@ -493,28 +533,56 @@ export const TopMenuBar: React.FC = () => {
             />
           </Dropdown>
 
-          {/* 唯一实心蓝主操作：批量导出 */}
-          <button
-            type="button"
-            className="tb-btn tb-primary"
-            onClick={() => openDialog('render')}
-            title="打开批量渲染与导出队列管理工作台"
-          >
-            <Play size={12} fill="#ffffff" />
-            <span>批量导出</span>
-            <span
-              style={{
-                background: 'rgba(255, 255, 255, 0.22)',
-                padding: '1px 7px',
-                borderRadius: 10,
-                fontSize: 10.5,
-                fontWeight: 800,
-                lineHeight: '14px',
-              }}
-            >
-              {selectedCount > 0 ? `${selectedCount}/${totalTasks}` : totalTasks}
-            </span>
-          </button>
+          {/* 唯一实心蓝主操作：批量导出 / 实时渲染队列状态 */}
+          {(() => {
+            const qRunning = Boolean(queueState?.isRunning);
+            const qTotal = queueState?.total || 0;
+            const qDone = (queueState?.completed || 0) + (queueState?.skipped || 0);
+            const qPending =
+              queueState?.pending ??
+              (queueState?.items || []).filter((i: any) => i.status === 'pending').length;
+            const hasActiveQueue = qRunning || qPending > 0;
+            return (
+              <button
+                type="button"
+                className="tb-btn tb-primary"
+                onClick={() => openDialog('render')}
+                style={
+                  hasActiveQueue
+                    ? {
+                        background: 'linear-gradient(135deg, #059669, #0284c7)',
+                        boxShadow: '0 0 0 1px rgba(52, 211, 153, 0.45)',
+                      }
+                    : undefined
+                }
+                title={
+                  hasActiveQueue
+                    ? `渲染队列运行中：已完成 ${qDone}/${qTotal}，排队 ${qPending} — 点击查看进度或继续追加排队`
+                    : '打开批量渲染与导出队列管理工作台'
+                }
+              >
+                <Play size={12} fill="#ffffff" />
+                <span>{hasActiveQueue ? '渲染队列' : '批量导出'}</span>
+                <span
+                  style={{
+                    background: 'rgba(255, 255, 255, 0.22)',
+                    padding: '1px 7px',
+                    borderRadius: 10,
+                    fontSize: 10.5,
+                    fontWeight: 800,
+                    lineHeight: '14px',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  {hasActiveQueue
+                    ? `${qDone}/${qTotal}`
+                    : selectedCount > 0
+                    ? `${selectedCount}/${totalTasks}`
+                    : totalTasks}
+                </span>
+              </button>
+            );
+          })()}
 
           <button
             type="button"

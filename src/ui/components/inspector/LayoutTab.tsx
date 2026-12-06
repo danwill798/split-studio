@@ -1,14 +1,35 @@
 import React from 'react';
-import { Pencil, RefreshCw, Save, Shuffle, Trash2 } from 'lucide-react';
+import { Link2, Pencil, RefreshCw, Save, Shuffle, Sparkles, Trash2, X } from 'lucide-react';
+import { nanoid } from 'nanoid';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
 import * as api from '../../api/index.js';
+import { getAllAvailableLayoutChoices } from '../../../shared/batch-assign.js';
+import { isBuiltinPreset } from '../../../shared/defaults.js';
+import { getRowLayers } from '../../../shared/row-layers.js';
+import {
+  isMirrorLayersOnSwapEnabled,
+  mirrorLayersForSwap,
+  type LayerMirrorAxis,
+} from '../../../shared/layer-mirror.js';
+import {
+  addLayoutBindingToPreset,
+  detectRowLayoutChoiceId,
+  findRecommendedPresetsForLayout,
+  getLayoutChoiceDisplayName,
+  scorePresetMatchForLayout,
+} from '../../../shared/preset-layout-binding.js';
 import {
   BUILTIN_GRID_PRESETS,
   DEFAULT_GRID_LAYOUT,
+  buildGridTreeForLayout,
+  buildRowPatchFromGridPreset,
+  defaultGridWindowForCanvas,
   flipGridTreeH,
   flipGridTreeV,
   getCanvasDimensions,
+  matchGridPresetForRow,
+  rescaleGridWindowForCanvas,
   resolveGridTree,
   resolveGridWindow,
 } from '../../../shared/layout.js';
@@ -26,7 +47,6 @@ import {
   IxSegmented,
   IxSelect,
   IxSlider,
-  IxSubLabel,
   IxSwitch,
   IxTag,
   useFlashNote,
@@ -157,6 +177,7 @@ const ModeWireframe: React.FC<{ mode: TabLayout }> = ({ mode }) => {
 export const LayoutTab: React.FC = () => {
   const {
     project,
+    presets,
     customGridPresets,
     activeTabId,
     activeRowId,
@@ -170,6 +191,9 @@ export const LayoutTab: React.FC = () => {
     deleteCustomGridPreset,
     renameCustomGridPreset,
     overwriteCustomGridPreset,
+    updateCustomGridPresetMeta,
+    saveCurrentPreset,
+    openDialog,
     distributeFolderToMultiShorts,
     quickShuffleSubVideos,
     probePaths,
@@ -177,6 +201,7 @@ export const LayoutTab: React.FC = () => {
   } = useStore(
     useShallow((s) => ({
       project: s.project,
+      presets: s.presets,
       customGridPresets: s.customGridPresets,
       activeTabId: s.activeTabId,
       activeRowId: s.activeRowId,
@@ -190,6 +215,9 @@ export const LayoutTab: React.FC = () => {
       deleteCustomGridPreset: s.deleteCustomGridPreset,
       renameCustomGridPreset: s.renameCustomGridPreset,
       overwriteCustomGridPreset: s.overwriteCustomGridPreset,
+      updateCustomGridPresetMeta: s.updateCustomGridPresetMeta,
+      saveCurrentPreset: s.saveCurrentPreset,
+      openDialog: s.openDialog,
       distributeFolderToMultiShorts: s.distributeFolderToMultiShorts,
       quickShuffleSubVideos: s.quickShuffleSubVideos,
       probePaths: s.probePaths,
@@ -200,6 +228,13 @@ export const LayoutTab: React.FC = () => {
   const [flashNote, flash] = useFlashNote(2500);
   const [lastCustomPresetId, setLastCustomPresetId] = React.useState<string | null>(null);
   const [confirmDeleteId, setConfirmDeleteId] = React.useState<string | null>(null);
+  const [saveGridDialog, setSaveGridDialog] = React.useState<{
+    layoutName: string;
+    linkMode: 'bindCurrent' | 'saveNewPreset' | 'none';
+    newPresetName: string;
+    syncCanvasLayers: boolean;
+    busy: boolean;
+  } | null>(null);
 
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const activeRow = currentTab?.rows.find((r) => r.id === activeRowId) || currentTab?.rows[0];
@@ -222,16 +257,30 @@ export const LayoutTab: React.FC = () => {
     () => [...BUILTIN_GRID_PRESETS, ...customPresets],
     [customPresets]
   );
-  const activeTreeJson = JSON.stringify(effectiveGridTree);
-  const matchedGridPreset = allGridPresets.find(
-    (p) => JSON.stringify(p.tree) === activeTreeJson
-  );
+  const rowEffectiveRatioForMatch: CanvasRatio =
+    activeRow?.canvasRatio || currentTab?.canvasRatio || project.defaults.canvasRatio || '9:16';
+  const matchedGridPreset = activeRow
+    ? matchGridPresetForRow(activeRow, allGridPresets, effectiveGridTree, rowEffectiveRatioForMatch)
+    : null;
   const isMatchedCustom = Boolean(
     matchedGridPreset &&
       !matchedGridPreset.isBuiltin &&
       customPresets.some((p) => p.id === matchedGridPreset.id)
   );
   const matchedCustomId = isMatchedCustom && matchedGridPreset ? matchedGridPreset.id : null;
+
+  const allLayoutChoices = React.useMemo(
+    () => getAllAvailableLayoutChoices(customPresets),
+    [customPresets]
+  );
+  const currentLayoutChoiceId = React.useMemo(
+    () => (activeRow ? detectRowLayoutChoiceId(activeRow, currentTab, customPresets) : null),
+    [activeRow, currentTab, customPresets]
+  );
+  const currentLayoutName = getLayoutChoiceDisplayName(currentLayoutChoiceId, allLayoutChoices);
+  const activeOverlayPresetId =
+    activeRow?.presetId || project.defaults.presetId || presets[0]?.id || 'orange-default';
+  const activeOverlayPreset = presets.find((p) => p.id === activeOverlayPresetId) || presets[0];
 
   React.useEffect(() => {
     if (matchedCustomId) {
@@ -280,9 +329,10 @@ export const LayoutTab: React.FC = () => {
   const duetSplitPercent = Math.round((activeRow.duetSplitX ?? 0.5) * 100);
   const gridWinResolved = resolveGridWindow(activeRow.gridWindowY, activeRow.gridWindowH, canvasH);
   const gridWinActive = Boolean(gridWinResolved);
-  const gridWinH = gridWinResolved ? gridWinResolved.h : Math.min(canvasH - 2, canvasW);
+  const defaultGridWin = defaultGridWindowForCanvas(canvasW, canvasH);
+  const gridWinH = gridWinResolved ? gridWinResolved.h : defaultGridWin.h;
   const gridWinMaxY = Math.max(0, canvasH - gridWinH);
-  const gridWinY = gridWinResolved ? gridWinResolved.y : Math.round(gridWinMaxY / 2);
+  const gridWinY = gridWinResolved ? gridWinResolved.y : defaultGridWin.y;
   const duetWinH = activeRow.duetWindowH ?? 1080;
   const duetWinMaxY = Math.max(0, canvasH - duetWinH);
   const duetWinY = Math.max(0, Math.min(duetWinMaxY, activeRow.duetWindowY ?? 360));
@@ -301,9 +351,29 @@ export const LayoutTab: React.FC = () => {
       ? 'main'
       : 'sub';
 
-  const applyGridTree = (tree: GridNode) => {
-    updateRow(activeRow.id, { gridLayout: structuredClone(tree) });
+  const buildMirroredLayersPatch = (axis: LayerMirrorAxis): Partial<Row> => {
+    if (!isMirrorLayersOnSwapEnabled()) return {};
+    const layers = getRowLayers(activeRow, activeOverlayPreset?.layers);
+    if (layers.length === 0) return {};
+    return { customLayers: mirrorLayersForSwap(layers, axis, canvasW, canvasH) };
   };
+
+  const applyGridTree = (tree: GridNode, keepPresetId = false, mirror?: LayerMirrorAxis) => {
+    updateRow(activeRow.id, {
+      gridLayout: structuredClone(tree),
+      ...(keepPresetId ? {} : { gridPresetId: null }),
+      ...(mirror ? buildMirroredLayersPatch(mirror) : {}),
+    });
+  };
+
+  const currentGridPresetMeta = () => ({
+    canvasRatio: effectiveCanvasRatio,
+    windowEnabled: gridWinActive,
+    windowY: gridWinActive ? gridWinY : null,
+    windowH: gridWinActive ? gridWinH : null,
+    bgSource: (activeRow.duetBgSource === 'color' ? 'color' : 'main') as 'main' | 'color',
+    bgColor: activeRow.duetBgColor || '#000000',
+  });
 
   const handleCanvasRatioChange = (ratio: CanvasRatio) => {
     const patch: Partial<Row> = {
@@ -311,6 +381,7 @@ export const LayoutTab: React.FC = () => {
       canvasWidth: null,
       canvasHeight: null,
     };
+    const nextDims = getCanvasDimensions(ratio);
     if (effectiveLayout === 'duet') {
       if (ratio === '1:1') {
         patch.duetWindowY = 0;
@@ -325,13 +396,21 @@ export const LayoutTab: React.FC = () => {
         patch.duetWindowY = 0;
         patch.duetWindowH = 1080;
       }
-    } else if (effectiveLayout === 'grid' && activeRow.gridWindowH != null) {
-      if (ratio === '4:5') {
-        patch.gridWindowY = 135;
-        patch.gridWindowH = 1080;
-      } else if (ratio === '9:16') {
-        patch.gridWindowY = 360;
-        patch.gridWindowH = 1080;
+    } else if (effectiveLayout === 'grid' && gridWinActive) {
+      const scaled = rescaleGridWindowForCanvas(
+        activeRow.gridWindowY,
+        activeRow.gridWindowH,
+        canvasH,
+        nextDims.height
+      );
+      patch.gridWindowY = scaled.y;
+      patch.gridWindowH = scaled.h;
+    }
+    // 若当前行引用的常用格型绑定了其他画幅比例，切换画幅时解绑 gridPresetId，避免 9:16 误标成 1:1 格型
+    if (activeRow.gridPresetId) {
+      const boundGp = customPresets.find((gp) => gp.id === activeRow.gridPresetId);
+      if (boundGp?.canvasRatio && boundGp.canvasRatio !== ratio) {
+        patch.gridPresetId = null;
       }
     }
     updateRow(activeRow.id, patch);
@@ -345,9 +424,9 @@ export const LayoutTab: React.FC = () => {
     const patch: Partial<Row> = {
       layout: targetLayout,
       ...extraDuet,
-      ...(targetLayout === 'grid' ? { gridLayout: structuredClone(effectiveGridTree) } : {}),
-      // 从其它排版切到多格：默认铺满全画布（视窗只在「对播加切割线」转换时保留）
-      ...(targetLayout === 'grid' && effectiveLayout !== 'grid' ? { gridWindowY: null, gridWindowH: null } : {}),
+      ...(targetLayout === 'grid'
+        ? { gridLayout: structuredClone(effectiveGridTree) }
+        : { gridPresetId: null }),
     };
     updateRow(activeRow.id, {
       ...patch,
@@ -384,6 +463,7 @@ export const LayoutTab: React.FC = () => {
   const layoutPatch = (): Partial<Row> => ({
     layout: effectiveLayout,
     gridLayout: effectiveLayout === 'grid' ? structuredClone(effectiveGridTree) : null,
+    gridPresetId: effectiveLayout === 'grid' ? activeRow.gridPresetId ?? matchedGridPreset?.id ?? null : null,
     gridWindowY: effectiveLayout === 'grid' ? activeRow.gridWindowY ?? null : null,
     gridWindowH: effectiveLayout === 'grid' ? activeRow.gridWindowH ?? null : null,
     canvasRatio: effectiveCanvasRatio,
@@ -412,17 +492,105 @@ export const LayoutTab: React.FC = () => {
     ? customPresets.find((p) => p.id === lastCustomPresetId) || null
     : null;
 
+  const isActiveOverlayCustom = Boolean(activeOverlayPreset && !isBuiltinPreset(activeOverlayPreset));
+  const hasRowCustomLayers = Boolean(Array.isArray(activeRow.customLayers));
+
   const handleSaveNewGridPreset = async () => {
+    if (!activeRow) return;
+    const defaultLayoutName = `${effectiveCanvasRatio} ${gridCells.length}格`;
     const name = await showPrompt({
-      title: '存为多格排版预设',
-      message: '将当前画布上的切割线比例与多格子排布保存为预设模板：',
-      defaultValue: '自定义多格排版',
-      placeholder: '请输入预设模板名称...',
-      confirmText: '保存预设',
+      title: '存为常用格型',
+      message: `保存当前多格结构并绑定画幅（${effectiveCanvasRatio}），以后切换此格型会自动同步画幅比例：`,
+      defaultValue: defaultLayoutName,
+      placeholder: '例如：9:16 上1下3、1:1 左2右1...',
+      confirmText: '保存格型',
     });
-    if (name && name.trim()) {
-      saveCustomGridPreset(name.trim(), effectiveGridTree);
-      flash(`已保存预设「${name.trim()}」`);
+    if (!name || !name.trim()) return;
+    const created = saveCustomGridPreset(
+      name.trim(),
+      effectiveGridTree,
+      currentGridPresetMeta()
+    );
+    updateRow(activeRow.id, { gridPresetId: created.id });
+    setLastCustomPresetId(created.id);
+    flash(`已保存常用格型「${created.name}」`);
+  };
+
+  const handleConfirmSaveNewGridPreset = async () => {
+    if (!saveGridDialog || !activeRow) return;
+    const trimmedLayoutName = saveGridDialog.layoutName.trim();
+    if (!trimmedLayoutName) {
+      alert('请输入排版预设名称！');
+      return;
+    }
+    if (saveGridDialog.linkMode === 'saveNewPreset' && !saveGridDialog.newPresetName.trim()) {
+      alert('请输入新图层预设的名称！');
+      return;
+    }
+
+    setSaveGridDialog((prev) => (prev ? { ...prev, busy: true } : null));
+    try {
+      const created = saveCustomGridPreset(
+        trimmedLayoutName,
+        effectiveGridTree,
+        currentGridPresetMeta()
+      );
+      const layoutChoiceId = `custom:${created.id}`;
+      updateRow(activeRow.id, { gridPresetId: created.id });
+      setLastCustomPresetId(created.id);
+
+      if (saveGridDialog.linkMode === 'bindCurrent' && activeOverlayPreset && isActiveOverlayCustom) {
+        const nextLayers =
+          saveGridDialog.syncCanvasLayers && Array.isArray(activeRow.customLayers)
+            ? structuredClone(activeRow.customLayers)
+            : activeOverlayPreset.layers;
+        const updatedPreset = addLayoutBindingToPreset(
+          {
+            ...activeOverlayPreset,
+            layers: nextLayers,
+          },
+          layoutChoiceId
+        );
+        await saveCurrentPreset(updatedPreset);
+        if (saveGridDialog.syncCanvasLayers && Array.isArray(activeRow.customLayers)) {
+          updateRow(activeRow.id, { customLayers: undefined });
+        }
+        flash(`已保存排版「${created.name}」并联动绑定预设「${activeOverlayPreset.name}」`);
+      } else if (saveGridDialog.linkMode === 'saveNewPreset') {
+        const newPresetId = `preset-${nanoid(6)}`;
+        const presetName = saveGridDialog.newPresetName.trim();
+        const currentCanvasLayers = getRowLayers(activeRow, activeOverlayPreset?.layers);
+        await saveCurrentPreset({
+          id: newPresetId,
+          name: presetName,
+          category: created.name,
+          boundLayoutIds: [layoutChoiceId],
+          layers: structuredClone(currentCanvasLayers),
+          updatedAt: new Date().toISOString(),
+        });
+        updateRow(activeRow.id, { presetId: newPresetId, customLayers: undefined });
+        flash(`已保存排版「${created.name}」并新建绑定预设「${presetName}」`);
+      } else {
+        flash(
+          `已保存排版「${created.name}」（绑定 ${effectiveCanvasRatio} · ${gridWinActive ? '视窗' : '全幅'}）`
+        );
+      }
+      setSaveGridDialog(null);
+    } catch (err: any) {
+      alert(`保存失败：${err?.message || '未知错误'}`);
+      setSaveGridDialog((prev) => (prev ? { ...prev, busy: false } : null));
+    }
+  };
+
+  const handleQuickBindActivePresetToMatchedGrid = async () => {
+    if (!matchedGridPreset || !isMatchedCustom || !activeOverlayPreset || !isActiveOverlayCustom) return;
+    try {
+      const layoutChoiceId = `custom:${matchedGridPreset.id}`;
+      const updated = addLayoutBindingToPreset(activeOverlayPreset, layoutChoiceId);
+      await saveCurrentPreset(updated);
+      flash(`已将「${activeOverlayPreset.name}」绑定到排版「${matchedGridPreset.name}」`);
+    } catch (err: any) {
+      alert(`绑定失败：${err?.message || '未知错误'}`);
     }
   };
 
@@ -470,57 +638,56 @@ export const LayoutTab: React.FC = () => {
           },
         ]
       : []),
-    {
-      key: 'ratio-all',
-      separatorBefore: true,
-      label: '当前比例设为整表统一',
-      onClick: () => {
-        applyCanvasRatioToAllRows(effectiveCanvasRatio);
-        flash(`已将 ${effectiveCanvasRatio} 设为整表统一比例`);
-      },
-    },
-    {
-      key: 'layout-all',
-      label: '布局与取景同步全表',
-      onClick: () => {
-        applyLayoutToAllRows(effectiveLayout, effectiveGridTree, activeRow);
-        flash(`已将布局与取景同步到全部 ${currentTab.rows.length} 行`);
-      },
-    },
   ];
 
-  const footer = (
+  const currentLayoutBrief =
+    effectiveLayout === 'grid' && matchedGridPreset
+      ? `${effectiveCanvasRatio} · ${matchedGridPreset.name}`
+      : effectiveLayout === 'split2' || effectiveLayout === 'split3'
+      ? `${effectiveCanvasRatio} · ${MODE_LABELS[effectiveLayout]} ${splitYPercent}%`
+      : `${effectiveCanvasRatio} · ${MODE_LABELS[effectiveLayout]}`;
+
+  const topBatchBar = (
     <>
-      <span className="ix-footer-note">{flashNote || '改动只作用于当前行'}</span>
+      <span
+        className="ix-footer-note"
+        style={{ color: flashNote ? 'var(--ix-ac-tx)' : 'var(--ix-tx2)' }}
+        title={flashNote || `当前：${currentLayoutBrief}（改动默认只影响当前行，点右侧按钮可批量应用到勾选行或全表）`}
+      >
+        {flashNote || currentLayoutBrief}
+      </span>
       <IxButton
+        variant={selectedRowIds.length > 0 ? 'active' : undefined}
+        title="将当前画布比例、排版模式与分界线/视窗参数批量应用到已勾选的任务行（不影响各行图层样式）"
         onClick={() => {
           if (selectedRowIds.length === 0) {
-            flash('请先勾选行');
+            flash('请先在左侧勾选要应用的任务行');
             return;
           }
           batchApplyToSelected(layoutPatch());
-          flash(`已同步到 ${selectedRowIds.length} 行`);
+          flash(`已应用布局到勾选的 ${selectedRowIds.length} 行`);
         }}
       >
-        同步到勾选 ({selectedRowIds.length})
+        应用到勾选 ({selectedRowIds.length})
       </IxButton>
       <IxButton
+        title={`将当前画布比例与排版参数应用到本表全部 ${currentTab.rows.length} 行（不影响各行图层样式）`}
         onClick={() => {
-          if (!confirm(`确认将当前排版与画幅参数同步到本表全部 ${currentTab.rows.length} 行？`)) {
+          if (!confirm(`确认将当前画布与排版参数应用到本表全部 ${currentTab.rows.length} 行？（不会改变各行图层模板）`)) {
             return;
           }
           applyPatchToTabRows(layoutPatch());
-          flash(`已同步到全部 ${currentTab.rows.length} 行`);
+          flash(`已应用布局到全部 ${currentTab.rows.length} 行`);
         }}
       >
-        同步到全表
+        应用到全表
       </IxButton>
-      <IxMenu items={footerMenuItems} up={true} />
+      <IxMenu items={footerMenuItems} up={false} />
     </>
   );
 
   return (
-    <IxPanel footer={footer}>
+    <IxPanel header={topBatchBar}>
       <IxSection
         id="canvas"
         title="画布"
@@ -604,6 +771,7 @@ export const LayoutTab: React.FC = () => {
             );
           })}
         </div>
+
       </IxSection>
 
       {(effectiveLayout === 'split2' || effectiveLayout === 'split3') && (
@@ -646,7 +814,13 @@ export const LayoutTab: React.FC = () => {
                 { value: 'top', label: '上' },
                 { value: 'bottom', label: '下' },
               ]}
-              onChange={(v) => updateRow(activeRow.id, { longPosition: v })}
+              onChange={(v) => {
+                if (v === longPos) return;
+                updateRow(activeRow.id, {
+                  longPosition: v,
+                  ...buildMirroredLayersPatch('v'),
+                });
+              }}
             />
           </IxRow>
           {effectiveLayout === 'split3' && (
@@ -688,68 +862,20 @@ export const LayoutTab: React.FC = () => {
           id="duet"
           title="对播"
           defaultOpen={true}
-          summary={`${duetSplitPercent}% · 高 ${duetWinH}`}
+          summary={`${duetSplitPercent}%${activeRow.duetSwapVideos ? ' · 已互换' : ''}`}
         >
           <IxRow label="左右互换">
             <IxSwitch
               checked={Boolean(activeRow.duetSwapVideos)}
-              onChange={(v) => updateRow(activeRow.id, { duetSwapVideos: v })}
+              onChange={(v) => {
+                if (v === Boolean(activeRow.duetSwapVideos)) return;
+                updateRow(activeRow.id, {
+                  duetSwapVideos: v,
+                  ...buildMirroredLayersPatch('h'),
+                });
+              }}
             />
           </IxRow>
-          <IxRow label="背景来源">
-            <IxSelect
-              value={duetBgSource}
-              options={[
-                { value: 'main', label: '跟随主视频（模糊）' },
-                { value: 'sub', label: '跟随副视频（模糊）' },
-                { value: 'color', label: '纯色背景' },
-              ]}
-              onChange={(v) =>
-                updateRow(
-                  activeRow.id,
-                  v === 'color'
-                    ? { duetBgSource: 'color', duetBgColor: activeRow.duetBgColor || '#000000' }
-                    : { duetBgSource: v as 'main' | 'sub' }
-                )
-              }
-            />
-          </IxRow>
-          {duetBgSource === 'color' && (
-            <>
-              <IxRow label="背景颜色">
-                <IxColor
-                  value={activeRow.duetBgColor || '#000000'}
-                  onChange={(c) => updateRow(activeRow.id, { duetBgColor: c })}
-                />
-              </IxRow>
-              <IxRow label="常用纯色">
-                <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                  {['#000000', '#ffffff', '#0f172a', '#1e3a8a', '#14532d', '#7f1d1d', '#f5f5f4'].map((hex) => {
-                    const currentColor = (activeRow.duetBgColor || '#000000').toLowerCase();
-                    const isActive = currentColor === hex.toLowerCase();
-                    return (
-                      <button
-                        key={hex}
-                        type="button"
-                        onClick={() => updateRow(activeRow.id, { duetBgColor: hex })}
-                        title={hex}
-                        style={{
-                          width: 20,
-                          height: 20,
-                          borderRadius: 4,
-                          padding: 0,
-                          background: hex,
-                          border: isActive ? '2px solid var(--ix-ac)' : '1px solid var(--ix-bd2)',
-                          boxShadow: isActive ? '0 0 0 1px rgba(56, 189, 248, 0.35)' : 'none',
-                          cursor: 'pointer',
-                        }}
-                      />
-                    );
-                  })}
-                </div>
-              </IxRow>
-            </>
-          )}
           <IxSlider
             label="分割位置"
             min={10}
@@ -764,44 +890,6 @@ export const LayoutTab: React.FC = () => {
               })
             }
           />
-          {effectiveCanvasRatio === '1:1' ? (
-            <IxNote>1:1 正方形全幅模式：左右视频已自动占满 1080×1080 画布</IxNote>
-          ) : (
-            <>
-              <IxSlider
-                label="视窗 Y"
-                min={0}
-                max={duetWinMaxY}
-                step={5}
-                unit="px"
-                value={duetWinY}
-                defaultValue={effectiveCanvasRatio === '4:5' ? 135 : 360}
-                onChange={(v) =>
-                  updateRow(activeRow.id, {
-                    duetWindowY: Math.max(0, Math.min(duetWinMaxY, Math.round(v))),
-                  })
-                }
-              />
-              <IxSlider
-                label="视窗高度"
-                min={200}
-                max={canvasH}
-                step={10}
-                unit="px"
-                value={Math.max(200, Math.min(canvasH, duetWinH))}
-                defaultValue={1080}
-                onChange={(v) => {
-                  const val = Math.min(canvasH, Math.max(200, Math.round(v)));
-                  const curY = activeRow.duetWindowY ?? 360;
-                  const maxY = Math.max(0, canvasH - val);
-                  updateRow(activeRow.id, {
-                    duetWindowH: val,
-                    duetWindowY: Math.min(curY, maxY),
-                  });
-                }}
-              />
-            </>
-          )}
         </IxSection>
       )}
 
@@ -918,27 +1006,44 @@ export const LayoutTab: React.FC = () => {
           id="grid"
           title="多格"
           defaultOpen={true}
-          summary={matchedGridPreset ? matchedGridPreset.name : `${gridCells.length} 格`}
+          summary={
+            matchedGridPreset
+              ? `${matchedGridPreset.name}${matchedGridPreset.canvasRatio ? ` · ${matchedGridPreset.canvasRatio}` : ''}`
+              : `${gridCells.length} 格`
+          }
         >
-          <IxRow label="预设模板">
+          <IxRow label="常用格型">
             <IxSelect
               value={matchedGridPreset?.id || ''}
               options={[
                 ...(matchedGridPreset
                   ? []
-                  : [{ value: '', label: `自定义 (${gridCells.length} 格)` }]),
+                  : [{ value: '', label: `当前手切 (${gridCells.length} 格)` }]),
                 ...BUILTIN_GRID_PRESETS.map((p) => ({ value: p.id, label: p.name })),
-                ...customPresets.map((cp) => ({
-                  value: cp.id,
-                  label: `[自定义] ${cp.name}`,
-                })),
+                ...customPresets.map((cp) => {
+                  const tags = [
+                    cp.canvasRatio || null,
+                    cp.windowEnabled ? '视窗' : null,
+                  ].filter(Boolean);
+                  return {
+                    value: cp.id,
+                    label: `[格型] ${cp.name}${tags.length > 0 ? ` (${tags.join('·')})` : ''}`,
+                  };
+                }),
               ]}
               onChange={(id) => {
                 const found = allGridPresets.find((p) => p.id === id);
                 if (found) {
-                  applyGridTree(found.tree);
+                  const patch = buildRowPatchFromGridPreset(found, {
+                    applyBoundRatio: true,
+                    fallbackRatio: effectiveCanvasRatio,
+                  });
+                  updateRow(activeRow.id, patch);
                   setLastCustomPresetId(found.isBuiltin ? null : found.id);
                   setConfirmDeleteId(null);
+                  if (found.canvasRatio && found.canvasRatio !== effectiveCanvasRatio) {
+                    flash(`已套用格型「${found.name}」（画幅 ${found.canvasRatio}）`);
+                  }
                 }
               }}
             />
@@ -946,7 +1051,21 @@ export const LayoutTab: React.FC = () => {
               <>
                 <IxButton
                   variant="icon"
-                  title={`重命名「${matchedGridPreset.name}」`}
+                  title={`更新常用格型「${matchedGridPreset.name}」（同步当前切割与视窗）`}
+                  onClick={() => {
+                    overwriteCustomGridPreset(
+                      matchedGridPreset.id,
+                      effectiveGridTree,
+                      currentGridPresetMeta()
+                    );
+                    flash(`已更新格型「${matchedGridPreset.name}」`);
+                  }}
+                >
+                  <RefreshCw size={12} />
+                </IxButton>
+                <IxButton
+                  variant="icon"
+                  title={`重命名格型「${matchedGridPreset.name}」`}
                   onClick={() => renameGridPreset(matchedGridPreset)}
                 >
                   <Pencil size={13} />
@@ -961,7 +1080,7 @@ export const LayoutTab: React.FC = () => {
                         setLastCustomPresetId(null);
                       }
                       setConfirmDeleteId(null);
-                      flash(`已删除预设「${matchedGridPreset.name}」`);
+                      flash(`已删除格型「${matchedGridPreset.name}」`);
                     }}
                   >
                     确认删
@@ -970,7 +1089,7 @@ export const LayoutTab: React.FC = () => {
                   <IxButton
                     variant="icon"
                     className="is-danger"
-                    title={`删除「${matchedGridPreset.name}」`}
+                    title={`删除格型「${matchedGridPreset.name}」`}
                     onClick={() => setConfirmDeleteId(matchedGridPreset.id)}
                   >
                     <Trash2 size={13} />
@@ -982,7 +1101,7 @@ export const LayoutTab: React.FC = () => {
                 <IxButton
                   variant="icon"
                   className={!matchedGridPreset ? 'is-active' : undefined}
-                  title={!matchedGridPreset ? '保存当前排版为新预设' : '另存为自定义预设'}
+                  title="存为常用格型（仅保存纯格子结构）"
                   onClick={handleSaveNewGridPreset}
                 >
                   <Save size={13} />
@@ -990,10 +1109,15 @@ export const LayoutTab: React.FC = () => {
                 {!matchedGridPreset && lastCustomPreset && (
                   <IxButton
                     variant="icon"
-                    title={`覆盖更新「${lastCustomPreset.name}」`}
+                    title={`覆盖更新常用格型「${lastCustomPreset.name}」`}
                     onClick={() => {
-                      overwriteCustomGridPreset(lastCustomPreset.id, effectiveGridTree);
-                      flash(`已覆盖更新预设「${lastCustomPreset.name}」`);
+                      overwriteCustomGridPreset(
+                        lastCustomPreset.id,
+                        effectiveGridTree,
+                        currentGridPresetMeta()
+                      );
+                      updateRow(activeRow.id, { gridPresetId: lastCustomPreset.id });
+                      flash(`已更新格型「${lastCustomPreset.name}」`);
                     }}
                   >
                     <RefreshCw size={12} />
@@ -1003,142 +1127,334 @@ export const LayoutTab: React.FC = () => {
             )}
           </IxRow>
 
+          {isMatchedCustom && matchedGridPreset && (
+            <IxRow label="绑定画幅">
+              <IxSegmented<string>
+                value={matchedGridPreset.canvasRatio || 'none'}
+                options={[
+                  { value: 'none', label: '不限' },
+                  { value: '9:16', label: '9:16' },
+                  { value: '4:5', label: '4:5' },
+                  { value: '1:1', label: '1:1' },
+                  { value: '16:9', label: '16:9' },
+                ]}
+                onChange={(val) => {
+                  const nextRatio = val === 'none' ? null : (val as CanvasRatio);
+                  updateCustomGridPresetMeta(matchedGridPreset.id, {
+                    canvasRatio: nextRatio,
+                  });
+                  if (nextRatio && nextRatio !== effectiveCanvasRatio) {
+                    handleCanvasRatioChange(nextRatio);
+                  }
+                  flash(
+                    nextRatio
+                      ? `格型「${matchedGridPreset.name}」已绑定 ${nextRatio} 画幅`
+                      : `格型「${matchedGridPreset.name}」已取消画幅绑定`
+                  );
+                }}
+              />
+            </IxRow>
+          )}
+
           <IxRow label="翻转">
             <IxButton
               style={{ flex: 1 }}
-              onClick={() => applyGridTree(flipGridTreeH(effectiveGridTree))}
+              onClick={() => applyGridTree(flipGridTreeH(effectiveGridTree), false, 'h')}
             >
               左右翻转
             </IxButton>
             <IxButton
               style={{ flex: 1 }}
-              onClick={() => applyGridTree(flipGridTreeV(effectiveGridTree))}
+              onClick={() => applyGridTree(flipGridTreeV(effectiveGridTree), false, 'v')}
             >
               上下翻转
             </IxButton>
           </IxRow>
+        </IxSection>
+      )}
 
-          <IxRow label="视窗模式">
-            <IxSwitch
-              checked={gridWinActive}
+      {(() => {
+        const isDirectDuetWin = effectiveLayout === 'duet' && effectiveCanvasRatio !== '1:1';
+        const isGridLayout = effectiveLayout === 'grid';
+        const winActive = isDirectDuetWin
+          ? duetWinH < canvasH
+          : isGridLayout
+          ? gridWinActive
+          : false;
+        const displayWinH = isDirectDuetWin
+          ? Math.max(200, Math.min(canvasH, duetWinH))
+          : isGridLayout && gridWinActive
+          ? gridWinH
+          : canvasH;
+        const displayWinMaxY = Math.max(0, canvasH - displayWinH);
+        const displayWinY = isDirectDuetWin
+          ? duetWinY
+          : isGridLayout && gridWinActive
+          ? gridWinY
+          : 0;
+        const effectiveWinBg = isDirectDuetWin
+          ? duetBgSource
+          : activeRow.duetBgSource === 'color'
+          ? 'color'
+          : 'main';
+
+        const applyWindowAdjust = (
+          nextY: number | null,
+          nextH: number | null,
+          bgPatch?: Partial<Row>
+        ) => {
+          if (isDirectDuetWin) {
+            if (nextH === null || nextH >= canvasH) {
+              updateRow(activeRow.id, {
+                duetWindowY: 0,
+                duetWindowH: canvasH,
+                ...bgPatch,
+              });
+            } else {
+              const clampedH = Math.max(200, Math.min(canvasH, Math.round(nextH / 2) * 2));
+              const clampedY = Math.max(
+                0,
+                Math.min(Math.max(0, canvasH - clampedH), Math.round((nextY ?? 0) / 2) * 2)
+              );
+              updateRow(activeRow.id, {
+                duetWindowY: clampedY,
+                duetWindowH: clampedH,
+                ...bgPatch,
+              });
+            }
+            return;
+          }
+
+          if (isGridLayout) {
+            if (nextH === null || nextH >= canvasH) {
+              updateRow(activeRow.id, {
+                gridWindowY: null,
+                gridWindowH: null,
+                ...bgPatch,
+              });
+            } else {
+              const clampedH = Math.max(200, Math.min(canvasH - 2, Math.round(nextH / 2) * 2));
+              const clampedY = Math.max(
+                0,
+                Math.min(Math.max(0, canvasH - clampedH), Math.round((nextY ?? 0) / 2) * 2)
+              );
+              updateRow(activeRow.id, {
+                gridWindowY: clampedY,
+                gridWindowH: clampedH,
+                ...bgPatch,
+              });
+            }
+            return;
+          }
+
+          // 单屏 / 双屏 / 三屏 / 小窗 / 1:1对播：开启留白时自动无损转为等价多格视窗
+          if (nextH !== null && nextH < canvasH) {
+            const clampedH = Math.max(200, Math.min(canvasH - 2, Math.round(nextH / 2) * 2));
+            const clampedY = Math.max(
+              0,
+              Math.min(Math.max(0, canvasH - clampedH), Math.round((nextY ?? 0) / 2) * 2)
+            );
+            const equivalentTree = buildGridTreeForLayout(effectiveLayout, {
+              splitY: splitYRatio,
+              longPosition: longPos,
+              duetSplitX: activeRow.duetSplitX,
+              duetSwapVideos: activeRow.duetSwapVideos,
+              pipSwapVideos: activeRow.pipSwapVideos,
+            });
+            updateRow(activeRow.id, {
+              layout: 'grid',
+              gridLayout: equivalentTree,
+              gridPresetId: null,
+              gridWindowY: clampedY,
+              gridWindowH: clampedH,
+              ...bgPatch,
+            });
+            flash('已转为等价多格视窗，支持自由调节留白并可保存为预设');
+          } else if (bgPatch) {
+            updateRow(activeRow.id, bgPatch);
+          }
+        };
+
+        const quickMarginH = defaultGridWin.h;
+
+        return (
+          <IxSection
+            id="window-frame"
+            title="视窗与留白"
+            defaultOpen={true}
+            summary={winActive ? `Y ${displayWinY} · 高 ${displayWinH}` : `全幅铺满 (${canvasH}px)`}
+          >
+            <IxRow label="视窗模式">
+              <IxSwitch
+                checked={winActive}
+                onChange={(v) => {
+                  if (v) {
+                    applyWindowAdjust(defaultGridWin.y, defaultGridWin.h);
+                  } else {
+                    applyWindowAdjust(null, null);
+                  }
+                }}
+              />
+              <span style={{ fontSize: 10.5, color: 'var(--ix-tx3)', marginLeft: 4 }}>
+                {winActive ? '上下留白可调' : '当前全幅铺满'}
+              </span>
+            </IxRow>
+
+            <IxSlider
+              label="视窗高度"
+              min={200}
+              max={canvasH}
+              step={10}
+              unit="px"
+              value={displayWinH}
+              defaultValue={defaultGridWin.h}
               onChange={(v) => {
-                if (v) {
-                  const h = Math.min(canvasH - 2, canvasW);
-                  updateRow(activeRow.id, {
-                    gridWindowH: h,
-                    gridWindowY: Math.max(0, Math.round((canvasH - h) / 2)),
-                  });
+                const val = Math.min(canvasH, Math.max(200, Math.round(v)));
+                if (val >= canvasH) {
+                  applyWindowAdjust(null, null);
                 } else {
-                  updateRow(activeRow.id, { gridWindowY: null, gridWindowH: null });
+                  const baseY = winActive ? displayWinY : Math.round((canvasH - val) / 2);
+                  applyWindowAdjust(Math.min(baseY, Math.max(0, canvasH - val)), val);
                 }
               }}
             />
-          </IxRow>
-          {gridWinActive ? (
-            <>
-              <IxSlider
-                label="视窗 Y"
-                min={0}
-                max={gridWinMaxY}
-                step={5}
-                unit="px"
-                value={gridWinY}
-                defaultValue={Math.round(gridWinMaxY / 2)}
+
+            <IxSlider
+              label="视窗 Y"
+              min={0}
+              max={winActive ? displayWinMaxY : Math.max(0, canvasH - quickMarginH)}
+              step={4}
+              unit="px"
+              value={winActive ? displayWinY : 0}
+              defaultValue={defaultGridWin.y}
+              onChange={(v) => {
+                const targetH = winActive ? displayWinH : quickMarginH;
+                const maxY = Math.max(0, canvasH - targetH);
+                applyWindowAdjust(Math.max(0, Math.min(maxY, Math.round(v))), targetH);
+              }}
+            />
+
+            <IxRow label="快捷留白">
+              {[
+                {
+                  label: '居中',
+                  onClick: () => {
+                    const h = winActive ? displayWinH : quickMarginH;
+                    applyWindowAdjust(Math.max(0, Math.round((canvasH - h) / 2)), h);
+                  },
+                },
+                {
+                  label: '留顶',
+                  onClick: () => {
+                    const h = winActive ? Math.min(displayWinH, canvasH - 120) : quickMarginH;
+                    const y = Math.min(
+                      Math.max(0, canvasH - h),
+                      Math.round((canvasH - h) * 0.72)
+                    );
+                    applyWindowAdjust(y, h);
+                  },
+                },
+                {
+                  label: '留底',
+                  onClick: () => {
+                    const h = winActive ? Math.min(displayWinH, canvasH - 120) : quickMarginH;
+                    const y = Math.min(
+                      Math.max(0, canvasH - h),
+                      Math.round((canvasH - h) * 0.22)
+                    );
+                    applyWindowAdjust(y, h);
+                  },
+                },
+                {
+                  label: '铺满',
+                  onClick: () => applyWindowAdjust(null, null),
+                },
+              ].map((btn) => (
+                <IxButton key={btn.label} style={{ flex: 1 }} onClick={btn.onClick}>
+                  {btn.label}
+                </IxButton>
+              ))}
+            </IxRow>
+
+            <IxRow label="留白背景">
+              <IxSelect
+                value={effectiveWinBg}
+                options={
+                  isDirectDuetWin
+                    ? [
+                        { value: 'main', label: '跟随主视频（模糊）' },
+                        { value: 'sub', label: '跟随副视频（模糊）' },
+                        { value: 'color', label: '纯色背景' },
+                      ]
+                    : [
+                        { value: 'main', label: '主视频（模糊）' },
+                        { value: 'color', label: '纯色背景' },
+                      ]
+                }
                 onChange={(v) =>
-                  updateRow(activeRow.id, {
-                    gridWindowY: Math.max(0, Math.min(gridWinMaxY, Math.round(v))),
-                    gridWindowH: gridWinH,
-                  })
+                  updateRow(
+                    activeRow.id,
+                    v === 'color'
+                      ? { duetBgSource: 'color', duetBgColor: activeRow.duetBgColor || '#000000' }
+                      : { duetBgSource: v as 'main' | 'sub' }
+                  )
                 }
               />
-              <IxSlider
-                label="视窗高度"
-                min={200}
-                max={canvasH - 2}
-                step={10}
-                unit="px"
-                value={Math.max(200, Math.min(canvasH - 2, gridWinH))}
-                defaultValue={Math.min(canvasH - 2, canvasW)}
-                onChange={(v) => {
-                  const val = Math.min(canvasH - 2, Math.max(200, Math.round(v)));
-                  updateRow(activeRow.id, {
-                    gridWindowH: val,
-                    gridWindowY: Math.min(gridWinY, Math.max(0, canvasH - val)),
-                  });
-                }}
-              />
-              <IxRow label="快捷位置">
-                {[
-                  {
-                    label: '居中',
-                    onClick: () =>
-                      updateRow(activeRow.id, {
-                        gridWindowY: Math.max(0, Math.round((canvasH - gridWinH) / 2)),
-                        gridWindowH: gridWinH,
-                      }),
-                  },
-                  {
-                    label: '留顶',
-                    onClick: () => {
-                      const h = Math.min(canvasH - 2, canvasH <= 1400 ? 880 : 1080);
-                      updateRow(activeRow.id, {
-                        gridWindowY: Math.min(Math.max(0, canvasH - h), canvasH <= 1400 ? 220 : 520),
-                        gridWindowH: h,
-                      });
-                    },
-                  },
-                  {
-                    label: '留底',
-                    onClick: () => {
-                      const h = Math.min(canvasH - 2, canvasH <= 1400 ? 880 : 1080);
-                      updateRow(activeRow.id, {
-                        gridWindowY: Math.min(Math.max(0, canvasH - h), canvasH <= 1400 ? 40 : 180),
-                        gridWindowH: h,
-                      });
-                    },
-                  },
-                  {
-                    label: '铺满',
-                    onClick: () =>
-                      updateRow(activeRow.id, { gridWindowY: null, gridWindowH: null }),
-                  },
-                ].map((btn) => (
-                  <IxButton key={btn.label} style={{ flex: 1 }} onClick={btn.onClick}>
-                    {btn.label}
-                  </IxButton>
-                ))}
-              </IxRow>
-              <IxRow label="视窗背景">
-                <IxSelect
-                  value={activeRow.duetBgSource === 'color' ? 'color' : 'main'}
-                  options={[
-                    { value: 'main', label: '主视频（模糊）' },
-                    { value: 'color', label: '纯色背景' },
-                  ]}
-                  onChange={(v) =>
-                    updateRow(
-                      activeRow.id,
-                      v === 'color'
-                        ? { duetBgSource: 'color', duetBgColor: activeRow.duetBgColor || '#000000' }
-                        : { duetBgSource: 'main' }
-                    )
-                  }
-                />
-              </IxRow>
-              {activeRow.duetBgSource === 'color' && (
+            </IxRow>
+
+            {effectiveWinBg === 'color' && (
+              <>
                 <IxRow label="背景颜色">
                   <IxColor
                     value={activeRow.duetBgColor || '#000000'}
                     onChange={(c) => updateRow(activeRow.id, { duetBgColor: c })}
                   />
                 </IxRow>
-              )}
-            </>
-          ) : (
-            <IxNote>多格铺满整张画布；开启视窗模式后多格只占中间一段（与对播视窗一致），上下为背景</IxNote>
-          )}
+                <IxRow label="常用纯色">
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                    {['#000000', '#ffffff', '#0f172a', '#1e3a8a', '#14532d', '#7f1d1d', '#f5f5f4'].map((hex) => {
+                      const currentColor = (activeRow.duetBgColor || '#000000').toLowerCase();
+                      const isActive = currentColor === hex.toLowerCase();
+                      return (
+                        <button
+                          key={hex}
+                          type="button"
+                          onClick={() => updateRow(activeRow.id, { duetBgColor: hex })}
+                          title={hex}
+                          style={{
+                            width: 20,
+                            height: 20,
+                            borderRadius: 4,
+                            padding: 0,
+                            background: hex,
+                            border: isActive ? '2px solid var(--ix-ac)' : '1px solid var(--ix-bd2)',
+                            boxShadow: isActive ? '0 0 0 1px rgba(56, 189, 248, 0.35)' : 'none',
+                            cursor: 'pointer',
+                          }}
+                        />
+                      );
+                    })}
+                  </div>
+                </IxRow>
+              </>
+            )}
 
-          <IxSubLabel>副视频槽位</IxSubLabel>
+            {!isGridLayout && !isDirectDuetWin && (
+              <IxNote>
+                拖动视窗高度或点「居中/留顶/留底」会自动无损转为多格视窗，支持自由留白与保存为自定义预设
+              </IxNote>
+            )}
+          </IxSection>
+        );
+      })()}
+
+      {effectiveLayout === 'grid' && (
+        <IxSection
+          id="grid-sub-slots"
+          title="副视频槽位"
+          defaultOpen={false}
+          summary={`${SUB_SLOTS.filter((s) => Boolean(activeRow[s.field])).length}/${SUB_SLOTS.length} 已填`}
+        >
           {SUB_SLOTS.map((slot) => {
             const val = activeRow[slot.field];
             return (
@@ -1199,6 +1515,260 @@ export const LayoutTab: React.FC = () => {
             </IxButton>
           </div>
         </IxSection>
+      )}
+      {saveGridDialog && (
+        <div
+          style={{
+            position: 'fixed',
+            inset: 0,
+            zIndex: 99999,
+            background: 'rgba(0, 0, 0, 0.72)',
+            backdropFilter: 'blur(4px)',
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            padding: 16,
+          }}
+          onClick={() => !saveGridDialog.busy && setSaveGridDialog(null)}
+        >
+          <div
+            onClick={(e) => e.stopPropagation()}
+            style={{
+              width: 440,
+              maxWidth: '94vw',
+              background: '#111525',
+              border: '1px solid #2a3450',
+              borderRadius: 10,
+              boxShadow: '0 24px 60px rgba(0, 0, 0, 0.75)',
+              color: '#e2e8f0',
+              overflow: 'hidden',
+              display: 'flex',
+              flexDirection: 'column',
+            }}
+          >
+            <div
+              style={{
+                padding: '12px 16px',
+                background: '#151a2e',
+                borderBottom: '1px solid #1e263d',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 7, fontSize: 13.5, fontWeight: 700, color: '#f8fafc' }}>
+                <Save size={15} color="#38bdf8" />
+                <span>保存多格排版（支持自动联动预设）</span>
+              </div>
+              <button
+                type="button"
+                onClick={() => !saveGridDialog.busy && setSaveGridDialog(null)}
+                style={{ background: 'transparent', border: 'none', color: '#94a3b8', cursor: 'pointer', padding: 3 }}
+              >
+                <X size={15} />
+              </button>
+            </div>
+
+            <div style={{ padding: '14px 16px', display: 'flex', flexDirection: 'column', gap: 12 }}>
+              <div>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 600, color: '#cbd5e1' }}>排版预设名称</span>
+                  <span style={{ fontSize: 10.5, color: '#7dd3fc' }}>
+                    自动记录 {effectiveCanvasRatio} · {gridWinActive ? '视窗留白' : '全幅铺满'}
+                  </span>
+                </div>
+                <input
+                  type="text"
+                  autoFocus
+                  value={saveGridDialog.layoutName}
+                  onChange={(e) => setSaveGridDialog({ ...saveGridDialog, layoutName: e.target.value })}
+                  onKeyDown={(e) => {
+                    if (e.key === 'Enter' && !e.nativeEvent.isComposing) void handleConfirmSaveNewGridPreset();
+                  }}
+                  placeholder="例如：1:1左2右1"
+                  style={{
+                    width: '100%',
+                    height: 32,
+                    padding: '0 10px',
+                    fontSize: 12,
+                    background: '#090d16',
+                    border: '1px solid #2b3856',
+                    borderRadius: 6,
+                    color: '#fff',
+                    boxSizing: 'border-box',
+                    outline: 'none',
+                  }}
+                />
+              </div>
+
+              <div
+                style={{
+                  background: '#0c1020',
+                  border: '1px solid #202a44',
+                  borderRadius: 8,
+                  padding: '10px 12px',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', gap: 5, fontSize: 11.5, fontWeight: 700, color: '#e0f2fe' }}>
+                  <Link2 size={13} color="#38bdf8" />
+                  <span>保存排版时自动联动图层预设</span>
+                </div>
+
+                {isActiveOverlayCustom && activeOverlayPreset && (
+                  <label
+                    style={{
+                      display: 'flex',
+                      alignItems: 'flex-start',
+                      gap: 7,
+                      fontSize: 11.5,
+                      color: saveGridDialog.linkMode === 'bindCurrent' ? '#f8fafc' : '#94a3b8',
+                      cursor: 'pointer',
+                    }}
+                  >
+                    <input
+                      type="radio"
+                      name="grid-link-mode"
+                      checked={saveGridDialog.linkMode === 'bindCurrent'}
+                      onChange={() => setSaveGridDialog({ ...saveGridDialog, linkMode: 'bindCurrent' })}
+                      style={{ marginTop: 2 }}
+                    />
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                      <span>
+                        自动绑定当前图层预设 <b style={{ color: '#7dd3fc' }}>「{activeOverlayPreset.name}」</b>
+                      </span>
+                      {saveGridDialog.linkMode === 'bindCurrent' && hasRowCustomLayers && (
+                        <label style={{ display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 10.5, color: '#fbbf24' }}>
+                          <input
+                            type="checkbox"
+                            checked={saveGridDialog.syncCanvasLayers}
+                            onChange={(e) =>
+                              setSaveGridDialog({ ...saveGridDialog, syncCanvasLayers: e.target.checked })
+                            }
+                          />
+                          <span>同时将当前画布上的图层改动保存到该预设</span>
+                        </label>
+                      )}
+                    </div>
+                  </label>
+                )}
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'flex-start',
+                    gap: 7,
+                    fontSize: 11.5,
+                    color: saveGridDialog.linkMode === 'saveNewPreset' ? '#f8fafc' : '#94a3b8',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="grid-link-mode"
+                    checked={saveGridDialog.linkMode === 'saveNewPreset'}
+                    onChange={() => setSaveGridDialog({ ...saveGridDialog, linkMode: 'saveNewPreset' })}
+                    style={{ marginTop: 2 }}
+                  />
+                  <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: 5 }}>
+                    <span>把当前画布图层另存为新预设，并直接绑定到此排版</span>
+                    {saveGridDialog.linkMode === 'saveNewPreset' && (
+                      <input
+                        type="text"
+                        value={saveGridDialog.newPresetName}
+                        onChange={(e) =>
+                          setSaveGridDialog({ ...saveGridDialog, newPresetName: e.target.value })
+                        }
+                        placeholder="新图层预设名称..."
+                        style={{
+                          width: '100%',
+                          height: 28,
+                          padding: '0 8px',
+                          fontSize: 11.5,
+                          background: '#080b14',
+                          border: '1px solid #2b3856',
+                          borderRadius: 5,
+                          color: '#fff',
+                          boxSizing: 'border-box',
+                          outline: 'none',
+                        }}
+                      />
+                    )}
+                  </div>
+                </label>
+
+                <label
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 7,
+                    fontSize: 11.5,
+                    color: saveGridDialog.linkMode === 'none' ? '#f8fafc' : '#94a3b8',
+                    cursor: 'pointer',
+                  }}
+                >
+                  <input
+                    type="radio"
+                    name="grid-link-mode"
+                    checked={saveGridDialog.linkMode === 'none'}
+                    onChange={() => setSaveGridDialog({ ...saveGridDialog, linkMode: 'none' })}
+                  />
+                  <span>仅保存排版（稍后在预设画廊里勾选适用模板）</span>
+                </label>
+              </div>
+            </div>
+
+            <div
+              style={{
+                padding: '10px 16px',
+                background: '#151a2e',
+                borderTop: '1px solid #1e263d',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'flex-end',
+                gap: 8,
+              }}
+            >
+              <button
+                type="button"
+                disabled={saveGridDialog.busy}
+                onClick={() => setSaveGridDialog(null)}
+                style={{
+                  height: 28,
+                  padding: '0 12px',
+                  borderRadius: 5,
+                  border: '1px solid #2a3450',
+                  background: 'transparent',
+                  color: '#94a3b8',
+                  fontSize: 11.5,
+                  cursor: 'pointer',
+                }}
+              >
+                取消
+              </button>
+              <button
+                type="button"
+                disabled={saveGridDialog.busy}
+                onClick={() => void handleConfirmSaveNewGridPreset()}
+                style={{
+                  height: 28,
+                  padding: '0 14px',
+                  borderRadius: 5,
+                  border: 'none',
+                  background: '#2563eb',
+                  color: '#fff',
+                  fontSize: 11.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+              >
+                {saveGridDialog.busy ? '保存中…' : '确认保存'}
+              </button>
+            </div>
+          </div>
+        </div>
       )}
     </IxPanel>
   );

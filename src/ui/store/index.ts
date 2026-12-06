@@ -1,7 +1,7 @@
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
 import { nanoid } from 'nanoid';
-import { Project, Preset, Row, MediaInfo, MediaLayer, Layer, ProjectDefaults, WatermarkItem, TabLayout, CanvasRatio, GridNode, GridPreset, TabRandomAssignConfig, TabMountedFolder, LayerGroupTemplate } from '../../shared/types.js';
+import { Project, Preset, Row, MediaInfo, MediaLayer, Layer, ProjectDefaults, WatermarkItem, TabLayout, CanvasRatio, GridNode, GridPreset, PhoneGroupPreset, TabRandomAssignConfig, TabMountedFolder, LayerGroupTemplate } from '../../shared/types.js';
 import { batchReplaceOverlayMediaInRows, cloneBatchTab, getRowLayers } from '../../shared/row-layers.js';
 import { cloneLayersForInsert } from '../../shared/layer-groups.js';
 import { BUILTIN_PRESETS, createDefaultProject, createEmptyRow, DEFAULT_WATERMARKS, isBuiltinPreset } from '../../shared/defaults.js';
@@ -11,11 +11,69 @@ import { AssignMode, planColumnAssign, shuffleArray } from '../../shared/assign.
 import { getRequiredSubVideoSlots, SubVideoSlotKey, ALL_SUB_SLOTS } from '../../shared/batch-assign.js';
 import { parseTemplateFile, TextStyleTemplate } from '../../shared/templates.js';
 import { parseRangeString } from '../../shared/range.js';
-import { cleanTitleFromFilename, ensureQuestionPunctuation, hasRawFilenameArtifacts, sanitizeFilename } from '../../shared/naming.js';
+import {
+  cleanTitleFromFilename,
+  ensureQuestionPunctuation,
+  hasRawFilenameArtifacts,
+  sanitizeFilename,
+  shouldApplyImportTitle,
+  type ImportTitleRule,
+} from '../../shared/naming.js';
+import {
+  computeExportPreviewBaseNames,
+  loadExportNamingConfig,
+  loadImportTitleRule,
+} from '../utils/namingPrefs.js';
 import { executeFindReplace, FindReplaceOptions } from '../../shared/find-replace.js';
 import { EditHistory, isMeaningfulChange } from './history.js';
+import { groupLooseFilesByDir, resolvePrimaryFolderPath } from '../../shared/media-pool.js';
 
 export const MEDIA_COLUMNS = ['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'];
+
+const PHONE_GROUP_ORDER_KEY = 'split-studio:phone-group-order';
+
+function writeLocalPhoneGroupOrder(ids: string[]): void {
+  try {
+    if (typeof window !== 'undefined' && window.localStorage) {
+      window.localStorage.setItem(PHONE_GROUP_ORDER_KEY, JSON.stringify(ids));
+    }
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
+function readLocalPhoneGroupOrder(): string[] {
+  try {
+    if (typeof window === 'undefined' || !window.localStorage) return [];
+    const raw = window.localStorage.getItem(PHONE_GROUP_ORDER_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === 'string') : [];
+  } catch {
+    return [];
+  }
+}
+
+function sortPhoneGroupsWithLocalFallback(list: PhoneGroupPreset[]): PhoneGroupPreset[] {
+  const hasExplicitServerOrder = list.some((g) => typeof g.sortOrder === 'number' && Number.isFinite(g.sortOrder));
+  if (hasExplicitServerOrder) {
+    return [...list].sort((a, b) => {
+      const oa = typeof a.sortOrder === 'number' && Number.isFinite(a.sortOrder) ? a.sortOrder : Number.MAX_SAFE_INTEGER;
+      const ob = typeof b.sortOrder === 'number' && Number.isFinite(b.sortOrder) ? b.sortOrder : Number.MAX_SAFE_INTEGER;
+      if (oa !== ob) return oa - ob;
+      return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+    });
+  }
+  const savedOrder = readLocalPhoneGroupOrder();
+  if (savedOrder.length === 0) return list;
+  const rank = new Map(savedOrder.map((id, idx) => [id, idx]));
+  return [...list].sort((a, b) => {
+    const ra = rank.get(a.id) ?? Number.MAX_SAFE_INTEGER;
+    const rb = rank.get(b.id) ?? Number.MAX_SAFE_INTEGER;
+    if (ra !== rb) return ra - rb;
+    return (b.updatedAt || '').localeCompare(a.updatedAt || '');
+  });
+}
 
 export interface AssignOptions {
   mode?: AssignMode;
@@ -33,6 +91,7 @@ export interface PromptOptions {
   defaultValue?: string;
   placeholder?: string;
   confirmText?: string;
+  allowEmpty?: boolean;
 }
 
 export interface PromptModalState {
@@ -41,6 +100,7 @@ export interface PromptModalState {
   defaultValue: string;
   placeholder?: string;
   confirmText?: string;
+  allowEmpty?: boolean;
   onConfirm: (val: string) => void;
   onCancel?: () => void;
 }
@@ -155,10 +215,43 @@ interface AppStore {
   setTabCanvasRatio: (id: string, canvasRatio: CanvasRatio) => void;
   applyLayoutToAllRows: (layout: TabLayout, gridLayout?: GridNode | null, syncFramingFromRow?: Row | null) => void;
   applyCanvasRatioToAllRows: (canvasRatio: CanvasRatio) => void;
-  saveCustomGridPreset: (name: string, tree: GridNode) => void;
+  saveCustomGridPreset: (
+    name: string,
+    tree: GridNode,
+    meta?: {
+      canvasRatio?: CanvasRatio | null;
+      windowEnabled?: boolean;
+      windowY?: number | null;
+      windowH?: number | null;
+      bgSource?: 'main' | 'color' | null;
+      bgColor?: string | null;
+    }
+  ) => GridPreset;
   deleteCustomGridPreset: (id: string) => void;
   renameCustomGridPreset: (id: string, name: string) => void;
-  overwriteCustomGridPreset: (id: string, tree: GridNode) => void;
+  overwriteCustomGridPreset: (
+    id: string,
+    tree: GridNode,
+    meta?: {
+      canvasRatio?: CanvasRatio | null;
+      windowEnabled?: boolean;
+      windowY?: number | null;
+      windowH?: number | null;
+      bgSource?: 'main' | 'color' | null;
+      bgColor?: string | null;
+    }
+  ) => void;
+  updateCustomGridPresetMeta: (
+    id: string,
+    meta: {
+      canvasRatio?: CanvasRatio | null;
+      windowEnabled?: boolean;
+      windowY?: number | null;
+      windowH?: number | null;
+      bgSource?: 'main' | 'color' | null;
+      bgColor?: string | null;
+    }
+  ) => void;
   distributeFolderToMultiShorts: (files: string[], randomOrder?: boolean) => void;
   renameTab: (id: string, name: string) => void;
   deleteTab: (id: string) => void;
@@ -168,6 +261,10 @@ interface AppStore {
 
   // 行操作
   addRow: (inheritCurrent?: boolean) => void;
+  addRows: (
+    count: number,
+    options?: { inheritCurrent?: boolean; position?: 'end' | 'after' }
+  ) => string[];
   deleteRows: (ids: string[]) => void;
   duplicateRow: (id: string) => void;
   reorderRow: (sourceIndex: number, targetIndex: number) => void;
@@ -209,6 +306,8 @@ interface AppStore {
   clearColumn: (colKey: string) => void;
   /** 从1号视频重新提取标题文案（支持针对指定行/选中行/全部行） */
   reextractTitlesFromLongVideo: (rowIds?: string[] | null) => number;
+  /** 按当前导出命名规则一键将预览文件名填入「导出命名」列，便于逐行手工微调 */
+  fillExportNamesFromRule: (rowIds?: string[] | null) => number;
   /** 批量为标题文案智能补全问号与子句标点（支持指定行/选中行/全部行） */
   batchSmartPunctuateTitles: (rowIds?: string[] | null) => number;
   // 选择与聚焦 (VideoKit 极速选中机制)
@@ -249,6 +348,12 @@ interface AppStore {
   /** 全局自定义画面布局模板（跨所有工程共享） */
   customGridPresets: GridPreset[];
   reloadGridPresets: () => Promise<void>;
+  /** 全局常用号码组库（跨所有工程共享，支持批量配发与多号轮配） */
+  phoneGroups: PhoneGroupPreset[];
+  reloadPhoneGroups: () => Promise<void>;
+  savePhoneGroup: (group: PhoneGroupPreset) => Promise<PhoneGroupPreset>;
+  deletePhoneGroup: (id: string) => Promise<void>;
+  reorderPhoneGroups: (orderedIds: string[]) => Promise<void>;
   appendLayerGroupToRows: (rowIds: string[], tpl: LayerGroupTemplate) => number;
   /** 跨任务图层剪贴板（支持单个覆层或整组覆层在任意任务间原位复制粘贴） */
   layerClipboard: {
@@ -315,15 +420,35 @@ function syncCustomTitleLayersFromTitle(row: Row, nextTitle: string): void {
   }
 }
 
-/** 更换主视频 (longVideo) 时统一同步：重置时长 + 从新文件名提取标题、安全导出名并同步自定义标题卡 */
-export function applyLongVideoReplacement(row: Row, nextLongVideo: string): void {
+/** 更换主视频 (longVideo) 时按导入规则同步：重置时长 + 按开关/覆盖策略提取封面标题 + 仅同步非手工锁定的旧自动导出名 */
+export function applyLongVideoReplacement(
+  row: Row,
+  nextLongVideo: string,
+  importRule?: Partial<ImportTitleRule> | null
+): void {
+  const prevLong = row.longVideo || '';
+  const prevTitle = (row.texts?.title || '').trim();
+  const prevExport = (row.exportName || '').trim();
+  const prevFromVideo = prevLong ? cleanTitleFromFilename(prevLong, importRule) : '';
+  const exportWasAutoCopied = Boolean(
+    prevExport &&
+      (prevExport === prevTitle ||
+        prevExport === sanitizeFilename(prevTitle) ||
+        (prevFromVideo &&
+          (prevExport === prevFromVideo || prevExport === sanitizeFilename(prevFromVideo))))
+  );
+
   row.longVideo = nextLongVideo;
   row.duration = null;
   if (!nextLongVideo) return;
+  if (!shouldApplyImportTitle(importRule, prevTitle)) return;
+
   const base = nextLongVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
-  const clean = cleanTitleFromFilename(nextLongVideo) || base;
+  const clean = cleanTitleFromFilename(nextLongVideo, importRule) || base;
   if (!clean) return;
-  row.exportName = sanitizeFilename(clean);
+  if (exportWasAutoCopied) {
+    row.exportName = sanitizeFilename(clean);
+  }
   row.texts = { ...row.texts, title: clean };
   syncCustomTitleLayersFromTitle(row, clean);
 }
@@ -349,6 +474,7 @@ export const useStore = create<AppStore>()(
     textStyles: [],
     layerGroups: [],
     customGridPresets: [],
+    phoneGroups: [],
     layerClipboard: null,
     probeMap: {},
     probingPaths: {},
@@ -471,6 +597,7 @@ export const useStore = create<AppStore>()(
             defaultValue: options.defaultValue || '',
             placeholder: options.placeholder || '',
             confirmText: options.confirmText,
+            allowEmpty: options.allowEmpty,
             onConfirm: (val) => {
               resolve(val);
             },
@@ -517,43 +644,45 @@ export const useStore = create<AppStore>()(
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === activeTabId) || state.project.tabs[0];
         if (!tab) return;
+        const importRule = loadImportTitleRule(state.settings);
 
         if (mode === 'applyall') {
           const file = files[0];
           tab.rows.forEach((r) => {
             if (isAudio) r.bgm = file;
-            else r.longVideo = file;
+            else applyLongVideoReplacement(r, file, importRule);
           });
         } else if (mode === 'append') {
           files.forEach((file) => {
             const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '任务';
-            const cleanTitle = cleanTitleFromFilename(file) || baseName;
+            const autoTitle = importRule.enabled
+              ? cleanTitleFromFilename(file, importRule) || baseName
+              : '';
             const newRow = createEmptyRow(
               isAudio
-                ? { bgm: file, exportName: baseName }
-                : { longVideo: file, exportName: cleanTitle, texts: { title: cleanTitle } }
+                ? { bgm: file }
+                : { longVideo: file, exportName: '', texts: autoTitle ? { title: autoTitle } : {} }
             );
             tab.rows.push(newRow);
           });
         } else if (mode === 'overwrite') {
           files.forEach((file, idx) => {
             const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '任务';
-            const cleanTitle = cleanTitleFromFilename(file) || baseName;
+            const autoTitle = importRule.enabled
+              ? cleanTitleFromFilename(file, importRule) || baseName
+              : '';
             if (idx < tab.rows.length) {
               const r = tab.rows[idx];
               if (isAudio) {
                 r.bgm = file;
               } else {
-                r.longVideo = file;
-                r.duration = null;
-                r.exportName = cleanTitle;
-                r.texts.title = cleanTitle;
+                applyLongVideoReplacement(r, file, importRule);
               }
             } else {
               const newRow = createEmptyRow(
                 isAudio
-                  ? { bgm: file, exportName: baseName }
-                  : { longVideo: file, exportName: cleanTitle, texts: { title: cleanTitle } }
+                  ? { bgm: file }
+                  : { longVideo: file, exportName: '', texts: autoTitle ? { title: autoTitle } : {} }
               );
               tab.rows.push(newRow);
             }
@@ -562,7 +691,9 @@ export const useStore = create<AppStore>()(
           let targetIdx = 0;
           files.forEach((file) => {
             const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '任务';
-            const cleanTitle = cleanTitleFromFilename(file) || baseName;
+            const autoTitle = importRule.enabled
+              ? cleanTitleFromFilename(file, importRule) || baseName
+              : '';
             while (targetIdx < tab.rows.length) {
               const r = tab.rows[targetIdx];
               const isOccupied = isAudio ? !!r.bgm : !!r.longVideo;
@@ -574,17 +705,14 @@ export const useStore = create<AppStore>()(
               if (isAudio) {
                 r.bgm = file;
               } else {
-                r.longVideo = file;
-                r.duration = null;
-                r.exportName = cleanTitle;
-                r.texts.title = cleanTitle;
+                applyLongVideoReplacement(r, file, importRule);
               }
               targetIdx++;
             } else {
               const newRow = createEmptyRow(
                 isAudio
-                  ? { bgm: file, exportName: baseName }
-                  : { longVideo: file, exportName: cleanTitle, texts: { title: cleanTitle } }
+                  ? { bgm: file }
+                  : { longVideo: file, exportName: '', texts: autoTitle ? { title: autoTitle } : {} }
               );
               tab.rows.push(newRow);
               targetIdx++;
@@ -598,13 +726,7 @@ export const useStore = create<AppStore>()(
         } else if (mode === 'as_long') {
           tab.rows.forEach((r, idx) => {
             if (idx < files.length) {
-              const file = files[idx];
-              const baseName = file.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '任务';
-              const cleanTitle = cleanTitleFromFilename(file) || baseName;
-              r.longVideo = file;
-              r.duration = null;
-              r.exportName = cleanTitle;
-              r.texts.title = cleanTitle;
+              applyLongVideoReplacement(r, files[idx], importRule);
             }
           });
         } else if (mode === 'as_audio') {
@@ -630,13 +752,14 @@ export const useStore = create<AppStore>()(
       if (initInFlight) return initInFlight;
       initInFlight = (async () => {
       try {
-        const [settings, presetList, projectList, styleList, groupList, gridPresetList] = await Promise.all([
+        const [settings, presetList, projectList, styleList, groupList, gridPresetList, phoneGroupList] = await Promise.all([
           api.fetchSettings(),
           api.fetchPresets(),
           api.fetchProjects(),
           api.fetchTextStyles().catch(() => [] as TextStyleTemplate[]),
           api.fetchLayerGroups().catch(() => [] as LayerGroupTemplate[]),
           api.fetchGridPresets().catch(() => [] as GridPreset[]),
+          api.fetchPhoneGroups().catch(() => [] as PhoneGroupPreset[]),
         ]);
 
         set((state) => {
@@ -647,6 +770,7 @@ export const useStore = create<AppStore>()(
           state.textStyles = styleList;
           state.layerGroups = groupList;
           state.customGridPresets = gridPresetList;
+          state.phoneGroups = sortPhoneGroupsWithLocalFallback(phoneGroupList);
         });
 
         // 优先载入上次处于活跃状态的项目，或最新修改的项目
@@ -890,7 +1014,9 @@ export const useStore = create<AppStore>()(
       const { updatedRows, count, affectedRows } = executeFindReplace(
         currentTab.rows,
         options,
-        state.selectedRowIds
+        state.selectedRowIds,
+        state.presets,
+        state.project.defaults.presetId
       );
 
       if (count > 0) {
@@ -1155,12 +1281,91 @@ export const useStore = create<AppStore>()(
       }
     },
 
-    saveCustomGridPreset: (name, tree) => {
+    reloadPhoneGroups: async () => {
+      try {
+        const list = await api.fetchPhoneGroups();
+        set((state) => {
+          state.phoneGroups = sortPhoneGroupsWithLocalFallback(list);
+        });
+      } catch (err) {
+        console.error('Reload phone groups failed:', err);
+      }
+    },
+
+    savePhoneGroup: async (group) => {
+      const saved = await api.savePhoneGroup(group.id, group);
+      let nextOrderIds: string[] = [];
+      set((state) => {
+        const idx = state.phoneGroups.findIndex((g) => g.id === saved.id);
+        if (idx >= 0) {
+          const existing = state.phoneGroups[idx];
+          state.phoneGroups[idx] = {
+            ...saved,
+            ...(saved.sortOrder === undefined && existing.sortOrder !== undefined
+              ? { sortOrder: existing.sortOrder }
+              : {}),
+          };
+        } else {
+          state.phoneGroups = [saved, ...state.phoneGroups];
+        }
+        nextOrderIds = state.phoneGroups.map((g) => g.id);
+      });
+      writeLocalPhoneGroupOrder(nextOrderIds);
+      return saved;
+    },
+
+    deletePhoneGroup: async (id) => {
+      await api.deletePhoneGroup(id);
+      let nextOrderIds: string[] = [];
+      set((state) => {
+        state.phoneGroups = state.phoneGroups.filter((g) => g.id !== id);
+        nextOrderIds = state.phoneGroups.map((g) => g.id);
+      });
+      writeLocalPhoneGroupOrder(nextOrderIds);
+    },
+
+    reorderPhoneGroups: async (orderedIds) => {
+      let finalIds: string[] = [];
+      set((state) => {
+        const map = new Map(state.phoneGroups.map((g) => [g.id, g]));
+        const nextList: PhoneGroupPreset[] = [];
+        orderedIds.forEach((id) => {
+          const item = map.get(id);
+          if (item) {
+            nextList.push({ ...item, sortOrder: nextList.length });
+            map.delete(id);
+          }
+        });
+        for (const rest of map.values()) {
+          nextList.push({ ...rest, sortOrder: nextList.length });
+        }
+        state.phoneGroups = nextList;
+        finalIds = nextList.map((g) => g.id);
+      });
+      writeLocalPhoneGroupOrder(finalIds);
+      try {
+        await api.reorderPhoneGroups(finalIds);
+      } catch {
+        // 兼容旧版未重启后端的 404 情况：本地已持久化顺序
+      }
+    },
+
+    saveCustomGridPreset: (name, tree, meta) => {
       const preset: GridPreset = {
         id: `grid-custom-${nanoid(6)}`,
         name: name.trim() || '自定义切割版式',
         tree: JSON.parse(JSON.stringify(tree)),
         isBuiltin: false,
+        canvasRatio: meta?.canvasRatio ?? null,
+        ...(meta?.windowEnabled !== undefined ? { windowEnabled: meta.windowEnabled } : {}),
+        ...(meta?.windowEnabled
+          ? {
+              windowY: meta.windowY ?? null,
+              windowH: meta.windowH ?? null,
+              bgSource: meta.bgSource ?? 'main',
+              ...(meta.bgSource === 'color' ? { bgColor: meta.bgColor || '#000000' } : {}),
+            }
+          : { windowY: null, windowH: null }),
       };
       set((state) => {
         state.customGridPresets = [
@@ -1179,6 +1384,7 @@ export const useStore = create<AppStore>()(
         console.error('Save global grid preset failed:', err);
       });
       scheduleAutoSave(get().saveProjectNow);
+      return preset;
     },
 
     deleteCustomGridPreset: (id) => {
@@ -1218,24 +1424,79 @@ export const useStore = create<AppStore>()(
       scheduleAutoSave(get().saveProjectNow);
     },
 
-    overwriteCustomGridPreset: (id, tree) => {
+    overwriteCustomGridPreset: (id, tree, meta) => {
       const clonedTree = JSON.parse(JSON.stringify(tree));
       let updatedPreset: GridPreset | null = null;
+      const applyMeta = (target: GridPreset) => {
+        target.tree = JSON.parse(JSON.stringify(clonedTree));
+        if (meta) {
+          if ('canvasRatio' in meta) target.canvasRatio = meta.canvasRatio ?? null;
+          if (meta.windowEnabled !== undefined) {
+            target.windowEnabled = meta.windowEnabled;
+            if (meta.windowEnabled) {
+              target.windowY = meta.windowY ?? null;
+              target.windowH = meta.windowH ?? null;
+              target.bgSource = meta.bgSource ?? 'main';
+              target.bgColor = meta.bgSource === 'color' ? meta.bgColor || '#000000' : null;
+            } else {
+              target.windowY = null;
+              target.windowH = null;
+            }
+          }
+        }
+      };
       set((state) => {
         const gTarget = state.customGridPresets.find((p) => p.id === id);
         if (gTarget) {
-          gTarget.tree = JSON.parse(JSON.stringify(clonedTree));
+          applyMeta(gTarget);
           updatedPreset = JSON.parse(JSON.stringify(gTarget));
         }
         const pTarget = state.project.customGridPresets?.find((p) => p.id === id);
         if (pTarget) {
-          pTarget.tree = JSON.parse(JSON.stringify(clonedTree));
+          applyMeta(pTarget);
           if (!updatedPreset) updatedPreset = JSON.parse(JSON.stringify(pTarget));
         }
       });
       if (updatedPreset) {
         void api.saveGridPreset(id, updatedPreset).catch((err) => {
           console.error('Overwrite global grid preset failed:', err);
+        });
+      }
+      scheduleAutoSave(get().saveProjectNow);
+    },
+
+    updateCustomGridPresetMeta: (id, meta) => {
+      let updatedPreset: GridPreset | null = null;
+      const applyMeta = (target: GridPreset) => {
+        if ('canvasRatio' in meta) target.canvasRatio = meta.canvasRatio ?? null;
+        if (meta.windowEnabled !== undefined) {
+          target.windowEnabled = meta.windowEnabled;
+          if (meta.windowEnabled) {
+            target.windowY = meta.windowY ?? null;
+            target.windowH = meta.windowH ?? null;
+            if ('bgSource' in meta) target.bgSource = meta.bgSource ?? 'main';
+            if ('bgColor' in meta) target.bgColor = meta.bgColor ?? null;
+          } else {
+            target.windowY = null;
+            target.windowH = null;
+          }
+        }
+      };
+      set((state) => {
+        const gTarget = state.customGridPresets.find((p) => p.id === id);
+        if (gTarget) {
+          applyMeta(gTarget);
+          updatedPreset = JSON.parse(JSON.stringify(gTarget));
+        }
+        const pTarget = state.project.customGridPresets?.find((p) => p.id === id);
+        if (pTarget) {
+          applyMeta(pTarget);
+          if (!updatedPreset) updatedPreset = JSON.parse(JSON.stringify(pTarget));
+        }
+      });
+      if (updatedPreset) {
+        void api.saveGridPreset(id, updatedPreset).catch((err) => {
+          console.error('Update global grid preset meta failed:', err);
         });
       }
       scheduleAutoSave(get().saveProjectNow);
@@ -1295,6 +1556,7 @@ export const useStore = create<AppStore>()(
     },
 
     deleteTab: (id) => {
+      editHistory.breakCoalescing();
       set((state) => {
         if (state.project.tabs.length <= 1) return;
         state.project.tabs = state.project.tabs.filter((t) => t.id !== id);
@@ -1304,6 +1566,7 @@ export const useStore = create<AppStore>()(
           state.activeRowId = state.project.tabs[0].rows[0]?.id || null;
         }
       });
+      editHistory.breakCoalescing();
       scheduleAutoSave(get().saveProjectNow);
     },
 
@@ -1380,67 +1643,104 @@ export const useStore = create<AppStore>()(
     },
 
     addRow: (inheritCurrent = true) => {
+      get().addRows(1, { inheritCurrent, position: 'end' });
+    },
+
+    addRows: (count, options) => {
+      const safeCount = Math.max(1, Math.min(500, Math.floor(Number(count) || 1)));
+      const inheritCurrent = options?.inheritCurrent !== false;
+      const position = options?.position === 'after' ? 'after' : 'end';
       const { activeRowId, activeTabId, project } = get();
       const currentTab = project.tabs.find((t) => t.id === activeTabId);
       const activeRow = currentTab?.rows.find((r) => r.id === activeRowId);
 
-      const overrides: Partial<Row> = {};
-      if (inheritCurrent && activeRow) {
-        overrides.presetId = activeRow.presetId;
-        overrides.longPosition = activeRow.longPosition;
-        overrides.splitY = activeRow.splitY;
-        overrides.splitFeather = activeRow.splitFeather;
-        overrides.longFraming = { ...activeRow.longFraming };
-        overrides.shortFraming = { ...activeRow.shortFraming };
-        overrides.longVolume = activeRow.longVolume;
-        overrides.shortVolume = activeRow.shortVolume;
-        overrides.bgmVolume = activeRow.bgmVolume;
-        overrides.layout = activeRow.layout;
-        overrides.canvasRatio = activeRow.canvasRatio;
-        overrides.gridLayout = activeRow.gridLayout ? JSON.parse(JSON.stringify(activeRow.gridLayout)) : null;
-        overrides.pipX = activeRow.pipX;
-        overrides.pipY = activeRow.pipY;
-        overrides.pipW = activeRow.pipW;
-        overrides.pipH = activeRow.pipH;
-        overrides.pipBorderWidth = activeRow.pipBorderWidth;
-        overrides.pipBorderColor = activeRow.pipBorderColor;
-        overrides.pipSwapVideos = activeRow.pipSwapVideos;
-        overrides.introStage = activeRow.introStage;
-        overrides.outroStage = activeRow.outroStage;
-        overrides.stageFramingSync = activeRow.stageFramingSync;
-        overrides.stageTransition = activeRow.stageTransition;
-        overrides.stageTransDuration = activeRow.stageTransDuration;
-      }
+      const buildOverrides = (): Partial<Row> => {
+        if (!inheritCurrent || !activeRow) return {};
+        return {
+          presetId: activeRow.presetId,
+          longPosition: activeRow.longPosition,
+          splitY: activeRow.splitY,
+          splitFeather: activeRow.splitFeather,
+          longFraming: { ...activeRow.longFraming },
+          shortFraming: { ...activeRow.shortFraming },
+          ...(activeRow.shortRightFraming ? { shortRightFraming: { ...activeRow.shortRightFraming } } : {}),
+          ...(activeRow.short3Framing ? { short3Framing: { ...activeRow.short3Framing } } : {}),
+          ...(activeRow.short4Framing ? { short4Framing: { ...activeRow.short4Framing } } : {}),
+          ...(activeRow.short5Framing ? { short5Framing: { ...activeRow.short5Framing } } : {}),
+          longVolume: activeRow.longVolume,
+          shortVolume: activeRow.shortVolume,
+          bgmVolume: activeRow.bgmVolume,
+          layout: activeRow.layout,
+          canvasRatio: activeRow.canvasRatio,
+          gridLayout: activeRow.gridLayout ? JSON.parse(JSON.stringify(activeRow.gridLayout)) : null,
+          ...(activeRow.gridPresetId !== undefined ? { gridPresetId: activeRow.gridPresetId } : {}),
+          ...(activeRow.gridWindowY !== undefined ? { gridWindowY: activeRow.gridWindowY } : {}),
+          ...(activeRow.gridWindowH !== undefined ? { gridWindowH: activeRow.gridWindowH } : {}),
+          pipX: activeRow.pipX,
+          pipY: activeRow.pipY,
+          pipW: activeRow.pipW,
+          pipH: activeRow.pipH,
+          pipBorderWidth: activeRow.pipBorderWidth,
+          pipBorderColor: activeRow.pipBorderColor,
+          pipSwapVideos: activeRow.pipSwapVideos,
+          introStage: activeRow.introStage,
+          outroStage: activeRow.outroStage,
+          stageFramingSync: activeRow.stageFramingSync,
+          stageTransition: activeRow.stageTransition,
+          stageTransDuration: activeRow.stageTransDuration,
+        };
+      };
 
-      const newRow = createEmptyRow(overrides);
+      const newRows: Row[] = Array.from({ length: safeCount }, () => createEmptyRow(buildOverrides()));
+      const newIds = newRows.map((r) => r.id);
+
+      editHistory.breakCoalescing();
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
-        if (tab) {
-          tab.rows.push(newRow);
-          state.activeRowId = newRow.id;
+        if (!tab) return;
+        if (position === 'after' && state.activeRowId) {
+          const activeIdx = tab.rows.findIndex((r) => r.id === state.activeRowId);
+          if (activeIdx >= 0) {
+            tab.rows.splice(activeIdx + 1, 0, ...newRows);
+          } else {
+            tab.rows.push(...newRows);
+          }
+        } else {
+          tab.rows.push(...newRows);
         }
+        state.activeRowId = newRows[0].id;
       });
+      editHistory.breakCoalescing();
       scheduleAutoSave(get().saveProjectNow);
+      return newIds;
     },
 
     deleteRows: (ids) => {
+      if (!ids || ids.length === 0) return;
+      const idSet = new Set(ids);
+      editHistory.breakCoalescing();
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (tab) {
-          tab.rows = tab.rows.filter((r) => !ids.includes(r.id));
+          const firstDeletedIdx = tab.rows.findIndex((r) => idSet.has(r.id));
+          tab.rows = tab.rows.filter((r) => !idSet.has(r.id));
           if (tab.rows.length === 0) {
             tab.rows.push(createEmptyRow());
           }
-          state.selectedRowIds = state.selectedRowIds.filter((id) => !ids.includes(id));
-          if (state.activeRowId && ids.includes(state.activeRowId)) {
-            state.activeRowId = tab.rows[0].id;
+          state.selectedRowIds = state.selectedRowIds.filter((id) => !idSet.has(id));
+          if (state.activeRowId && idSet.has(state.activeRowId)) {
+            const fallbackIdx =
+              firstDeletedIdx >= 0 ? Math.min(firstDeletedIdx, tab.rows.length - 1) : 0;
+            state.activeRowId = tab.rows[fallbackIdx].id;
           }
         }
       });
+      editHistory.breakCoalescing();
       scheduleAutoSave(get().saveProjectNow);
     },
 
     duplicateRow: (id) => {
+      editHistory.breakCoalescing();
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (!tab) return;
@@ -1462,18 +1762,28 @@ export const useStore = create<AppStore>()(
         if (!tab) return;
         const row = tab.rows.find((r) => r.id === id);
         if (row) {
-          // 当更换1号长视频母本素材且未显式指定 duration 时，自动重置 duration 为 null，始终以1号视频实际时长为准
+          const importRule = loadImportTitleRule(state.settings);
+          // 当更换1号长视频母本素材且未显式指定 duration 时，自动重置 duration 为 null，并按导入识别规则决定是否刷新标题
           if (patch.longVideo !== undefined && patch.longVideo !== row.longVideo && patch.duration === undefined) {
             row.duration = null;
-            if (patch.longVideo) {
-              const base = patch.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
-              const clean = cleanTitleFromFilename(patch.longVideo) || base;
-              if (clean) {
-                // 更换1号视频时同步刷新标题文案与安全导出名（未在 patch 中显式自定义时）
-                if (patch.exportName === undefined) {
-                  row.exportName = sanitizeFilename(clean);
-                }
-                if (!patch.texts || patch.texts.title === undefined) {
+            if (patch.longVideo && (!patch.texts || patch.texts.title === undefined)) {
+              if (shouldApplyImportTitle(importRule, row.texts?.title)) {
+                const base = patch.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+                const clean = cleanTitleFromFilename(patch.longVideo, importRule) || base;
+                if (clean) {
+                  const prevTitle = (row.texts?.title || '').trim();
+                  const prevExport = (row.exportName || '').trim();
+                  const prevFromVideo = row.longVideo ? cleanTitleFromFilename(row.longVideo, importRule) : '';
+                  const exportWasAutoCopied = Boolean(
+                    prevExport &&
+                      (prevExport === prevTitle ||
+                        prevExport === sanitizeFilename(prevTitle) ||
+                        (prevFromVideo &&
+                          (prevExport === prevFromVideo || prevExport === sanitizeFilename(prevFromVideo))))
+                  );
+                  if (patch.exportName === undefined && exportWasAutoCopied) {
+                    row.exportName = sanitizeFilename(clean);
+                  }
                   row.texts = { ...row.texts, title: clean };
                   if (patch.customLayers === undefined) {
                     syncCustomTitleLayersFromTitle(row, clean);
@@ -1499,15 +1809,6 @@ export const useStore = create<AppStore>()(
           if (patch.shortOutro && patch.enableOutro === undefined) {
             row.enableOutro = true;
           }
-          if (patch.texts?.title && hasRawFilenameArtifacts(patch.texts.title)) {
-            patch = {
-              ...patch,
-              texts: {
-                ...patch.texts,
-                title: cleanTitleFromFilename(patch.texts.title) || patch.texts.title,
-              },
-            };
-          }
           Object.assign(row, patch);
           if (patch.canvasRatio !== undefined) {
             row.canvasRatio = patch.canvasRatio;
@@ -1524,11 +1825,11 @@ export const useStore = create<AppStore>()(
           }
           if ('customLayers' in patch && (patch.customLayers === undefined || patch.customLayers === null)) {
             delete (row as any).customLayers;
-            if (!row.texts?.title?.trim() && row.longVideo) {
+            if (!row.texts?.title?.trim() && row.longVideo && importRule.enabled) {
               row.texts = {
                 ...row.texts,
                 invite: row.texts?.invite ?? '',
-                title: cleanTitleFromFilename(row.longVideo) || '',
+                title: cleanTitleFromFilename(row.longVideo, importRule) || '',
               };
             }
           }
@@ -1580,17 +1881,18 @@ export const useStore = create<AppStore>()(
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (!tab) return;
+        const importRule = loadImportTitleRule(state.settings);
         for (const row of tab.rows) {
           if (selectedRowIds.includes(row.id)) {
             for (const [key, val] of Object.entries(patch)) {
               if (key === 'customLayers') {
                 if (val === undefined || val === null) {
                   delete (row as any).customLayers;
-                  if (!row.texts?.title?.trim() && row.longVideo) {
+                  if (!row.texts?.title?.trim() && row.longVideo && importRule.enabled) {
                     row.texts = {
                       ...row.texts,
                       invite: row.texts?.invite ?? '',
-                      title: cleanTitleFromFilename(row.longVideo) || '',
+                      title: cleanTitleFromFilename(row.longVideo, importRule) || '',
                     };
                   }
                 } else {
@@ -1615,26 +1917,24 @@ export const useStore = create<AppStore>()(
                 ) {
                   (row as any)[key] = { ...(row as any)[key], ...(val as object) };
                 } else {
-                  (row as any)[key] =
-                    val !== null && typeof val === 'object' ? JSON.parse(JSON.stringify(val)) : val;
-                  if (key === 'canvasRatio') {
-                    row.canvasWidth = null;
-                    row.canvasHeight = null;
-                  }
                   if (key === 'longVideo') {
-                    row.duration = null;
                     if (val) {
-                      const base = (val as string).split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
-                      const clean = cleanTitleFromFilename(val as string) || base;
-                      if (clean) {
-                        if (!patch.exportName) row.exportName = sanitizeFilename(clean);
-                        if (!patch.texts?.title) {
-                          row.texts = { ...row.texts, title: clean };
-                          if (patch.customLayers === undefined) {
-                            syncCustomTitleLayersFromTitle(row, clean);
-                          }
-                        }
+                      if (!patch.texts?.title) {
+                        applyLongVideoReplacement(row, val as string, importRule);
+                      } else {
+                        row.longVideo = val as string;
+                        row.duration = null;
                       }
+                    } else {
+                      row.longVideo = '';
+                      row.duration = null;
+                    }
+                  } else {
+                    (row as any)[key] =
+                      val !== null && typeof val === 'object' ? JSON.parse(JSON.stringify(val)) : val;
+                    if (key === 'canvasRatio') {
+                      row.canvasWidth = null;
+                      row.canvasHeight = null;
                     }
                   }
                   if (key === 'shortIntro' && val) {
@@ -1683,7 +1983,7 @@ export const useStore = create<AppStore>()(
               (row as any)[col] = normNew;
               rowUpdated = true;
               if (col === 'longVideo') {
-                applyLongVideoReplacement(row, normNew);
+                applyLongVideoReplacement(row, normNew, loadImportTitleRule(state.settings));
               }
               if (col === 'shortIntro' && normNew) {
                 row.enableIntro = true;
@@ -1713,17 +2013,9 @@ export const useStore = create<AppStore>()(
       const writeCell = (row: Row, val: string) => {
         if (colKey.startsWith('text:')) {
           const slot = colKey.slice(5);
-          const finalVal =
-            slot === 'title' && hasRawFilenameArtifacts(val)
-              ? cleanTitleFromFilename(val) || val
-              : val;
-          row.texts[slot] = finalVal;
+          row.texts[slot] = val;
         } else {
-          const finalVal =
-            colKey === 'exportName' && hasRawFilenameArtifacts(val)
-              ? cleanTitleFromFilename(val) || val
-              : val;
-          (row as any)[colKey] = finalVal;
+          (row as any)[colKey] = val;
           if (colKey === 'shortIntro' && val) {
             row.enableIntro = true;
             row.enableIntroOutro = true;
@@ -1737,6 +2029,7 @@ export const useStore = create<AppStore>()(
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (!tab) return;
+        const importRule = loadImportTitleRule(state.settings);
 
         const plan = planColumnAssign({
           rows: tab.rows.map((r) => ({ id: r.id, current: readCell(r as Row) })),
@@ -1748,15 +2041,10 @@ export const useStore = create<AppStore>()(
         });
 
         for (const u of plan.updates) {
-          writeCell(tab.rows[u.rowIndex] as Row, u.value);
           if (colKey === 'longVideo') {
-            tab.rows[u.rowIndex].duration = null;
-            const base = u.value.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
-            const clean = cleanTitleFromFilename(u.value) || base;
-            if (clean) {
-              tab.rows[u.rowIndex].exportName = clean;
-              tab.rows[u.rowIndex].texts = { ...tab.rows[u.rowIndex].texts, title: clean };
-            }
+            applyLongVideoReplacement(tab.rows[u.rowIndex] as Row, u.value, importRule);
+          } else {
+            writeCell(tab.rows[u.rowIndex] as Row, u.value);
           }
         }
 
@@ -1776,14 +2064,10 @@ export const useStore = create<AppStore>()(
                 }
               : undefined,
           );
-          writeCell(row, v);
           if (colKey === 'longVideo') {
-            const base = v.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
-            const clean = cleanTitleFromFilename(v) || base;
-            if (base) {
-              row.exportName = clean;
-              row.texts.title = clean;
-            }
+            applyLongVideoReplacement(row, v, importRule);
+          } else {
+            writeCell(row, v);
           }
           tab.rows.push(row);
         }
@@ -1825,26 +2109,29 @@ export const useStore = create<AppStore>()(
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (!tab) return;
-        const inferredFolder =
-          folderPath ||
-          (uniqueFiles[0] ? uniqueFiles[0].replace(/[\\/][^\\/]+$/, '') : undefined);
+        // 仅当调用方显式挂载了整个文件夹时才记录 folderPath；多选/拖拽独立文件绝不伪造整夹路径，防止后续刷新把同目录未选文件全部扫进来
+        const explicitFolder = folderPath?.trim() || undefined;
+        const folderName = explicitFolder
+          ? explicitFolder.split(/[\\/]/).pop() || '副视频文件夹'
+          : '选定文件';
+        const folders: TabMountedFolder[] = explicitFolder
+          ? [{ folderPath: explicitFolder, folderName, files: uniqueFiles, sourceType: 'folder' }]
+          : groupLooseFilesByDir(uniqueFiles);
         tab.mediaPools = {
           ...(tab.mediaPools || {}),
           [colKey]: {
-            folderPath: inferredFolder,
+            folderPath: explicitFolder,
             files: uniqueFiles,
+            folders,
           },
         };
         // 若设置的是副视频槽位，同时同步到当前标签页的 randomAssignConfig，确保在批量配片弹窗中立即可用
         if (colKey === 'shortLoop') {
-          const folderName = inferredFolder ? inferredFolder.split(/[\\/]/).pop() || '副视频文件夹' : '副视频文件夹';
           tab.randomAssignConfig = {
             ...(tab.randomAssignConfig || {}),
             subVideoFiles: uniqueFiles,
             enableSubVideo: true,
-            mountedFolders: inferredFolder
-              ? [{ folderPath: inferredFolder, folderName, files: uniqueFiles }]
-              : tab.randomAssignConfig?.mountedFolders,
+            mountedFolders: folders,
           };
         }
       });
@@ -1865,50 +2152,54 @@ export const useStore = create<AppStore>()(
         // 若更新了 mainVideoFiles 或 mainMountedFolders，同步写入 mediaPools.longVideo
         if (patch.mainVideoFiles !== undefined) {
           const mFiles = patch.mainVideoFiles;
-          const mFolder =
-            patch.mainMountedFolders?.[0]?.folderPath ||
-            (mFiles[0] ? mFiles[0].replace(/[\\/][^\\/]+$/, '') : undefined);
+          const mFolders = patch.mainMountedFolders ?? tab.randomAssignConfig?.mainMountedFolders;
+          const mFolder = resolvePrimaryFolderPath(mFolders);
           if (mFiles.length > 0) {
             tab.mediaPools.longVideo = {
               folderPath: mFolder,
               files: mFiles,
-              folders: patch.mainMountedFolders,
+              folders: mFolders,
             };
-          } else if (patch.includeMainVideo === false) {
+          } else {
             delete tab.mediaPools.longVideo;
           }
         }
 
-        // 若更新了 subVideoFiles 或 mountedFolders，同步写入 mediaPools.shortLoop
-        if (patch.subVideoFiles !== undefined) {
+        const effectiveSubPoolMode =
+          patch.subPoolMode ?? tab.randomAssignConfig?.subPoolMode ?? 'unified';
+
+        // 若更新了 subVideoFiles 或 mountedFolders，在统一模式下同步写入 mediaPools.shortLoop
+        if (patch.subVideoFiles !== undefined && effectiveSubPoolMode === 'unified') {
           const files = patch.subVideoFiles;
-          const firstFolder =
-            patch.mountedFolders?.[0]?.folderPath ||
-            (files[0] ? files[0].replace(/[\\/][^\\/]+$/, '') : undefined);
+          const uFolders = patch.mountedFolders ?? tab.randomAssignConfig?.mountedFolders;
+          const firstFolder = resolvePrimaryFolderPath(uFolders);
           if (files.length > 0) {
             tab.mediaPools.shortLoop = {
               folderPath: firstFolder,
               files,
-              folders: patch.mountedFolders,
+              folders: uFolders,
             };
-          } else if (patch.enableSubVideo === false) {
+          } else {
             delete tab.mediaPools.shortLoop;
           }
         }
 
-        // 若更新了 slotFiles，同步写入 mediaPools 各副视频槽位
+        // 若更新了 slotFiles，同步写入 mediaPools 各副视频槽位（统一模式下绝不用旧 shortLoop 槽位反覆盖统一池）
         if (patch.slotFiles) {
           for (const k of ALL_SUB_SLOTS) {
+            if (effectiveSubPoolMode === 'unified' && k === 'shortLoop' && patch.subVideoFiles !== undefined) {
+              continue;
+            }
             const sFiles = patch.slotFiles[k];
+            const sFolders = patch.slotFolders?.[k] ?? tab.randomAssignConfig?.slotFolders?.[k];
             if (sFiles && sFiles.length > 0) {
-              const sFolder =
-                patch.slotFolders?.[k]?.[0]?.folderPath ||
-                sFiles[0].replace(/[\\/][^\\/]+$/, '');
               tab.mediaPools[k] = {
-                folderPath: sFolder,
+                folderPath: resolvePrimaryFolderPath(sFolders),
                 files: sFiles,
-                folders: patch.slotFolders?.[k],
+                folders: sFolders,
               };
+            } else if (sFiles && sFiles.length === 0) {
+              delete tab.mediaPools[k];
             }
           }
         }
@@ -2177,7 +2468,7 @@ export const useStore = create<AppStore>()(
             }
             if (candidates.length > 0) {
               const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-              applyLongVideoReplacement(row, chosen);
+              applyLongVideoReplacement(row, chosen, loadImportTitleRule(state.settings));
               touchedPaths.push(chosen);
               updatedCount++;
             }
@@ -2376,11 +2667,11 @@ export const useStore = create<AppStore>()(
 
             if (candidates.length > 0) {
               const chosen = candidates[Math.floor(Math.random() * candidates.length)];
-              applyLongVideoReplacement(row, chosen);
+              applyLongVideoReplacement(row, chosen, loadImportTitleRule(state.settings));
               replacedWith = chosen;
               touchedPaths.push(chosen);
             } else {
-              applyLongVideoReplacement(row, '');
+              applyLongVideoReplacement(row, '', loadImportTitleRule(state.settings));
             }
           } else {
             const slotPool = (activeTab.mediaPools?.[options.slotKey]?.files || []).filter(
@@ -2527,6 +2818,7 @@ export const useStore = create<AppStore>()(
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (!tab) return;
+        const importRule = loadImportTitleRule(state.settings);
         const targetIds =
           rowIds && rowIds.length > 0
             ? rowIds
@@ -2538,15 +2830,58 @@ export const useStore = create<AppStore>()(
           if (targetIds && !targetIds.includes(row.id)) continue;
           if (row.longVideo) {
             const base = row.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
-            const clean = cleanTitleFromFilename(row.longVideo) || base;
+            const clean = cleanTitleFromFilename(row.longVideo, importRule) || base;
             if (clean) {
+              const prevTitle = (row.texts?.title || '').trim();
+              const prevExport = (row.exportName || '').trim();
+              const exportWasAutoCopied = Boolean(
+                prevExport && (prevExport === prevTitle || prevExport === sanitizeFilename(prevTitle))
+              );
               row.texts = { ...row.texts, title: clean };
-              row.exportName = sanitizeFilename(clean);
+              if (exportWasAutoCopied) {
+                row.exportName = sanitizeFilename(clean);
+              }
               syncCustomTitleLayersFromTitle(row, clean);
               count++;
             }
           }
         }
+      });
+      if (count > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return count;
+    },
+
+    fillExportNamesFromRule: (rowIds) => {
+      let count = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        const config = loadExportNamingConfig(state.settings);
+        const importRule = loadImportTitleRule(state.settings);
+        const previewBases = computeExportPreviewBaseNames(
+          tab.rows as Row[],
+          state.project,
+          state.presets,
+          tab,
+          config,
+          importRule
+        );
+        const targetIds =
+          rowIds && rowIds.length > 0
+            ? rowIds
+            : state.selectedRowIds.length > 0
+            ? state.selectedRowIds
+            : null;
+        tab.rows.forEach((row, idx) => {
+          if (targetIds && !targetIds.includes(row.id)) return;
+          const nextName = previewBases[idx] || '';
+          if (nextName) {
+            row.exportName = nextName;
+            count++;
+          }
+        });
       });
       if (count > 0) {
         scheduleAutoSave(get().saveProjectNow);
@@ -2632,33 +2967,39 @@ export const useStore = create<AppStore>()(
         const curIdx = tab.rows.findIndex((r) => r.id === id);
         if (curIdx === -1) return;
 
-        // Shift 连续范围选中（支持复选框与行点击）
-        if (isShift && state.lastSelectedRowId) {
-          const fromIdx = tab.rows.findIndex((r) => r.id === state.lastSelectedRowId);
+        // Shift 连续范围选中（支持复选框与行点击，保留已有勾选）
+        const anchorId = state.lastSelectedRowId || state.activeRowId;
+        if (isShift && anchorId) {
+          const fromIdx = tab.rows.findIndex((r) => r.id === anchorId);
           if (fromIdx !== -1) {
             const start = Math.min(fromIdx, curIdx);
             const end = Math.max(fromIdx, curIdx);
             const idsInRange = tab.rows.slice(start, end + 1).map((r) => r.id);
             state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...idsInRange]));
-            state.activeRowId = id;
+            if (!isCheckbox || !state.activeRowId) {
+              state.activeRowId = id;
+            }
             state.lastSelectedRowId = id;
             return;
           }
         }
 
         if (isCheckbox) {
-          // 点击复选框本身：切换选中状态，不影响其他行的已有选中
+          // 点击复选框本身：仅切换该行勾选状态，不影响其他行已有勾选，也不强制跳走当前预览任务
           if (state.selectedRowIds.includes(id)) {
             state.selectedRowIds = state.selectedRowIds.filter((x) => x !== id);
           } else {
             state.selectedRowIds.push(id);
           }
-          state.activeRowId = id;
+          if (!state.activeRowId) {
+            state.activeRowId = id;
+          }
           state.lastSelectedRowId = id;
           return;
         }
 
         if (isCtrl) {
+          // Ctrl/Cmd + 点击行：快捷切换该行勾选状态，不影响其他行已有勾选
           if (state.selectedRowIds.includes(id)) {
             state.selectedRowIds = state.selectedRowIds.filter((x) => x !== id);
           } else {
@@ -2669,8 +3010,7 @@ export const useStore = create<AppStore>()(
           return;
         }
 
-        // 普通单击行主体：单选并聚焦该行
-        state.selectedRowIds = [id];
+        // 普通单击行主体：仅切换当前预览/编辑焦点，不清空或覆盖复选框已勾选状态
         state.activeRowId = id;
         state.lastSelectedRowId = id;
       });
@@ -2692,7 +3032,9 @@ export const useStore = create<AppStore>()(
       set((state) => {
         state.selectedRowIds = ids;
         if (ids.length > 0) {
-          state.activeRowId = ids[0];
+          if (!state.activeRowId) {
+            state.activeRowId = ids[0];
+          }
           state.lastSelectedRowId = ids[0];
         }
       });
@@ -3047,8 +3389,12 @@ export const useStore = create<AppStore>()(
           const preset =
             state.presets.find((p) => p.id === (row.presetId || state.project.defaults.presetId)) ||
             state.presets[0];
-          const existing = getRowLayers(row as any, preset?.layers);
-          const cloned = cloneLayersForInsert(tpl.layers, tpl.name);
+          const existing = JSON.parse(
+            JSON.stringify(getRowLayers(row as any, preset?.layers))
+          ) as Layer[];
+          const cloned = cloneLayersForInsert(tpl.layers, tpl.name, {
+            existingLayers: existing,
+          });
           row.customLayers = [...existing, ...cloned] as any;
           updatedCount++;
         }
@@ -3062,6 +3408,21 @@ export const useStore = create<AppStore>()(
     copyLayersToClipboard: (layers, label, sourceRowId = null) => {
       if (!Array.isArray(layers) || layers.length === 0) return;
       const cloned = structuredClone(layers);
+      // 复制时快照来源行当前的实际文案（避免后续解绑或粘贴时丢失当前文案）
+      const st = get();
+      const tab = st.project.tabs.find((t) => t.id === st.activeTabId);
+      const sourceRow = sourceRowId ? tab?.rows.find((r) => r.id === sourceRowId) : undefined;
+      if (sourceRow?.texts) {
+        for (const l of cloned as any[]) {
+          if ((l.type === 'textCard' || l.type === 'waCard') && !l.fixedText) {
+            const slotKey = l.slot || (l.type === 'waCard' ? 'invite' : 'title');
+            const val = sourceRow.texts[slotKey];
+            if (typeof val === 'string' && val.trim() !== '') {
+              l.defaultText = val;
+            }
+          }
+        }
+      }
       const cleanLabel =
         (label || '').trim() ||
         (cloned.length >= 2
@@ -3088,17 +3449,28 @@ export const useStore = create<AppStore>()(
       set((state) => {
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (!tab) return;
+        const sourceRow = clip.sourceRowId
+          ? tab.rows.find((r) => r.id === clip.sourceRowId)
+          : undefined;
         for (const row of tab.rows) {
           if (!targetSet.has(row.id)) continue;
           const preset =
             state.presets.find((p) => p.id === (row.presetId || state.project.defaults.presetId)) ||
             state.presets[0];
-          const existing = getRowLayers(row as any, preset?.layers);
+          const existing = JSON.parse(
+            JSON.stringify(getRowLayers(row as any, preset?.layers))
+          ) as Layer[];
           const sameSource = clip.sourceRowId !== null && row.id === clip.sourceRowId;
           const cloned = cloneLayersForInsert(
             clip.layers as any,
             clip.layers.length >= 2 ? clip.label : undefined,
-            sameSource ? { dx: 30, dy: 30 } : { dx: 0, dy: 0 }
+            {
+              dx: sameSource ? 30 : 0,
+              dy: sameSource ? 30 : 0,
+              existingLayers: existing,
+              sourceTexts: sourceRow?.texts,
+              alwaysDetachSlots: sameSource,
+            }
           );
           row.customLayers = [...existing, ...cloned] as any;
           count++;

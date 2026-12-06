@@ -1,11 +1,21 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
 import * as api from '../../api/index.js';
 import { parseTSV } from '../../../shared/tsv.js';
 import { isBuiltinPreset } from '../../../shared/defaults.js';
+import { BUILTIN_GRID_PRESETS, buildRowPatchFromGridPreset } from '../../../shared/layout.js';
+import { mergeCustomGridPresets } from '../../../shared/preset-layout-binding.js';
+import type { Row, TabLayout } from '../../../shared/types.js';
 import { downloadJsonFile } from '../../utils/download.js';
 import { collectTabMediaLayers } from '../../../shared/row-layers.js';
+import type { ExportNameSource } from '../../../shared/naming.js';
+import { EXPORT_NAME_SOURCE_OPTIONS } from '../ExportNamingControl.js';
+import {
+  exportNamingConfigToServerPatch,
+  loadExportNamingConfig,
+  persistExportNamingConfig,
+} from '../../utils/namingPrefs.js';
 import {
   ChevronUp,
   ChevronDown,
@@ -48,8 +58,9 @@ export const ActionPanel: React.FC = () => {
     activeRowId,
     batchReplaceOverlayMedia,
     presets,
+    customGridPresets,
+    settings,
     saveProjectNow,
-    updateNamingSettings,
   } = useStore(
     useShallow((s) => ({
       isActionPanelCollapsed: s.isActionPanelCollapsed,
@@ -70,14 +81,39 @@ export const ActionPanel: React.FC = () => {
       activeRowId: s.activeRowId,
       batchReplaceOverlayMedia: s.batchReplaceOverlayMedia,
       presets: s.presets,
+      customGridPresets: s.customGridPresets,
+      settings: s.settings,
       saveProjectNow: s.saveProjectNow,
-      updateNamingSettings: s.updateNamingSettings,
     }))
   );
 
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const defaults = project.defaults;
-  const naming = project.naming;
+  const mergedCustomGridPresets = useMemo(
+    () => mergeCustomGridPresets(customGridPresets, project.customGridPresets),
+    [customGridPresets, project.customGridPresets]
+  );
+
+  const [exportNameSource, setExportNameSource] = useState<ExportNameSource>(
+    () => loadExportNamingConfig(settings || undefined).nameSource
+  );
+  useEffect(() => {
+    const sync = () => {
+      setExportNameSource(loadExportNamingConfig(useStore.getState().settings || undefined).nameSource);
+    };
+    sync();
+    window.addEventListener('split-studio-settings-changed', sync);
+    return () => window.removeEventListener('split-studio-settings-changed', sync);
+  }, [settings?.exportNameSource]);
+
+  const handleQuickChangeExportSource = (nextSource: ExportNameSource) => {
+    setExportNameSource(nextSource);
+    persistExportNamingConfig({ nameSource: nextSource });
+    api
+      .saveSettings(exportNamingConfigToServerPatch({ nameSource: nextSource }))
+      .then((updated) => useStore.setState({ settings: updated }))
+      .catch(() => {});
+  };
 
   const activeTabRandomCount = useMemo(() => {
     if (!currentTab) return 0;
@@ -526,25 +562,28 @@ export const ActionPanel: React.FC = () => {
               <span>素材使用设置</span>
             </button>
 
-            {/* 导出命名规则 */}
+            {/* 导出命名规则（与导出面板、全局设置完全同步） */}
             <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-              <span style={{ color: '#8888aa', fontSize: 11 }}>导出命名:</span>
+              <span style={{ color: '#8888aa', fontSize: 11 }}>命名规则:</span>
               <select
-                value={naming?.mode || 'pattern'}
-                onChange={(e) => updateNamingSettings({ mode: e.target.value as any })}
+                value={exportNameSource}
+                onChange={(e) => handleQuickChangeExportSource(e.target.value as ExportNameSource)}
+                title="快速切换导出命名规则（与全局设置及渲染面板实时同步；如需配自定义模板或排期，请点右上角全局设置）"
                 style={{
                   height: 24,
                   fontSize: 11,
-                  background: 'rgba(0,0,0,0.3)',
-                  border: '1px solid rgba(255,255,255,0.1)',
-                  color: '#ccc',
+                  background: 'rgba(0,0,0,0.35)',
+                  border: '1px solid rgba(56, 189, 248, 0.28)',
+                  color: '#e0f2fe',
                   padding: '0 6px',
                   borderRadius: 4,
                 }}
               >
-                <option value="pattern">自定义模式 (模板)</option>
-                <option value="index">序号递增 (001, 002...)</option>
-                <option value="date">按日期递增 (YYYYMMDD)</option>
+                {EXPORT_NAME_SOURCE_OPTIONS.map((opt) => (
+                  <option key={opt.key} value={opt.key} style={{ background: '#121226', color: '#e2e8f0' }}>
+                    {opt.label}
+                  </option>
+                ))}
               </select>
             </div>
 
@@ -960,23 +999,78 @@ export const ActionPanel: React.FC = () => {
               <select
                 value={batchLayout}
                 onChange={(e) => setBatchLayout(e.target.value)}
-                style={{ height: 22, fontSize: 10, background: '#18182e', border: '1px solid #333', color: '#ccc', borderRadius: 4, padding: '0 4px', maxWidth: 110 }}
+                style={{ height: 22, fontSize: 10, background: '#18182e', border: '1px solid #333', color: '#ccc', borderRadius: 4, padding: '0 4px', maxWidth: 150 }}
               >
                 <option value="">-- 画面布局 --</option>
                 <option value="__default__">跟随全局默认</option>
-                <option value="single">◻ 极简单屏 (不分屏)</option>
-                <option value="split2">📱 上下双分屏</option>
-                <option value="split3">🔱 T型三分屏</option>
-                <option value="duet">👥 左右对播</option>
-                <option value="pip">🖼️ 小窗画中画</option>
-                <option value="grid">✂️ 自由多格</option>
+                <optgroup label="基础布局">
+                  <option value="single">◻ 极简单屏 (不分屏)</option>
+                  <option value="split2">📱 上下双分屏</option>
+                  <option value="split3">🔱 T型三分屏</option>
+                  <option value="duet">👥 左右对播</option>
+                  <option value="pip">🖼️ 小窗画中画</option>
+                  <option value="grid">✂️ 自由多格</option>
+                </optgroup>
+                {mergedCustomGridPresets.length > 0 && (
+                  <optgroup label="我的自定义布局">
+                    {mergedCustomGridPresets.map((gp) => {
+                      const tags = [gp.canvasRatio || null, gp.windowEnabled ? '视窗' : null].filter(Boolean);
+                      return (
+                        <option key={gp.id} value={`customGrid:${gp.id}`}>
+                          ⭐ {gp.name}{tags.length > 0 ? ` (${tags.join('·')})` : ''}
+                        </option>
+                      );
+                    })}
+                  </optgroup>
+                )}
+                <optgroup label="内置多格布局">
+                  {BUILTIN_GRID_PRESETS.map((gp) => (
+                    <option key={gp.id} value={`builtinGrid:${gp.id}`}>
+                      ▦ {gp.name}
+                    </option>
+                  ))}
+                </optgroup>
               </select>
               <button
                 onClick={() => {
                   if (!ensureSelection() || !batchLayout) return;
-                  const target = batchLayout === '__default__' ? null : batchLayout;
-                  batchApplyToSelected({ layout: target as any });
-                  alert(`已批量应用画面布局为: ${batchLayout === '__default__' ? '跟随全局' : batchLayout}！`);
+                  if (batchLayout === '__default__') {
+                    batchApplyToSelected({
+                      layout: null,
+                      gridLayout: null,
+                      gridPresetId: null,
+                      gridWindowY: null,
+                      gridWindowH: null,
+                    });
+                    alert(`已批量恢复画面布局为：跟随全局默认（共 ${selectedRowIds.length} 行）！`);
+                    return;
+                  }
+                  if (batchLayout.startsWith('customGrid:') || batchLayout.startsWith('builtinGrid:')) {
+                    const gpId = batchLayout.slice(batchLayout.indexOf(':') + 1);
+                    const gp = [...mergedCustomGridPresets, ...BUILTIN_GRID_PRESETS].find((p) => p.id === gpId);
+                    if (!gp) return;
+                    const fallbackRatio = currentTab?.canvasRatio || defaults.canvasRatio || '9:16';
+                    const patch = buildRowPatchFromGridPreset(gp, { applyBoundRatio: true, fallbackRatio });
+                    batchApplyToSelected(patch);
+                    const ratioTip = gp.canvasRatio ? ` · 已同步画幅 ${gp.canvasRatio}` : '';
+                    alert(`已批量应用画面布局「${gp.name}」（共 ${selectedRowIds.length} 行${ratioTip}）！`);
+                    return;
+                  }
+                  const target = batchLayout as TabLayout;
+                  const patch: Partial<Row> =
+                    target === 'grid'
+                      ? { layout: 'grid', gridPresetId: null }
+                      : { layout: target, gridLayout: null, gridPresetId: null, gridWindowY: null, gridWindowH: null };
+                  batchApplyToSelected(patch);
+                  const names: Record<TabLayout, string> = {
+                    single: '极简单屏',
+                    split2: '上下双分屏',
+                    split3: 'T型三分屏',
+                    duet: '左右对播',
+                    pip: '小窗画中画',
+                    grid: '自由多格',
+                  };
+                  alert(`已批量应用画面布局为：${names[target] || target}（共 ${selectedRowIds.length} 行）！`);
                 }}
                 className="ghost"
                 style={{ height: 22, padding: '0 6px', fontSize: 10, background: 'rgba(56, 189, 248, 0.12)', border: '1px solid rgba(56, 189, 248, 0.3)', color: '#38bdf8' }}

@@ -5,6 +5,7 @@ import { Row } from '../../../shared/types.js';
 import { createEmptyRow, isBuiltinPreset } from '../../../shared/defaults.js';
 import { parseTSV } from '../../../shared/tsv.js';
 import { cleanTitleFromFilename } from '../../../shared/naming.js';
+import { loadImportTitleRule } from '../../utils/namingPrefs.js';
 import { generateCycleSequence, shuffleAssign } from '../../../shared/cycle-assign.js';
 import {
   X,
@@ -121,15 +122,16 @@ export const BulkCreateModal: React.FC = () => {
     }
 
     // 创建新任务行
+    const importRule = loadImportTitleRule(useStore.getState().settings);
     const newRows: Row[] = parsedRows.map((cols, idx) => {
       const col0 = cols[0]?.trim() || '';
       const col1 = cols[1]?.trim() || '';
       const col2 = cols[2]?.trim() || ''; // 可选长视频文件
       const col3 = cols[3]?.trim() || ''; // 可选命名
 
-      const rawTitle = col0 || '';
-      const cleanTitle = cleanTitleFromFilename(rawTitle) || rawTitle;
-      const exportName = col3 || (cleanTitle ? cleanTitle.slice(0, 30) : `批量_${idx + 1}`);
+      const resolvedTitle =
+        col0 || (col2 && importRule.enabled ? cleanTitleFromFilename(col2, importRule) : '');
+      const exportName = col3 || '';
 
       return createEmptyRow({
         exportName,
@@ -142,7 +144,7 @@ export const BulkCreateModal: React.FC = () => {
         shortLoop: shortAssigned[idx] || '',
         bgm: bgmAssigned[idx] || '',
         texts: {
-          title: cleanTitle,
+          title: resolvedTitle,
           invite: col1,
         },
       });

@@ -430,3 +430,145 @@ export function splitRunsByNewline(runs: RichRun[]): RichRun[][] {
   }
   return lines.map((line) => mergeRuns(line));
 }
+
+const RICH_LINE_TAG_RE =
+  /\[(\/?)(color|c|bg|mark|size|b|i|u|s)(?:=[^\]]*)?\]|<(\/?)c(?:\s+[^>]+)?>/gi;
+const RICH_STRIP_TAGS_RE =
+  /\[\/?(?:color|c|bg|mark|size|icon|b|i|u|s)(?:=[^\]]*)?\]|<\/?c(?:\s+[^>]+)?>/gi;
+
+function hasUnbalancedRichTags(line: string): boolean {
+  if (!line || !/[\[<]/.test(line)) return false;
+  const stack: string[] = [];
+  RICH_LINE_TAG_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = RICH_LINE_TAG_RE.exec(line)) !== null) {
+    if (m[2]) {
+      const isClose = m[1] === '/';
+      const rawName = m[2].toLowerCase();
+      const tag = rawName === 'c' ? 'color' : rawName;
+      if (!isClose) {
+        stack.push(tag);
+      } else {
+        const idx = stack.lastIndexOf(tag);
+        if (idx < 0) return true;
+        stack.splice(idx, 1);
+      }
+    } else {
+      const isClose = m[3] === '/';
+      if (!isClose) {
+        stack.push('c-html');
+      } else {
+        const idx = stack.lastIndexOf('c-html');
+        if (idx < 0) return true;
+        stack.splice(idx, 1);
+      }
+    }
+  }
+  return stack.length > 0;
+}
+
+function trimLineRuns(runs: RichRun[]): RichRun[] {
+  const copy = runs.map((r) => ({ ...r }));
+  while (copy.length > 0 && !copy[0].icon) {
+    const trimmed = copy[0].text.replace(/^[ \t]+/, '');
+    if (trimmed.length === 0) {
+      copy.shift();
+    } else {
+      copy[0].text = trimmed;
+      break;
+    }
+  }
+  while (copy.length > 0 && !copy[copy.length - 1].icon) {
+    const trimmed = copy[copy.length - 1].text.replace(/[ \t]+$/, '');
+    if (trimmed.length === 0) {
+      copy.pop();
+    } else {
+      copy[copy.length - 1].text = trimmed;
+      break;
+    }
+  }
+  return copy;
+}
+
+/**
+ * 按行拆分可能包含跨行富文本标签（如 [color=#f00]+39...\n+358...[/color]）的字符串：
+ * 当任意一行出现未闭合/孤立标签时，通过 RichRun 解析并按行独立重新闭合标签，
+ * 防止跨行改色/加粗/字号在按行渲染或替换时被当作孤立标签清掉。
+ */
+export function splitRichLines(raw: string): string[] {
+  if (!raw) return [];
+  const normalized = raw.replace(/\r\n/g, '\n').replace(/\r/g, '\n');
+  if (!normalized.trim()) return [];
+  const naive = normalized
+    .split('\n')
+    .map((l) => l.trim())
+    .filter(Boolean);
+  if (!naive.some((line) => hasUnbalancedRichTags(line))) {
+    return naive;
+  }
+  const runLines = splitRunsByNewline(parseRuns(normalized));
+  const out: string[] = [];
+  for (const lineRuns of runLines) {
+    const trimmed = trimLineRuns(lineRuns);
+    if (trimmed.length > 0) {
+      const serialized = serializeRuns(trimmed);
+      if (serialized.replace(RICH_STRIP_TAGS_RE, '').trim().length > 0 || trimmed.some((r) => Boolean(r.icon))) {
+        out.push(serialized);
+      }
+    }
+  }
+  return out;
+}
+
+/** 检测富文本字符串中是否包含行内字体颜色标签（[color=...] / [c=...] / <c #...>） */
+export function hasInlineColorTags(raw: string | undefined): boolean {
+  if (!raw) return false;
+  return parseRuns(raw).some((r) => Boolean(r.color));
+}
+
+/**
+ * 剥离行内字体颜色标签，完整保留加粗/斜体/下划线/删除线/局部字号/底色高亮/内嵌图标等其余样式。
+ * 用于全局改色器覆盖旧的逐段行内染色，避免局部 <span> 颜色死锁覆盖整体配色。
+ */
+export function stripInlineColorTags(raw: string): string {
+  if (!raw) return '';
+  if (!/\[(?:color|c)=|<c\s+/i.test(raw)) return raw;
+  const runs = parseRuns(raw).map((r) => {
+    if (!r.color) return r;
+    const { color: _dropped, ...rest } = r;
+    return rest;
+  });
+  return serializeRuns(mergeRuns(runs));
+}
+
+/** 计算常见 hex/rgb 颜色感知亮度 (0-255)，无法解析时返回 null */
+function parseColorLuminance(rawColor: string | undefined): number | null {
+  const s = (rawColor || '').trim();
+  const hexM = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+  if (hexM) {
+    const full =
+      hexM[1].length === 3
+        ? hexM[1].split('').map((c) => c + c).join('')
+        : hexM[1];
+    const r = parseInt(full.slice(0, 2), 16);
+    const g = parseInt(full.slice(2, 4), 16);
+    const b = parseInt(full.slice(4, 6), 16);
+    return 0.299 * r + 0.587 * g + 0.114 * b;
+  }
+  const rgbM = /^rgba?\(\s*(\d{1,3})\s*,\s*(\d{1,3})\s*,\s*(\d{1,3})/i.exec(s);
+  if (rgbM) {
+    return 0.299 * Number(rgbM[1]) + 0.587 * Number(rgbM[2]) + 0.114 * Number(rgbM[3]);
+  }
+  if (/^black$/i.test(s)) return 0;
+  return null;
+}
+
+/** 检测富文本中是否存在暗色行内字体颜色（亮度 < 95），用于编辑器自动切换浅色画布保证可读性 */
+export function extractDarkInlineColor(raw: string | undefined): boolean {
+  if (!raw) return false;
+  return parseRuns(raw).some((r) => {
+    if (!r.color) return false;
+    const lum = parseColorLuminance(r.color);
+    return lum !== null && lum < 95;
+  });
+}

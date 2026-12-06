@@ -221,6 +221,7 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
   );
   const [durationFocused, setDurationFocused] = useState(false);
   const durationInputRef = useRef<HTMLInputElement | null>(null);
+  const skipNextDurationBlurRef = useRef(false);
 
   useEffect(() => {
     if (!durationFocused) {
@@ -893,6 +894,10 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
                 onFocus={() => setDurationFocused(true)}
                 onBlur={() => {
                   setDurationFocused(false);
+                  if (skipNextDurationBlurRef.current) {
+                    skipNextDurationBlurRef.current = false;
+                    return;
+                  }
                   commitCustomDuration(durationDraft);
                 }}
                 onChange={(e) => setDurationDraft(e.target.value)}
@@ -933,36 +938,42 @@ export const LayerTimeline: React.FC<LayerTimelineProps> = ({
               >
                 s
               </span>
-              {durationFocused &&
-                [15, 30, 60].map((sec) => (
-                  <button
-                    key={sec}
-                    type="button"
-                    onMouseDown={(e) => {
-                      e.preventDefault();
-                      setDurationDraft(String(sec));
-                      onUpdateRow(activeRow.id, { duration: sec });
-                      setDurationFocused(false);
+              {[15, 30, 60].map((sec) => (
+                <button
+                  key={sec}
+                  type="button"
+                  onMouseDown={(e) => {
+                    e.preventDefault();
+                  }}
+                  onClick={() => {
+                    skipNextDurationBlurRef.current = true;
+                    setDurationDraft(String(sec));
+                    onUpdateRow(activeRow.id, { duration: sec });
+                    setDurationFocused(false);
+                    if (document.activeElement === durationInputRef.current) {
                       durationInputRef.current?.blur();
-                    }}
-                    style={{
-                      height: 16,
-                      padding: '0 4px',
-                      fontSize: 9.5,
-                      fontWeight: 600,
-                      color: activeRow.duration === sec ? '#0f172a' : '#fde68a',
-                      background:
-                        activeRow.duration === sec ? '#fbbf24' : 'rgba(15, 23, 42, 0.55)',
-                      border: '1px solid rgba(251, 191, 36, 0.35)',
-                      borderRadius: 3,
-                      cursor: 'pointer',
-                      transform: 'none',
-                    }}
-                    title={`一键设为 ${sec} 秒`}
-                  >
-                    {sec}s
-                  </button>
-                ))}
+                    } else {
+                      skipNextDurationBlurRef.current = false;
+                    }
+                  }}
+                  style={{
+                    height: 16,
+                    padding: '0 4px',
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    color: activeRow.duration === sec ? '#0f172a' : '#fde68a',
+                    background:
+                      activeRow.duration === sec ? '#fbbf24' : 'rgba(15, 23, 42, 0.55)',
+                    border: '1px solid rgba(251, 191, 36, 0.35)',
+                    borderRadius: 3,
+                    cursor: 'pointer',
+                    transform: 'none',
+                  }}
+                  title={`一键设为 ${sec} 秒`}
+                >
+                  {sec}s
+                </button>
+              ))}
             </div>
           )}
         </div>

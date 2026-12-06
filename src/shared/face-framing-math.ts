@@ -2,6 +2,21 @@ import { focusXForPoint, focusYForPoint } from './layout.js';
 
 export type FaceFramingPreset = 'closeup' | 'extreme' | 'medium';
 
+export interface FaceFramingAxes {
+  /** 是否调整水平 X 坐标（左右居中） */
+  adjustX: boolean;
+  /** 是否调整垂直 Y 坐标（上下落位） */
+  adjustY: boolean;
+  /** 是否允许放大/缩小尺寸（zoom） */
+  adjustZoom: boolean;
+}
+
+export const DEFAULT_FACE_FRAMING_AXES: FaceFramingAxes = {
+  adjustX: true,
+  adjustY: true,
+  adjustZoom: true,
+};
+
 export interface FaceBox {
   x: number;
   y: number;
@@ -26,6 +41,69 @@ export interface RectBox {
 export interface SafeInsets {
   top: number;
   bottom: number;
+}
+
+/**
+ * 为 BlazeFace short_range 生成多尺度 ROI 兜底区域（仅在整帧未检出人脸时按顺序尝试）：
+ * - 竖屏视频 (9:16) 整帧送入 128×128 会左右严重留黑、上方小脸只有十几像素极易漏检；
+ *   取上半幅接近 1:1 区域可让脸部像素放大 ~2.5 倍，精准检出站姿/讲台半身主视频的人脸。
+ */
+export function buildFaceSearchRois(srcW: number, srcH: number): RectBox[] {
+  const w = Math.max(16, Math.round(srcW));
+  const h = Math.max(16, Math.round(srcH));
+  const rois: RectBox[] = [];
+
+  if (h > w * 1.1) {
+    // 竖屏：1) 上半幅近方形（最常解决站姿/上半身人头贴顶漏检）
+    rois.push({ x: 0, y: 0, w, h: Math.max(16, Math.round(h * 0.56)) });
+    // 2) 上中局部放大（解决远景讲台小脸）
+    rois.push({
+      x: Math.round(w * 0.14),
+      y: 0,
+      w: Math.max(16, Math.round(w * 0.72)),
+      h: Math.max(16, Math.round(h * 0.44)),
+    });
+    // 3) 中央局部放大
+    rois.push({
+      x: Math.round(w * 0.15),
+      y: Math.round(h * 0.18),
+      w: Math.max(16, Math.round(w * 0.7)),
+      h: Math.max(16, Math.round(h * 0.54)),
+    });
+  } else {
+    // 横屏 / 方形：1) 上中 68%×72%  2) 上中局部放大  3) 中央局部放大
+    rois.push({
+      x: Math.round(w * 0.16),
+      y: 0,
+      w: Math.max(16, Math.round(w * 0.68)),
+      h: Math.max(16, Math.round(h * 0.72)),
+    });
+    rois.push({
+      x: Math.round(w * 0.2),
+      y: 0,
+      w: Math.max(16, Math.round(w * 0.6)),
+      h: Math.max(16, Math.round(h * 0.52)),
+    });
+    rois.push({
+      x: Math.round(w * 0.18),
+      y: Math.round(h * 0.15),
+      w: Math.max(16, Math.round(w * 0.64)),
+      h: Math.max(16, Math.round(h * 0.64)),
+    });
+  }
+
+  return rois;
+}
+
+/** 将在 ROI 裁剪子图里检测到的人脸框还原到原视频完整坐标系 */
+export function mapCropBoxToSource(crop: RectBox, localBox: FaceBox): FaceBox {
+  return {
+    x: crop.x + localBox.x,
+    y: crop.y + localBox.y,
+    width: localBox.width,
+    height: localBox.height,
+    score: localBox.score,
+  };
 }
 
 export const FACE_Y_RATIO_MIN = 0.32;
@@ -92,14 +170,16 @@ export function computeOverlaySafeInsets(slot: RectBox, overlays: RectBox[]): Sa
 export function nudgeFaceFraming(
   base: { focusX?: number | null; focusY?: number | null; zoom?: number | null } | undefined,
   defaults: { focusX: number; focusY: number; zoom: number },
-  delta: { deltaScreenY?: number; deltaZoom?: number }
+  delta: { deltaScreenY?: number; deltaZoom?: number; resetZoom?: boolean }
 ): ComputedFaceFraming {
   const curX = typeof base?.focusX === 'number' && Number.isFinite(base.focusX) ? base.focusX : defaults.focusX;
   const curY = typeof base?.focusY === 'number' && Number.isFinite(base.focusY) ? base.focusY : defaults.focusY;
   const curZ = typeof base?.zoom === 'number' && Number.isFinite(base.zoom) ? base.zoom : defaults.zoom;
 
   const nextY = Math.round(Math.max(0, Math.min(100, curY - (delta.deltaScreenY ?? 0))) * 10) / 10;
-  const nextZ = Math.round(Math.max(1, Math.min(3, curZ + (delta.deltaZoom ?? 0))) * 100) / 100;
+  const nextZ = delta.resetZoom
+    ? 1
+    : Math.round(Math.max(1, Math.min(3, curZ + (delta.deltaZoom ?? 0))) * 100) / 100;
   return {
     focusX: Math.round(Math.max(0, Math.min(100, curX)) * 10) / 10,
     focusY: nextY,
@@ -172,6 +252,16 @@ export function computeFaceFraming(
     safeTopPx?: number;
     /** 底部被标题卡等遮挡的像素高度（自动避让标题卡时传入） */
     safeBottomPx?: number;
+    /** 是否调整水平 X 坐标（默认 true） */
+    adjustX?: boolean;
+    /** 是否调整垂直 Y 坐标（默认 true） */
+    adjustY?: boolean;
+    /** 是否允许放大/缩小 zoom（默认 true；false 时锁定当前 zoom，并按该 zoom 精确计算 X/Y） */
+    adjustZoom?: boolean;
+    /** 当前已有的取景参数（未勾选的维度保留原值） */
+    currentFraming?: { focusX?: number | null; focusY?: number | null; zoom?: number | null };
+    /** 默认取景回退值 */
+    defaultFraming?: { focusX: number; focusY: number; zoom: number };
   }
 ): ComputedFaceFraming {
   const presetCfg = FACE_FRAMING_PRESETS[options?.preset || 'closeup'] || FACE_FRAMING_PRESETS.closeup;
@@ -179,6 +269,24 @@ export function computeFaceFraming(
   const maxZoom = options?.maxZoom ?? presetCfg.maxZoom;
   const rawTargetY = options?.targetYRatio ?? presetCfg.targetYRatio;
   const targetYRatio = Math.max(FACE_Y_RATIO_MIN, Math.min(FACE_Y_RATIO_MAX, rawTargetY));
+
+  const adjustX = options?.adjustX !== false;
+  const adjustY = options?.adjustY !== false;
+  const adjustZoom = options?.adjustZoom !== false;
+
+  const defF = options?.defaultFraming ?? { focusX: 50, focusY: 50, zoom: 1 };
+  const curX =
+    typeof options?.currentFraming?.focusX === 'number' && Number.isFinite(options.currentFraming.focusX)
+      ? options.currentFraming.focusX
+      : defF.focusX;
+  const curY =
+    typeof options?.currentFraming?.focusY === 'number' && Number.isFinite(options.currentFraming.focusY)
+      ? options.currentFraming.focusY
+      : defF.focusY;
+  const curZ =
+    typeof options?.currentFraming?.zoom === 'number' && Number.isFinite(options.currentFraming.zoom)
+      ? Math.max(1, Math.min(3, options.currentFraming.zoom))
+      : Math.max(1, Math.min(3, defF.zoom));
 
   const srcW = Math.max(1, src.w);
   const srcH = Math.max(1, src.h);
@@ -195,7 +303,9 @@ export function computeFaceFraming(
     (visibleH * targetFill) / Math.max(1, box.height)
   );
   const rawZoom = reqScale / Math.max(1e-6, baseScale);
-  const zoom = Math.round(Math.max(1, Math.min(maxZoom, rawZoom)) * 100) / 100;
+  const zoom = adjustZoom
+    ? Math.round(Math.max(1, Math.min(maxZoom, rawZoom)) * 100) / 100
+    : Math.round(curZ * 100) / 100;
 
   const faceCenterX = box.x + box.width * 0.5;
   const faceCenterY = box.y + box.height * 0.46;
@@ -203,8 +313,12 @@ export function computeFaceFraming(
   // 将目标纵向比例映射到扣除遮挡后的真实可见区
   const effectiveYRatio = Math.max(0.15, Math.min(0.85, (safeTop + visibleH * targetYRatio) / slotH));
 
-  const focusX = focusXForPoint(faceCenterX, { w: srcW, h: srcH }, { w: slotW, h: slotH }, zoom, 0.5);
-  const focusY = focusYForPoint(faceCenterY, { w: srcW, h: srcH }, { w: slotW, h: slotH }, zoom, effectiveYRatio);
+  const focusX = adjustX
+    ? focusXForPoint(faceCenterX, { w: srcW, h: srcH }, { w: slotW, h: slotH }, zoom, 0.5)
+    : Math.round(Math.max(0, Math.min(100, curX)) * 10) / 10;
+  const focusY = adjustY
+    ? focusYForPoint(faceCenterY, { w: srcW, h: srcH }, { w: slotW, h: slotH }, zoom, effectiveYRatio)
+    : Math.round(Math.max(0, Math.min(100, curY)) * 10) / 10;
 
   return { focusX, focusY, zoom };
 }

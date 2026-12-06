@@ -1,8 +1,7 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useStore } from '../../store/index.js';
-import { Preset, TextCardLayer, Row, TabRandomAssignConfig, CanvasRatio } from '../../../shared/types.js';
+import { Preset, TextCardLayer, Row, TabRandomAssignConfig, CanvasRatio, PhoneGroupPreset } from '../../../shared/types.js';
 import { isBuiltinPreset, BUILTIN_STYLE_GROUPS, getPresetStyleGroupMeta } from '../../../shared/defaults.js';
-import { flipGridTreeH } from '../../../shared/layout.js';
 import * as api from '../../api/index.js';
 import {
   X,
@@ -12,12 +11,17 @@ import {
   Square,
   ArrowUp,
   ArrowDown,
+  ArrowUpDown,
+  ArrowLeft,
+  ArrowRight,
+  GripVertical,
   Layers,
   Shuffle,
   RotateCw,
   Boxes,
   HelpCircle,
   Folder,
+  FileVideo,
   Plus,
   Trash2,
   Video,
@@ -27,7 +31,38 @@ import {
   Film,
   Grid,
   Search,
+  Phone,
+  Pencil,
+  Save,
+  LayoutGrid,
+  List,
+  Maximize2,
+  Clock,
 } from 'lucide-react';
+import {
+  parsePhoneLines,
+  reversePhoneLines,
+  parseInlinePhoneGroups,
+  generatePhoneGroupSequence,
+  applyPhoneGroupToRow,
+} from '../../../shared/phone-groups.js';
+import {
+  analyzePresetLayoutCoverage,
+  assignPresetsByRowLayout,
+  buildLayoutPatchFromPreset,
+  detectRowLayoutChoiceId,
+  findAutoSelectPresetIdsForLayouts,
+  getRowEffectiveRatio,
+  PresetPreviewSpec,
+  resolvePresetLayoutBinding,
+  resolvePresetPreviewSpec,
+  RowLayoutTargetMeta,
+} from '../../../shared/preset-layout-binding.js';
+import {
+  BatchPresetGalleryOverlay,
+  BatchPresetGridCards,
+  BatchPresetHoverPreview,
+} from './BatchPresetGalleryPicker.js';
 import {
   SubVideoSlotKey,
   ALL_SUB_SLOTS,
@@ -39,11 +74,27 @@ import {
   LayoutChoiceItem,
   getAllAvailableLayoutChoices,
   generateLayoutSequence,
+  buildLayoutAssignRowPatch,
   ALL_CANVAS_RATIOS,
   generateRatioSequence,
   AssignAlgoMode,
 } from '../../../shared/batch-assign.js';
 import { shuffleAssign } from '../../../shared/cycle-assign.js';
+import { getRowLayers } from '../../../shared/row-layers.js';
+import { BUILTIN_GRID_PRESETS, getCanvasDimensions } from '../../../shared/layout.js';
+import {
+  detectRowMirrorAxesRelativeToTemplate,
+  mirrorLayersForAxes,
+  mirrorLayersForSwap,
+  type LayerMirrorAxis,
+} from '../../../shared/layer-mirror.js';
+import {
+  groupLooseFilesByDir,
+  mergeMountedGroups,
+  removeSingleFileFromPool,
+  aggregateSlotPoolsToUnified,
+  distributeUnifiedToEmptySlots,
+} from '../../../shared/media-pool.js';
 import {
   getPresetCategory,
   getPresetStyleGroup,
@@ -60,11 +111,15 @@ export const MultiPresetAssignModal: React.FC = () => {
     closeDialog,
     presets,
     customGridPresets,
+    phoneGroups,
+    savePhoneGroup,
+    deletePhoneGroup,
+    reorderPhoneGroups,
+    reloadPhoneGroups,
     project,
     activeTabId,
     selectedRowIds,
     updateRow,
-    setColumnMediaPool,
     setTabRandomAssignConfig,
     clearTabSubVideoPools,
     probePaths,
@@ -96,6 +151,7 @@ export const MultiPresetAssignModal: React.FC = () => {
     return Boolean(hasFiles);
   });
   const [enablePreset, setEnablePreset] = useState(savedCfg?.enablePreset ?? true);
+  const [enablePhone, setEnablePhone] = useState(savedCfg?.enablePhone ?? false);
 
   // 面板展开/折叠状态（独立于 enable*，方便用户折叠卡片节省空间但保留勾选）
   const [openLayout, setOpenLayout] = useState<boolean>(() => savedCfg?.enableLayout ?? false);
@@ -107,11 +163,13 @@ export const MultiPresetAssignModal: React.FC = () => {
     return Boolean(hasFiles);
   });
   const [openPreset, setOpenPreset] = useState<boolean>(() => savedCfg?.enablePreset ?? true);
+  const [openPhone, setOpenPhone] = useState<boolean>(() => savedCfg?.enablePhone ?? false);
 
   const scrollBodyRef = useRef<HTMLDivElement | null>(null);
   const cardLayoutRef = useRef<HTMLDivElement | null>(null);
   const cardVideoRef = useRef<HTMLDivElement | null>(null);
   const cardPresetRef = useRef<HTMLDivElement | null>(null);
+  const cardPhoneRef = useRef<HTMLDivElement | null>(null);
 
   // ==========================
   // 模块 1：画面布局与画布比例混排状态
@@ -156,12 +214,23 @@ export const MultiPresetAssignModal: React.FC = () => {
   const [selectedRatios, setSelectedRatios] = useState<CanvasRatio[]>(
     savedCfg?.selectedRatios || []
   );
+  const [followLayoutRatio, setFollowLayoutRatio] = useState<boolean>(
+    savedCfg?.followLayoutRatio ?? true
+  );
   const [autoSquareForDuet, setAutoSquareForDuet] = useState<boolean>(
     savedCfg?.autoSquareForDuet ?? false
   );
   const [randomSwapMainSub, setRandomSwapMainSub] = useState<boolean>(
     savedCfg?.randomSwapMainSub ?? false
   );
+  // 主副互换时图层是否同步对称（默认开启）
+  const [mirrorLayersOnSwap, setMirrorLayersOnSwap] = useState<boolean>(() => {
+    try {
+      return window.localStorage.getItem('split-studio.mirrorLayersOnSwap') !== '0';
+    } catch {
+      return true;
+    }
+  });
   const [layoutAlgoMode, setLayoutAlgoMode] = useState<AssignAlgoMode>(
     (savedCfg?.layoutAlgoMode as AssignAlgoMode) || 'shuffle'
   );
@@ -189,14 +258,21 @@ export const MultiPresetAssignModal: React.FC = () => {
     if (savedCfg?.mainMountedFolders && savedCfg.mainMountedFolders.length > 0) {
       return savedCfg.mainMountedFolders;
     }
-    if (tabPools?.longVideo?.folderPath && tabPools.longVideo.files?.length) {
-      return [
-        {
-          folderPath: tabPools.longVideo.folderPath,
-          folderName: tabPools.longVideo.folderPath.split(/[\\/]/).pop() || '1号主视频文件夹',
-          files: tabPools.longVideo.files,
-        },
-      ];
+    if (tabPools?.longVideo?.folders && tabPools.longVideo.folders.length > 0) {
+      return tabPools.longVideo.folders;
+    }
+    if (tabPools?.longVideo?.files?.length) {
+      if (tabPools.longVideo.folderPath) {
+        return [
+          {
+            folderPath: tabPools.longVideo.folderPath,
+            folderName: tabPools.longVideo.folderPath.split(/[\\/]/).pop() || '1号主视频文件夹',
+            files: tabPools.longVideo.files,
+            sourceType: 'folder',
+          },
+        ];
+      }
+      return groupLooseFilesByDir(tabPools.longVideo.files);
     }
     return [];
   });
@@ -218,15 +294,22 @@ export const MultiPresetAssignModal: React.FC = () => {
     if (savedCfg?.mountedFolders && savedCfg.mountedFolders.length > 0) {
       return savedCfg.mountedFolders;
     }
-    if (tabPools?.shortLoop?.folderPath && tabPools.shortLoop.files?.length) {
-      return [
-        {
-          folderPath: tabPools.shortLoop.folderPath,
-          folderName:
-            tabPools.shortLoop.folderPath.split(/[\\/]/).pop() || '副视频文件夹',
-          files: tabPools.shortLoop.files,
-        },
-      ];
+    if (tabPools?.shortLoop?.folders && tabPools.shortLoop.folders.length > 0) {
+      return tabPools.shortLoop.folders;
+    }
+    if (tabPools?.shortLoop?.files?.length) {
+      if (tabPools.shortLoop.folderPath) {
+        return [
+          {
+            folderPath: tabPools.shortLoop.folderPath,
+            folderName:
+              tabPools.shortLoop.folderPath.split(/[\\/]/).pop() || '副视频文件夹',
+            files: tabPools.shortLoop.files,
+            sourceType: 'folder',
+          },
+        ];
+      }
+      return groupLooseFilesByDir(tabPools.shortLoop.files);
     }
     return [];
   });
@@ -327,6 +410,34 @@ export const MultiPresetAssignModal: React.FC = () => {
   const [presetKeyword, setPresetKeyword] = useState('');
   const [presetCategoryFilter, setPresetCategoryFilter] = useState<string>('all');
   const [presetLayoutFilter, setPresetLayoutFilter] = useState<string>('all');
+  const [presetViewMode, setPresetViewMode] = useState<'gallery' | 'list'>(() => {
+    try {
+      const saved = window.localStorage.getItem('split-studio.batchPresetViewMode');
+      return saved === 'list' ? 'list' : 'gallery';
+    } catch {
+      return 'gallery';
+    }
+  });
+  const [presetPreviewTime, setPresetPreviewTime] = useState<number>(2);
+  const [hoveredPresetId, setHoveredPresetId] = useState<string | null>(null);
+  const [showPresetGalleryOverlay, setShowPresetGalleryOverlay] = useState<boolean>(false);
+
+  const togglePresetViewMode = (mode: 'gallery' | 'list') => {
+    setPresetViewMode(mode);
+    try {
+      window.localStorage.setItem('split-studio.batchPresetViewMode', mode);
+    } catch {
+      // ignore storage errors
+    }
+  };
+
+  const presetPreviewSpecById = useMemo(() => {
+    const map = new Map<string, PresetPreviewSpec>();
+    for (const p of presets) {
+      map.set(p.id, resolvePresetPreviewSpec(p, allLayoutChoices));
+    }
+    return map;
+  }, [presets, allLayoutChoices]);
 
   const selectedLayoutTags = useMemo(() => {
     const tags = new Set<string>();
@@ -409,6 +520,84 @@ export const MultiPresetAssignModal: React.FC = () => {
     (savedCfg?.presetAlgoMode as AssignAlgoMode) || 'cycle'
   );
   const [presetChunkSize, setPresetChunkSize] = useState<number>(savedCfg?.presetChunkSize ?? 5);
+  const [matchPresetByLayout, setMatchPresetByLayout] = useState<boolean>(
+    savedCfg?.matchPresetByLayout ?? true
+  );
+
+  // ==========================
+  // 模块 4：号码组批量配发与多号轮配状态
+  // ==========================
+  const [phoneSourceMode, setPhoneSourceMode] = useState<'groups' | 'inline'>(
+    savedCfg?.phoneSourceMode || 'groups'
+  );
+  const [selectedPhoneGroupIds, setSelectedPhoneGroupIds] = useState<string[]>(
+    savedCfg?.selectedPhoneGroupIds || []
+  );
+  const [phoneInlineText, setPhoneInlineText] = useState<string>(savedCfg?.phoneInlineText || '');
+  const [phoneAlgoMode, setPhoneAlgoMode] = useState<AssignAlgoMode>(
+    (savedCfg?.phoneAlgoMode as AssignAlgoMode) || 'shuffle'
+  );
+  const [phoneChunkSize, setPhoneChunkSize] = useState<number>(savedCfg?.phoneChunkSize ?? 5);
+  const [phoneApplyInviteText, setPhoneApplyInviteText] = useState<boolean>(
+    savedCfg?.phoneApplyInviteText ?? false
+  );
+  const [editingPhoneGroup, setEditingPhoneGroup] = useState<{
+    id?: string;
+    name: string;
+    phones: string;
+    inviteText: string;
+  } | null>(null);
+  const [isSavingPhoneGroup, setIsSavingPhoneGroup] = useState(false);
+  const [draggingPhoneGroupId, setDraggingPhoneGroupId] = useState<string | null>(null);
+  const [dragOverPhoneGroupId, setDragOverPhoneGroupId] = useState<string | null>(null);
+  const [draggingPresetId, setDraggingPresetId] = useState<string | null>(null);
+  const [dragOverPresetId, setDragOverPresetId] = useState<string | null>(null);
+
+  const selectedPhoneOrderMap = useMemo(
+    () => new Map(selectedPhoneGroupIds.map((id, i) => [id, i])),
+    [selectedPhoneGroupIds]
+  );
+
+  /** 将已选预设按勾选顺序置顶显示，未勾选保留在下方，使 ↑ / ↓ 与拖拽真正移动视觉行且徽章 1..N 递增 */
+  const orderedFilteredPresets = useMemo(() => {
+    const selectedRank = new Map(selectedPresetIds.map((id, i) => [id, i]));
+    const checked: Preset[] = [];
+    const unchecked: Preset[] = [];
+    for (const p of filteredPresets) {
+      if (selectedRank.has(p.id)) checked.push(p);
+      else unchecked.push(p);
+    }
+    checked.sort((a, b) => (selectedRank.get(a.id) ?? 0) - (selectedRank.get(b.id) ?? 0));
+    return [...checked, ...unchecked];
+  }, [filteredPresets, selectedPresetIds]);
+
+  const orderedSelectedPresetsInView = useMemo(
+    () => orderedFilteredPresets.filter((p) => selectedPresetOrderMap.has(p.id)),
+    [orderedFilteredPresets, selectedPresetOrderMap]
+  );
+
+  // 打开弹窗时记录初始配置的快照，点击底部「取消」时恢复而不落盘脏修改
+  const modalOpenSnapshotRef = useRef<{
+    tabId: string;
+    cfg: TabRandomAssignConfig | undefined;
+  } | null>(null);
+
+  const parsedInlinePhoneGroups = useMemo(
+    () => parseInlinePhoneGroups(phoneInlineText),
+    [phoneInlineText]
+  );
+
+  const selectedPhoneGroups = useMemo(() => {
+    const map = new Map(phoneGroups.map((g) => [g.id, g]));
+    return selectedPhoneGroupIds
+      .map((id) => map.get(id))
+      .filter((g): g is PhoneGroupPreset => Boolean(g));
+  }, [phoneGroups, selectedPhoneGroupIds]);
+
+  const activePhoneGroups = useMemo(
+    () => (phoneSourceMode === 'inline' ? parsedInlinePhoneGroups : selectedPhoneGroups),
+    [phoneSourceMode, parsedInlinePhoneGroups, selectedPhoneGroups]
+  );
 
   const syncToTab = useCallback(
     (patch: Partial<TabRandomAssignConfig>) => {
@@ -420,8 +609,19 @@ export const MultiPresetAssignModal: React.FC = () => {
   const prevTabIdRef = useRef<string | null>(null);
 
   useEffect(() => {
-    if (!dialogs.multiPresetAssign) return;
+    if (!dialogs.multiPresetAssign) {
+      modalOpenSnapshotRef.current = null;
+      return;
+    }
+    if (!modalOpenSnapshotRef.current || modalOpenSnapshotRef.current.tabId !== activeTabId) {
+      const snapTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
+      modalOpenSnapshotRef.current = {
+        tabId: activeTabId,
+        cfg: snapTab?.randomAssignConfig ? structuredClone(snapTab.randomAssignConfig) : undefined,
+      };
+    }
     setScope(selectedRowIds.length > 0 ? 'selected' : 'all');
+    void reloadPhoneGroups();
 
     if (prevTabIdRef.current === activeTabId) return;
     prevTabIdRef.current = activeTabId;
@@ -438,11 +638,23 @@ export const MultiPresetAssignModal: React.FC = () => {
       setEnablePreset(cfg.enablePreset);
       setOpenPreset(cfg.enablePreset);
     }
+    if (cfg?.enablePhone !== undefined) {
+      setEnablePhone(cfg.enablePhone);
+      setOpenPhone(cfg.enablePhone);
+    }
+    if (cfg?.phoneSourceMode) setPhoneSourceMode(cfg.phoneSourceMode);
+    if (cfg?.selectedPhoneGroupIds) setSelectedPhoneGroupIds(cfg.selectedPhoneGroupIds);
+    if (cfg?.phoneInlineText !== undefined) setPhoneInlineText(cfg.phoneInlineText);
+    if (cfg?.phoneAlgoMode) setPhoneAlgoMode(cfg.phoneAlgoMode as AssignAlgoMode);
+    if (cfg?.phoneChunkSize) setPhoneChunkSize(cfg.phoneChunkSize);
+    if (cfg?.phoneApplyInviteText !== undefined) setPhoneApplyInviteText(cfg.phoneApplyInviteText);
     if (cfg?.selectedLayoutIds) {
       setSelectedLayoutIds(cfg.selectedLayoutIds.filter((id) => validLayoutIdSet.has(id)));
     }
     if (cfg?.selectedRatios) setSelectedRatios(cfg.selectedRatios);
     else setSelectedRatios([]);
+    if (cfg?.followLayoutRatio !== undefined) setFollowLayoutRatio(cfg.followLayoutRatio);
+    else setFollowLayoutRatio(true);
     if (cfg?.autoSquareForDuet !== undefined) setAutoSquareForDuet(cfg.autoSquareForDuet);
     else setAutoSquareForDuet(false);
     if (cfg?.randomSwapMainSub !== undefined) setRandomSwapMainSub(cfg.randomSwapMainSub);
@@ -459,14 +671,19 @@ export const MultiPresetAssignModal: React.FC = () => {
     let mFolders: api.ScannedFolderGroup[] = cfg?.mainMountedFolders || [];
     if (mFiles.length === 0 && mp?.longVideo?.files?.length) {
       mFiles = mp.longVideo.files;
-      if (mp.longVideo.folderPath) {
+      if (mp.longVideo.folders?.length) {
+        mFolders = mp.longVideo.folders;
+      } else if (mp.longVideo.folderPath) {
         mFolders = [
           {
             folderPath: mp.longVideo.folderPath,
             folderName: mp.longVideo.folderPath.split(/[\\/]/).pop() || '1号主视频文件夹',
             files: mFiles,
+            sourceType: 'folder',
           },
         ];
+      } else {
+        mFolders = groupLooseFilesByDir(mFiles);
       }
     }
     setMainVideoFiles(mFiles);
@@ -479,6 +696,8 @@ export const MultiPresetAssignModal: React.FC = () => {
     }
     if (cfg?.presetAlgoMode) setPresetAlgoMode(cfg.presetAlgoMode as AssignAlgoMode);
     if (cfg?.presetChunkSize) setPresetChunkSize(cfg.presetChunkSize);
+    if (cfg?.matchPresetByLayout !== undefined) setMatchPresetByLayout(cfg.matchPresetByLayout);
+    else setMatchPresetByLayout(true);
     if (cfg?.subPoolMode) setSubPoolMode(cfg.subPoolMode);
     if (cfg?.fillMode) setFillMode(cfg.fillMode);
     if (cfg?.clearUnusedSlots !== undefined) setClearUnusedSlots(cfg.clearUnusedSlots);
@@ -491,14 +710,19 @@ export const MultiPresetAssignModal: React.FC = () => {
     let uFolders: api.ScannedFolderGroup[] = cfg?.mountedFolders || [];
     if (uFiles.length === 0 && mp?.shortLoop?.files?.length) {
       uFiles = mp.shortLoop.files;
-      if (mp.shortLoop.folderPath) {
+      if (mp.shortLoop.folders?.length) {
+        uFolders = mp.shortLoop.folders;
+      } else if (mp.shortLoop.folderPath) {
         uFolders = [
           {
             folderPath: mp.shortLoop.folderPath,
             folderName: mp.shortLoop.folderPath.split(/[\\/]/).pop() || '副视频文件夹',
             files: uFiles,
+            sourceType: 'folder',
           },
         ];
+      } else {
+        uFolders = groupLooseFilesByDir(uFiles);
       }
     }
 
@@ -524,14 +748,27 @@ export const MultiPresetAssignModal: React.FC = () => {
       }
       if (cfg?.slotFolders?.[k]?.length) {
         sFolders[k] = cfg.slotFolders[k];
-      } else if (mp?.[k]?.folderPath && mp[k].files?.length) {
-        sFolders[k] = [
-          {
-            folderPath: mp[k].folderPath!,
-            folderName: mp[k].folderPath!.split(/[\\/]/).pop() || `${k}文件夹`,
-            files: mp[k].files,
-          },
-        ];
+      } else if (mp?.[k]?.folders?.length) {
+        sFolders[k] = mp[k].folders!;
+      } else if (mp?.[k]?.files?.length) {
+        sFolders[k] = mp[k].folderPath
+          ? [
+              {
+                folderPath: mp[k].folderPath!,
+                folderName: mp[k].folderPath!.split(/[\\/]/).pop() || `${k}文件夹`,
+                files: mp[k].files,
+                sourceType: 'folder',
+              },
+            ]
+          : groupLooseFilesByDir(mp[k].files);
+      }
+    }
+
+    if ((cfg?.subPoolMode ?? 'unified') === 'unified' && uFiles.length === 0) {
+      const aggregated = aggregateSlotPoolsToUnified(ALL_SUB_SLOTS, sFolders, sFiles);
+      if (aggregated.files.length > 0) {
+        uFiles = aggregated.files;
+        uFolders = aggregated.folders;
       }
     }
 
@@ -559,7 +796,138 @@ export const MultiPresetAssignModal: React.FC = () => {
     return rows;
   }, [scope, rows, selectedRowIds]);
 
+  const selectedPresetObjs = useMemo(() => {
+    const map = new Map(presets.map((p) => [p.id, p]));
+    return selectedPresetIds
+      .map((id) => map.get(id))
+      .filter((p): p is Preset => Boolean(p));
+  }, [presets, selectedPresetIds]);
+
+  // 保持已选号码组编号 1..N 与列表实际视觉顺序严格一致
+  useEffect(() => {
+    if (phoneGroups.length === 0 || selectedPhoneGroupIds.length <= 1) return;
+    const rank = new Map(phoneGroups.map((g, i) => [g.id, i]));
+    const aligned = [...selectedPhoneGroupIds].sort(
+      (a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER)
+    );
+    const same =
+      aligned.length === selectedPhoneGroupIds.length &&
+      aligned.every((id, idx) => id === selectedPhoneGroupIds[idx]);
+    if (!same) {
+      setSelectedPhoneGroupIds(aligned);
+    }
+  }, [phoneGroups, selectedPhoneGroupIds]);
+
+  // 实时计算本次混排涉及的所有 (布局, 画幅) 目标组合，供模块 ③ 一键勾选匹配预设与缺口预警使用
+  const previewTargetLayoutSpecs = useMemo(() => {
+    const specs: Array<{ layoutChoiceId: string | null; canvasRatio: CanvasRatio }> = [];
+    const defaultRatio = currentTab?.canvasRatio || project.defaults.canvasRatio || '9:16';
+
+    if (enableLayout && selectedLayoutIds.length > 0) {
+      const choiceMap = new Map(allLayoutChoices.map((c) => [c.id, c]));
+      const chosen = selectedLayoutIds
+        .map((id) => choiceMap.get(id))
+        .filter((c): c is LayoutChoiceItem => Boolean(c));
+      for (const c of chosen) {
+        if (followLayoutRatio && c.boundCanvasRatio) {
+          specs.push({ layoutChoiceId: c.id, canvasRatio: c.boundCanvasRatio });
+        } else if (autoSquareForDuet && c.layout === 'duet') {
+          specs.push({ layoutChoiceId: c.id, canvasRatio: '1:1' });
+        } else if (selectedRatios.length > 0) {
+          selectedRatios.forEach((r) => specs.push({ layoutChoiceId: c.id, canvasRatio: r }));
+        } else {
+          specs.push({ layoutChoiceId: c.id, canvasRatio: defaultRatio });
+        }
+      }
+      return specs;
+    }
+
+    for (const r of targetRows) {
+      const layoutChoiceId = detectRowLayoutChoiceId(r, currentTab, mergedCustomGridPresets);
+      if (enableLayout && selectedRatios.length > 0) {
+        selectedRatios.forEach((ratio) => specs.push({ layoutChoiceId, canvasRatio: ratio }));
+      } else {
+        specs.push({
+          layoutChoiceId,
+          canvasRatio: getRowEffectiveRatio(r, currentTab, project.defaults),
+        });
+      }
+    }
+    return specs;
+  }, [
+    enableLayout,
+    selectedLayoutIds,
+    allLayoutChoices,
+    followLayoutRatio,
+    autoSquareForDuet,
+    selectedRatios,
+    targetRows,
+    currentTab,
+    mergedCustomGridPresets,
+    project.defaults,
+  ]);
+
+  const presetCoverageGaps = useMemo(() => {
+    if (!enablePreset || !matchPresetByLayout) return [];
+    return analyzePresetLayoutCoverage(
+      previewTargetLayoutSpecs,
+      selectedPresetObjs,
+      presets,
+      allLayoutChoices
+    );
+  }, [
+    enablePreset,
+    matchPresetByLayout,
+    previewTargetLayoutSpecs,
+    selectedPresetObjs,
+    presets,
+    allLayoutChoices,
+  ]);
+
   if (!dialogs.multiPresetAssign) return null;
+
+  const handleSwitchSubPoolMode = (nextMode: 'unified' | 'perSlot') => {
+    if (nextMode === subPoolMode) return;
+    if (nextMode === 'unified') {
+      const aggregated = aggregateSlotPoolsToUnified(ALL_SUB_SLOTS, slotFolders, slotFiles);
+      if (aggregated.files.length > 0) {
+        setMountedFolders(aggregated.folders);
+        setSubVideoFiles(aggregated.files);
+        setSubPoolMode('unified');
+        syncToTab({
+          subPoolMode: 'unified',
+          mountedFolders: aggregated.folders,
+          subVideoFiles: aggregated.files,
+        });
+        return;
+      }
+      setSubPoolMode('unified');
+      syncToTab({ subPoolMode: 'unified' });
+      return;
+    }
+
+    // unified -> perSlot：仅当所有槽位都为空时，自动把统一池中的文件组分配到各槽位；已有槽位则保留原配置
+    const dist = distributeUnifiedToEmptySlots(
+      ALL_SUB_SLOTS,
+      slotFolders,
+      slotFiles,
+      mountedFolders,
+      subVideoFiles
+    );
+    if (dist.changed) {
+      setSlotFolders(dist.slotFolders);
+      setSlotFiles(dist.slotFiles);
+      setSubPoolMode('perSlot');
+      syncToTab({
+        subPoolMode: 'perSlot',
+        slotFolders: dist.slotFolders,
+        slotFiles: dist.slotFiles,
+      });
+      return;
+    }
+    setSubPoolMode('perSlot');
+    syncToTab({ subPoolMode: 'perSlot' });
+  };
 
   // ==========================
   // 布局与画布比例选择交互
@@ -590,10 +958,38 @@ export const MultiPresetAssignModal: React.FC = () => {
     setSelectedLayoutIds([]);
   };
 
+  const handleMoveLayoutOrder = (id: string, delta: -1 | 1, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedLayoutIds((prev) => {
+      const idx = prev.indexOf(id);
+      const target = idx + delta;
+      if (idx < 0 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const tmp = next[idx];
+      next[idx] = next[target];
+      next[target] = tmp;
+      return next;
+    });
+  };
+
   const handleToggleRatio = (ratio: CanvasRatio) => {
     setSelectedRatios((prev) =>
       prev.includes(ratio) ? prev.filter((r) => r !== ratio) : [...prev, ratio]
     );
+  };
+
+  const handleMoveRatioOrder = (ratio: CanvasRatio, delta: -1 | 1, e: React.MouseEvent) => {
+    e.stopPropagation();
+    setSelectedRatios((prev) => {
+      const idx = prev.indexOf(ratio);
+      const target = idx + delta;
+      if (idx < 0 || target < 0 || target >= prev.length) return prev;
+      const next = [...prev];
+      const tmp = next[idx];
+      next[idx] = next[target];
+      next[target] = tmp;
+      return next;
+    });
   };
 
   // ==========================
@@ -621,131 +1017,111 @@ export const MultiPresetAssignModal: React.FC = () => {
 
     // 针对 1号主视频专属池的独立挂载
     if (targetSlot === 'longVideo') {
-      let nextMainFolders = [...mainMountedFolders];
-      if (validFolders.length > 0) {
-        const incomingPaths = new Set(validFolders.map((f) => f.folderPath));
-        nextMainFolders = [
-          ...nextMainFolders.filter((x) => !incomingPaths.has(x.folderPath)),
-          ...validFolders,
-        ];
-      }
-      const nextMainFiles = Array.from(new Set([...mainVideoFiles, ...validAll]));
-      setMainMountedFolders(nextMainFolders);
-      setMainVideoFiles(nextMainFiles);
+      const mergedMain = mergeMountedGroups(mainMountedFolders, mainVideoFiles, validFolders, validAll);
+      setMainMountedFolders(mergedMain.folders);
+      setMainVideoFiles(mergedMain.files);
       setIncludeMainVideo(true);
       setMainVideoMode('dedicated');
       syncToTab({
         includeMainVideo: true,
         mainVideoMode: 'dedicated',
-        mainMountedFolders: nextMainFolders,
-        mainVideoFiles: nextMainFiles,
+        mainMountedFolders: mergedMain.folders,
+        mainVideoFiles: mergedMain.files,
         enableSubVideo: true,
       });
-      setColumnMediaPool('longVideo', nextMainFiles, nextMainFolders[0]?.folderPath);
       return;
     }
 
     if (subPoolMode === 'perSlot') {
-      let nextFolders = { ...slotFolders };
-      let nextFiles = { ...slotFiles };
+      const nextFolders = { ...slotFolders };
+      const nextFiles = { ...slotFiles };
       // 若一次拖入/选择了多个文件夹，自动按顺序依次分配（若已开启1号主视频且未指定槽位，则第1个文件夹给1号主视频，其余给 2~6号副视频）
       if (validFolders.length >= 2) {
         if (!targetSlot && includeMainVideo) {
           const firstFolder = validFolders[0];
-          const nextMainFolders = [
-            ...mainMountedFolders.filter((x) => x.folderPath !== firstFolder.folderPath),
-            firstFolder,
-          ];
-          const nextMainFiles = Array.from(new Set([...mainVideoFiles, ...firstFolder.files]));
-          setMainMountedFolders(nextMainFolders);
-          setMainVideoFiles(nextMainFiles);
+          const mergedMain = mergeMountedGroups(mainMountedFolders, mainVideoFiles, [firstFolder], firstFolder.files);
+          setMainMountedFolders(mergedMain.folders);
+          setMainVideoFiles(mergedMain.files);
           setMainVideoMode('dedicated');
-          setColumnMediaPool('longVideo', nextMainFiles, nextMainFolders[0]?.folderPath);
 
           validFolders.slice(1).forEach((folder, i) => {
             const slotKey = ALL_SUB_SLOTS[i % ALL_SUB_SLOTS.length];
-            const existing = nextFolders[slotKey] || [];
-            const filtered = existing.filter((x) => x.folderPath !== folder.folderPath);
-            nextFolders[slotKey] = [...filtered, folder];
-            nextFiles[slotKey] = Array.from(new Set([...(nextFiles[slotKey] || []), ...folder.files]));
+            const mergedSlot = mergeMountedGroups(
+              nextFolders[slotKey] || [],
+              nextFiles[slotKey] || [],
+              [folder],
+              folder.files
+            );
+            nextFolders[slotKey] = mergedSlot.folders;
+            nextFiles[slotKey] = mergedSlot.files;
           });
           setSlotFolders(nextFolders);
           setSlotFiles(nextFiles);
           syncToTab({
             includeMainVideo: true,
             mainVideoMode: 'dedicated',
-            mainMountedFolders: nextMainFolders,
-            mainVideoFiles: nextMainFiles,
+            mainMountedFolders: mergedMain.folders,
+            mainVideoFiles: mergedMain.files,
             slotFolders: nextFolders,
             slotFiles: nextFiles,
             enableSubVideo: true,
             subPoolMode: 'perSlot',
           });
-          for (const k of ALL_SUB_SLOTS) {
-            if (nextFiles[k]?.length) {
-              setColumnMediaPool(k, nextFiles[k], nextFolders[k]?.[0]?.folderPath);
-            }
-          }
           return;
         }
 
         const startIdx = targetSlot ? Math.max(0, ALL_SUB_SLOTS.indexOf(targetSlot)) : 0;
         validFolders.forEach((folder, i) => {
           const slotKey = ALL_SUB_SLOTS[(startIdx + i) % ALL_SUB_SLOTS.length];
-          const existing = nextFolders[slotKey] || [];
-          const filtered = existing.filter((x) => x.folderPath !== folder.folderPath);
-          nextFolders[slotKey] = [...filtered, folder];
-          nextFiles[slotKey] = Array.from(new Set([...(nextFiles[slotKey] || []), ...folder.files]));
+          const mergedSlot = mergeMountedGroups(
+            nextFolders[slotKey] || [],
+            nextFiles[slotKey] || [],
+            [folder],
+            folder.files
+          );
+          nextFolders[slotKey] = mergedSlot.folders;
+          nextFiles[slotKey] = mergedSlot.files;
         });
       } else {
         const slotKey = targetSlot || 'shortLoop';
-        if (validFolders.length > 0) {
-          const existing = nextFolders[slotKey] || [];
-          const incomingPaths = new Set(validFolders.map((f) => f.folderPath));
-          nextFolders[slotKey] = [...existing.filter((x) => !incomingPaths.has(x.folderPath)), ...validFolders];
-        }
-        nextFiles[slotKey] = Array.from(new Set([...(nextFiles[slotKey] || []), ...validAll]));
+        const mergedSlot = mergeMountedGroups(
+          nextFolders[slotKey] || [],
+          nextFiles[slotKey] || [],
+          validFolders,
+          validAll
+        );
+        nextFolders[slotKey] = mergedSlot.folders;
+        nextFiles[slotKey] = mergedSlot.files;
       }
 
       setSlotFolders(nextFolders);
       setSlotFiles(nextFiles);
       setEnableSubVideo(true);
 
-      // 同步记忆到当前表格 store 与 mediaPools
+      // 同步记忆到当前表格 store 与 mediaPools（完整保留 sourceType: 'files' | 'folder'）
       syncToTab({
         slotFolders: nextFolders,
         slotFiles: nextFiles,
         enableSubVideo: true,
         subPoolMode: 'perSlot',
       });
-      for (const k of ALL_SUB_SLOTS) {
-        if (nextFiles[k]?.length) {
-          setColumnMediaPool(k, nextFiles[k], nextFolders[k]?.[0]?.folderPath);
-        }
-      }
       return;
     }
 
-    // 统一混排池模式
-    let nextMountedFolders = [...mountedFolders];
-    if (validFolders.length > 0) {
-      const incomingPaths = new Set(validFolders.map((f) => f.folderPath));
-      nextMountedFolders = [...nextMountedFolders.filter((x) => !incomingPaths.has(x.folderPath)), ...validFolders];
-    }
-    const nextSubFiles = Array.from(new Set([...subVideoFiles, ...validAll]));
+    // 统一混排池模式：智能合并（指定文件绝不冒充整文件夹，拖入指定文件覆盖同目录旧整夹）
+    const mergedUnified = mergeMountedGroups(mountedFolders, subVideoFiles, validFolders, validAll);
 
-    setMountedFolders(nextMountedFolders);
-    setSubVideoFiles(nextSubFiles);
+    setMountedFolders(mergedUnified.folders);
+    setSubVideoFiles(mergedUnified.files);
     setEnableSubVideo(true);
 
-    // 立即同步到当前表格 store 与 mediaPools，使整个表格和顶部栏立刻记住！
+    // 立即同步到当前表格 store 与 mediaPools（由 setTabRandomAssignConfig 完整保留 sourceType，绝不伪造整夹路径）
     syncToTab({
-      mountedFolders: nextMountedFolders,
-      subVideoFiles: nextSubFiles,
+      mountedFolders: mergedUnified.folders,
+      subVideoFiles: mergedUnified.files,
       enableSubVideo: true,
       subPoolMode: 'unified',
     });
-    setColumnMediaPool('shortLoop', nextSubFiles, nextMountedFolders[0]?.folderPath);
   };
 
   const handlePickSubVideoFolder = async (targetSlot?: SubVideoSlotKey | 'longVideo' | null) => {
@@ -769,7 +1145,7 @@ export const MultiPresetAssignModal: React.FC = () => {
       title: targetSlot === 'longVideo' ? '选择 1号主视频素材 (支持多选)' : '选择副视频或图片素材 (支持多选)',
     });
     if (files && files.length > 0) {
-      const scanned = await api.scanPaths(files, SUB_VIDEO_MEDIA_EXTENSIONS, false);
+      const scanned = await api.scanPaths(files, SUB_VIDEO_MEDIA_EXTENSIONS, false, true);
       applyScannedToSubVideoPool(scanned, targetSlot);
     }
   };
@@ -833,24 +1209,25 @@ export const MultiPresetAssignModal: React.FC = () => {
     }
   };
 
-  const handleRemoveMainMountedFolder = (folderPath: string) => {
-    setMainMountedFolders((prev) => {
-      const removed = prev.find((f) => f.folderPath === folderPath);
-      const next = prev.filter((f) => f.folderPath !== folderPath);
-      let updatedFiles = mainVideoFiles;
-      if (removed) {
-        const removeSet = new Set(removed.files);
-        const stillKept = new Set<string>();
-        next.forEach((f) => f.files.forEach((p) => stillKept.add(p)));
-        updatedFiles = mainVideoFiles.filter((p) => !removeSet.has(p) || stillKept.has(p));
-        setMainVideoFiles(updatedFiles);
-      }
-      syncToTab({
-        mainMountedFolders: next,
-        mainVideoFiles: updatedFiles,
-      });
-      setColumnMediaPool('longVideo', updatedFiles, next[0]?.folderPath);
-      return next;
+  const handleRemoveMainMountedFolder = (folderPath: string, sourceType?: 'folder' | 'files') => {
+    const removed = mainMountedFolders.find(
+      (f) => f.folderPath === folderPath && (!sourceType || (f.sourceType || 'folder') === sourceType)
+    );
+    const next = mainMountedFolders.filter(
+      (f) => !(f.folderPath === folderPath && (!sourceType || (f.sourceType || 'folder') === sourceType))
+    );
+    let updatedFiles = mainVideoFiles;
+    if (removed) {
+      const removeSet = new Set(removed.files);
+      const stillKept = new Set<string>();
+      next.forEach((f) => f.files.forEach((p) => stillKept.add(p)));
+      updatedFiles = mainVideoFiles.filter((p) => !removeSet.has(p) || stillKept.has(p));
+    }
+    setMainMountedFolders(next);
+    setMainVideoFiles(updatedFiles);
+    syncToTab({
+      mainMountedFolders: next,
+      mainVideoFiles: updatedFiles,
     });
   };
 
@@ -858,42 +1235,63 @@ export const MultiPresetAssignModal: React.FC = () => {
     setMainVideoFiles([]);
     setMainMountedFolders([]);
     syncToTab({ mainVideoFiles: [], mainMountedFolders: [] });
-    setColumnMediaPool('longVideo', [], '');
   };
 
-  const handleRemoveMountedFolder = (folderPath: string) => {
-    setMountedFolders((prev) => {
-      const removed = prev.find((f) => f.folderPath === folderPath);
-      const next = prev.filter((f) => f.folderPath !== folderPath);
-      let updatedFiles = subVideoFiles;
-      if (removed) {
-        const removeSet = new Set(removed.files);
-        const stillKept = new Set<string>();
-        next.forEach((f) => f.files.forEach((p) => stillKept.add(p)));
-        updatedFiles = subVideoFiles.filter((p) => !removeSet.has(p) || stillKept.has(p));
-        setSubVideoFiles(updatedFiles);
-      }
-      syncToTab({
-        mountedFolders: next,
-        subVideoFiles: updatedFiles,
-      });
-      setColumnMediaPool('shortLoop', updatedFiles, next[0]?.folderPath);
-      return next;
+  const handleRemoveMountedFolder = (folderPath: string, sourceType?: 'folder' | 'files') => {
+    const removed = mountedFolders.find(
+      (f) => f.folderPath === folderPath && (!sourceType || (f.sourceType || 'folder') === sourceType)
+    );
+    const next = mountedFolders.filter(
+      (f) => !(f.folderPath === folderPath && (!sourceType || (f.sourceType || 'folder') === sourceType))
+    );
+    let updatedFiles = subVideoFiles;
+    if (removed) {
+      const removeSet = new Set(removed.files);
+      const stillKept = new Set<string>();
+      next.forEach((f) => f.files.forEach((p) => stillKept.add(p)));
+      updatedFiles = subVideoFiles.filter((p) => !removeSet.has(p) || stillKept.has(p));
+    }
+    setMountedFolders(next);
+    setSubVideoFiles(updatedFiles);
+    syncToTab({
+      mountedFolders: next,
+      subVideoFiles: updatedFiles,
     });
   };
 
-  const handleRemoveSlotFolder = (slotKey: SubVideoSlotKey, folderPath: string) => {
+  const handleRemoveSingleSubVideoFile = (targetFile: string) => {
+    const res = removeSingleFileFromPool(mountedFolders, subVideoFiles, targetFile);
+    setMountedFolders(res.folders);
+    setSubVideoFiles(res.files);
+    syncToTab({
+      mountedFolders: res.folders,
+      subVideoFiles: res.files,
+    });
+  };
+
+  const handleRemoveSlotFolder = (
+    slotKey: SubVideoSlotKey,
+    folderPath: string,
+    sourceType?: 'folder' | 'files'
+  ) => {
     const list = slotFolders[slotKey] || [];
-    const target = list.find((f) => f.folderPath === folderPath);
+    const target = list.find(
+      (f) => f.folderPath === folderPath && (!sourceType || (f.sourceType || 'folder') === sourceType)
+    );
     if (!target) return;
     const targetFiles = new Set(target.files);
+    const remainingSlotList = list.filter(
+      (f) => !(f.folderPath === folderPath && (!sourceType || (f.sourceType || 'folder') === sourceType))
+    );
+    const stillKept = new Set<string>();
+    remainingSlotList.forEach((f) => f.files.forEach((p) => stillKept.add(p)));
     const nextFolders = {
       ...slotFolders,
-      [slotKey]: list.filter((f) => f.folderPath !== folderPath),
+      [slotKey]: remainingSlotList,
     };
     const nextFiles = {
       ...slotFiles,
-      [slotKey]: (slotFiles[slotKey] || []).filter((p) => !targetFiles.has(p)),
+      [slotKey]: (slotFiles[slotKey] || []).filter((p) => !targetFiles.has(p) || stillKept.has(p)),
     };
     setSlotFolders(nextFolders);
     setSlotFiles(nextFiles);
@@ -901,7 +1299,6 @@ export const MultiPresetAssignModal: React.FC = () => {
       slotFolders: nextFolders,
       slotFiles: nextFiles,
     });
-    setColumnMediaPool(slotKey, nextFiles[slotKey], nextFolders[slotKey]?.[0]?.folderPath);
   };
 
   const handleClearSlotPool = (slotKey: SubVideoSlotKey) => {
@@ -943,8 +1340,14 @@ export const MultiPresetAssignModal: React.FC = () => {
   };
 
   const handleInvertSelectPresets = () => {
-    const set = new Set(selectedPresetIds);
-    setSelectedPresetIds(presets.filter((p) => !set.has(p.id)).map((p) => p.id));
+    const visibleIds = filteredPresets.map((p) => p.id);
+    const visibleSet = new Set(visibleIds);
+    setSelectedPresetIds((prev) => {
+      const prevSet = new Set(prev);
+      const outside = prev.filter((id) => !visibleSet.has(id));
+      const flippedInside = visibleIds.filter((id) => !prevSet.has(id));
+      return [...outside, ...flippedInside];
+    });
   };
 
   const handleClearPresets = () => {
@@ -957,36 +1360,191 @@ export const MultiPresetAssignModal: React.FC = () => {
     );
   };
 
-  const handleMovePresetUp = (idx: number, e: React.MouseEvent) => {
+  const swapPresetByVisibleId = (presetId: string, delta: -1 | 1, e: React.MouseEvent) => {
     e.stopPropagation();
-    if (idx <= 0) return;
+    const viewIdx = orderedSelectedPresetsInView.findIndex((p) => p.id === presetId);
+    const targetViewIdx = viewIdx + delta;
+    if (viewIdx < 0 || targetViewIdx < 0 || targetViewIdx >= orderedSelectedPresetsInView.length) return;
+    const neighborId = orderedSelectedPresetsInView[targetViewIdx].id;
     setSelectedPresetIds((prev) => {
+      const a = prev.indexOf(presetId);
+      const b = prev.indexOf(neighborId);
+      if (a < 0 || b < 0) return prev;
       const next = [...prev];
-      const temp = next[idx - 1];
-      next[idx - 1] = next[idx];
-      next[idx] = temp;
+      const temp = next[a];
+      next[a] = next[b];
+      next[b] = temp;
       return next;
     });
   };
 
-  const handleMovePresetDown = (idx: number, e: React.MouseEvent) => {
-    e.stopPropagation();
-    if (idx >= selectedPresetIds.length - 1) return;
+  const handleDropPresetReorder = (dragId: string, targetId: string) => {
+    if (!dragId || !targetId || dragId === targetId) return;
     setSelectedPresetIds((prev) => {
+      const from = prev.indexOf(dragId);
+      const to = prev.indexOf(targetId);
+      if (from < 0 || to < 0) return prev;
       const next = [...prev];
-      const temp = next[idx + 1];
-      next[idx + 1] = next[idx];
-      next[idx] = temp;
+      const [moved] = next.splice(from, 1);
+      next.splice(to, 0, moved);
       return next;
     });
+  };
+
+  // ==========================
+  // 模块 4：号码组管理交互
+  // ==========================
+  const alignSelectedPhoneIds = (orderedGroupIds: string[], selected: string[]) => {
+    const rank = new Map(orderedGroupIds.map((id, i) => [id, i]));
+    return [...selected].sort(
+      (a, b) => (rank.get(a) ?? Number.MAX_SAFE_INTEGER) - (rank.get(b) ?? Number.MAX_SAFE_INTEGER)
+    );
+  };
+
+  const handleTogglePhoneGroup = (id: string) => {
+    setSelectedPhoneGroupIds((prev) => {
+      const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
+      return alignSelectedPhoneIds(
+        phoneGroups.map((g) => g.id),
+        next
+      );
+    });
+  };
+
+  const handleMovePhoneGroupVisual = (visualIdx: number, delta: -1 | 1, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const targetIdx = visualIdx + delta;
+    if (visualIdx < 0 || targetIdx < 0 || targetIdx >= phoneGroups.length) return;
+    const nextIds = phoneGroups.map((g) => g.id);
+    const tmp = nextIds[visualIdx];
+    nextIds[visualIdx] = nextIds[targetIdx];
+    nextIds[targetIdx] = tmp;
+    setSelectedPhoneGroupIds((prev) => alignSelectedPhoneIds(nextIds, prev));
+    void reorderPhoneGroups(nextIds);
+  };
+
+  const handleDropPhoneGroupReorder = (dragId: string, targetId: string) => {
+    if (!dragId || !targetId || dragId === targetId) return;
+    const ids = phoneGroups.map((g) => g.id);
+    const from = ids.indexOf(dragId);
+    const to = ids.indexOf(targetId);
+    if (from < 0 || to < 0) return;
+    const [moved] = ids.splice(from, 1);
+    ids.splice(to, 0, moved);
+    setSelectedPhoneGroupIds((prev) => alignSelectedPhoneIds(ids, prev));
+    void reorderPhoneGroups(ids);
+  };
+
+  const handleSwapGroupPhoneLines = async (group: PhoneGroupPreset, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const swapped = reversePhoneLines(group.phones);
+    if (swapped === group.phones) return;
+    try {
+      await savePhoneGroup({ ...group, phones: swapped });
+      if (editingPhoneGroup?.id === group.id) {
+        setEditingPhoneGroup((prev) => (prev ? { ...prev, phones: swapped } : prev));
+      }
+    } catch (err) {
+      alert(`对调号码顺序失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleSaveEditingPhoneGroup = async () => {
+    if (!editingPhoneGroup) return;
+    const cleanLines = parsePhoneLines(editingPhoneGroup.phones);
+    if (cleanLines.length === 0) {
+      alert('请至少输入 1 个有效手机号！');
+      return;
+    }
+    const cleanName = editingPhoneGroup.name.trim() || `号码组 (${cleanLines[0]})`;
+    const id =
+      editingPhoneGroup.id ||
+      `pg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+    const group: PhoneGroupPreset = {
+      id,
+      name: cleanName,
+      phones: cleanLines.join('\n'),
+      ...(editingPhoneGroup.inviteText.trim()
+        ? { inviteText: editingPhoneGroup.inviteText.trim() }
+        : {}),
+      updatedAt: new Date().toISOString(),
+    };
+    setIsSavingPhoneGroup(true);
+    try {
+      await savePhoneGroup(group);
+      setSelectedPhoneGroupIds((prev) => (prev.includes(id) ? prev : [...prev, id]));
+      setEditingPhoneGroup(null);
+      if (!enablePhone) setEnablePhone(true);
+    } catch (err) {
+      alert(`保存号码组失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsSavingPhoneGroup(false);
+    }
+  };
+
+  const handleDeletePhoneGroup = async (group: PhoneGroupPreset, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (!confirm(`确定删除号码组「${group.name}」吗？\n（不影响已经应用到任务的号码）`)) return;
+    try {
+      await deletePhoneGroup(group.id);
+      setSelectedPhoneGroupIds((prev) => prev.filter((id) => id !== group.id));
+      if (editingPhoneGroup?.id === group.id) {
+        setEditingPhoneGroup(null);
+      }
+    } catch (err) {
+      alert(`删除号码组失败：${err instanceof Error ? err.message : String(err)}`);
+    }
+  };
+
+  const handleSaveInlineToLibrary = async () => {
+    if (parsedInlinePhoneGroups.length === 0) return;
+    if (parsedInlinePhoneGroups.length === 1) {
+      const only = parsedInlinePhoneGroups[0];
+      setPhoneSourceMode('groups');
+      setEditingPhoneGroup({
+        name: only.name,
+        phones: only.phones,
+        inviteText: '',
+      });
+      return;
+    }
+    if (
+      !confirm(
+        `将当前粘贴识别出的 ${parsedInlinePhoneGroups.length} 个号码组批量保存到全局号码组库，并自动勾选吗？`
+      )
+    ) {
+      return;
+    }
+    setIsSavingPhoneGroup(true);
+    try {
+      const newIds: string[] = [];
+      for (let i = 0; i < parsedInlinePhoneGroups.length; i++) {
+        const g = parsedInlinePhoneGroups[i];
+        const id = `pg_${Date.now().toString(36)}_${i}_${Math.random().toString(36).slice(2, 5)}`;
+        await savePhoneGroup({
+          id,
+          name: g.name,
+          phones: g.phones,
+          updatedAt: new Date().toISOString(),
+        });
+        newIds.push(id);
+      }
+      setSelectedPhoneGroupIds((prev) => Array.from(new Set([...prev, ...newIds])));
+      setPhoneSourceMode('groups');
+      if (!enablePhone) setEnablePhone(true);
+    } catch (err) {
+      alert(`批量保存失败：${err instanceof Error ? err.message : String(err)}`);
+    } finally {
+      setIsSavingPhoneGroup(false);
+    }
   };
 
   // ==========================
   // 执行一键混排与配片
   // ==========================
   const handleExecute = async () => {
-    if (!enableLayout && !enableSubVideo && !enablePreset) {
-      alert('请至少勾选开启上方一个功能模块（画面布局与比例混排 / 主副视频随机填充 / 覆层预设轮配）！');
+    if (!enableLayout && !enableSubVideo && !enablePreset && !enablePhone) {
+      alert('请至少勾选开启上方一个功能模块（画面布局与比例混排 / 主副视频随机填充 / 覆层预设轮配 / 号码组配发）！');
       return;
     }
 
@@ -1025,8 +1583,20 @@ export const MultiPresetAssignModal: React.FC = () => {
       return;
     }
 
-    // 1. 若开启画面布局与比例混排：生成各行布局序列与画布比例序列
-    const selectedLayoutItems = allLayoutChoices.filter((c) => selectedLayoutIds.includes(c.id));
+    if (enablePhone && activePhoneGroups.length === 0) {
+      alert(
+        phoneSourceMode === 'inline'
+          ? '已开启「号码组配发与轮配」，请在临时粘贴框中输入至少 1 个手机号！'
+          : '已开启「号码组配发与轮配」，请至少勾选 1 个号码组，或切换到「临时粘贴」直接输入号码！'
+      );
+      return;
+    }
+
+    // 1. 若开启画面布局与比例混排：按用户勾选顺序生成各行布局序列与画布比例序列
+    const choiceMap = new Map(allLayoutChoices.map((c) => [c.id, c]));
+    const selectedLayoutItems: LayoutChoiceItem[] = selectedLayoutIds
+      .map((id) => choiceMap.get(id))
+      .filter((c): c is LayoutChoiceItem => Boolean(c));
     const layoutSequence: LayoutChoiceItem[] =
       enableLayout && selectedLayoutItems.length > 0
         ? generateLayoutSequence(selectedLayoutItems, targetRows.length, layoutAlgoMode, layoutChunkSize)
@@ -1036,16 +1606,105 @@ export const MultiPresetAssignModal: React.FC = () => {
         ? generateRatioSequence(selectedRatios, targetRows.length, layoutAlgoMode, layoutChunkSize)
         : [];
 
-    // 2. 准备每行用于主/副视频分配的临时行结构（带上新分配的布局，以便精准计算格数）
+    // 0. 过滤素材池里已被删除 / 移动的失效文件，防止分配到不存在的视频导致黑屏槽位
+    let poolSubFiles: string[] = subVideoFiles;
+    let poolMainFiles: string[] = mainVideoFiles;
+    let poolSlotFiles: Record<SubVideoSlotKey, string[]> = slotFiles;
+    let stalePoolCount = 0;
+    if (enableSubVideo) {
+      const allPoolPaths = Array.from(
+        new Set([...subVideoFiles, ...mainVideoFiles, ...ALL_SUB_SLOTS.flatMap((k) => slotFiles[k] || [])])
+      );
+      try {
+        const missing = new Set(await api.checkPathsExist(allPoolPaths));
+        if (missing.size > 0) {
+          stalePoolCount = missing.size;
+          const keep = (arr: string[]) => arr.filter((p) => !missing.has(p));
+          poolSubFiles = keep(subVideoFiles);
+          poolMainFiles = keep(mainVideoFiles);
+          poolSlotFiles = Object.fromEntries(
+            ALL_SUB_SLOTS.map((k) => [k, keep(slotFiles[k] || [])])
+          ) as Record<SubVideoSlotKey, string[]>;
+        }
+      } catch {
+        // 检测失败时按原池继续，不阻塞执行
+      }
+      const remaining =
+        subPoolMode === 'unified'
+          ? poolSubFiles.length
+          : ALL_SUB_SLOTS.reduce((n, k) => n + (poolSlotFiles[k]?.length || 0), 0);
+      if (stalePoolCount > 0 && remaining === 0 && !(includeMainVideo && effectiveMainMode === 'shuffle_existing')) {
+        alert(
+          `素材池里的 ${stalePoolCount} 个文件在磁盘上都已不存在（可能被移动或删除）。\n请重新挂载素材文件夹后再执行。`
+        );
+        return;
+      }
+    }
+
+    // 1. 先计算各行的最终布局补丁（含主副互换），并记录哪些行发生了互换
+    const rowFlips: boolean[] = targetRows.map(() => false);
+    const rowLayoutPatches: Partial<Row>[] = targetRows.map((r, idx) => {
+      if (!enableLayout) return {};
+      const chosenLayout = layoutSequence[idx] || null;
+      const shouldFlip = randomSwapMainSub ? Math.random() < 0.5 : undefined;
+      rowFlips[idx] = Boolean(shouldFlip);
+      return buildLayoutAssignRowPatch(chosenLayout, {
+        explicitRatio: ratioSequence[idx],
+        followLayoutRatio,
+        autoSquareForDuet,
+        currentRatio: r.canvasRatio || currentTab?.canvasRatio || project.defaults.canvasRatio || '9:16',
+        currentLayout: r.layout || currentTab?.layout || 'split2',
+        currentGridLayout: r.gridLayout || currentTab?.gridLayout || null,
+        flipMainSub: shouldFlip,
+      });
+    });
+
+    const rowsMetaForPreset: RowLayoutTargetMeta[] = targetRows.map((r, idx) => {
+      const lp = rowLayoutPatches[idx];
+      const effectiveRow = { ...r, ...lp };
+      const layoutChoiceId =
+        enableLayout && layoutSequence[idx]
+          ? layoutSequence[idx].id
+          : detectRowLayoutChoiceId(effectiveRow, currentTab, mergedCustomGridPresets);
+      const canvasRatio = getRowEffectiveRatio(effectiveRow, currentTab, project.defaults);
+      return {
+        rowId: r.id,
+        layoutChoiceId,
+        canvasRatio,
+      };
+    });
+
+    const presetAssignResult = enablePreset
+      ? assignPresetsByRowLayout(
+          rowsMetaForPreset,
+          selectedPresetObjs,
+          allLayoutChoices,
+          presetAlgoMode,
+          presetChunkSize,
+          { matchByLayout: enableLayout ? matchPresetByLayout : false }
+        )
+      : { presetByRowId: {}, unmatchedBuckets: [], assignedRowCount: 0 };
+
+    // 未单独混排画布时，完整预设会把自带画布一起套上——必须在分配副视频之前算好，否则格数对不上会出黑屏槽位
+    const presetLayoutPatches: Partial<Row>[] = targetRows.map((r) => {
+      if (enableLayout || !enablePreset) return {};
+      const pid = presetAssignResult.presetByRowId[r.id];
+      const assignedPreset = pid ? presets.find((p) => p.id === pid) : null;
+      if (!assignedPreset) return {};
+      return (
+        buildLayoutPatchFromPreset(assignedPreset, r, currentTab, project.defaults, mergedCustomGridPresets)
+          ?.patch || {}
+      );
+    });
+
+    // 2. 准备每行用于主/副视频分配的临时行结构（带上最终生效的布局，以便精准计算格数）
     const rowsForSubVideo = targetRows.map((r, idx) => {
-      const effectiveLayout =
-        enableLayout && layoutSequence[idx]
-          ? layoutSequence[idx].layout
-          : r.layout || currentTab?.layout || 'split2';
+      const finalPatch = { ...rowLayoutPatches[idx], ...presetLayoutPatches[idx] };
+      const effectiveLayout = finalPatch.layout || r.layout || currentTab?.layout || 'split2';
       const effectiveGridLayout =
-        enableLayout && layoutSequence[idx]
-          ? layoutSequence[idx].gridLayout
-          : r.gridLayout || currentTab?.gridLayout || null;
+        effectiveLayout === 'grid'
+          ? finalPatch.gridLayout || r.gridLayout || currentTab?.gridLayout || null
+          : null;
       return {
         id: r.id,
         layout: effectiveLayout,
@@ -1063,103 +1722,70 @@ export const MultiPresetAssignModal: React.FC = () => {
     const subVideoUpdates = enableSubVideo
       ? distributeSubVideosToRows(
           rowsForSubVideo,
-          subPoolMode === 'unified' ? subVideoFiles : ALL_SUB_SLOTS.flatMap((k) => slotFiles[k] || []),
+          subPoolMode === 'unified' ? poolSubFiles : ALL_SUB_SLOTS.flatMap((k) => poolSlotFiles[k] || []),
           {
             mode: fillMode,
             clearUnusedSlots,
-            slotPools: subPoolMode === 'perSlot' ? slotFiles : undefined,
+            slotPools: subPoolMode === 'perSlot' ? poolSlotFiles : undefined,
             includeMainVideo,
             mainVideoMode: effectiveMainMode,
-            mainVideoPool: mainVideoFiles,
+            mainVideoPool: poolMainFiles,
           }
         )
       : {};
 
-    // 将挂载的素材池同步保存到当前标签页的 mediaPools，供后续 🎲 随机换片按钮随时复用
+    // 将挂载的素材池同步保存到当前标签页的 mediaPools（通过 syncToTab 完整保留 sourceType，绝不把指定文件冒充成整夹挂载）
     if (enableSubVideo) {
       const toProbe = new Set<string>();
       if (includeMainVideo && mainVideoFiles.length > 0) {
-        setColumnMediaPool('longVideo', mainVideoFiles, mainMountedFolders[0]?.folderPath);
         mainVideoFiles.forEach((p) => toProbe.add(p));
       }
       if (subPoolMode === 'unified' && subVideoFiles.length > 0) {
-        setColumnMediaPool('shortLoop', subVideoFiles, mountedFolders[0]?.folderPath);
         subVideoFiles.forEach((p) => toProbe.add(p));
       } else if (subPoolMode === 'perSlot') {
         for (const k of ALL_SUB_SLOTS) {
           if (slotFiles[k] && slotFiles[k].length > 0) {
-            setColumnMediaPool(k, slotFiles[k], slotFolders[k]?.[0]?.folderPath);
             slotFiles[k].forEach((p) => toProbe.add(p));
           }
         }
       }
+      syncToTab({
+        includeMainVideo,
+        mainVideoMode: effectiveMainMode,
+        mainMountedFolders,
+        mainVideoFiles,
+        subPoolMode,
+        mountedFolders,
+        subVideoFiles,
+        slotFolders,
+        slotFiles,
+        enableSubVideo: true,
+      });
       if (toProbe.size > 0) {
         probePaths(Array.from(toProbe), true);
       }
     }
 
-    // 4. 若开启覆层预设轮配：生成预设序列
-    const presetSequence: string[] = enablePreset
-      ? presetAlgoMode === 'cycle'
-        ? Array.from({ length: targetRows.length }, (_, i) => selectedPresetIds[i % selectedPresetIds.length])
-        : presetAlgoMode === 'shuffle'
-        ? shuffleAssign(selectedPresetIds, targetRows.length)
-        : presetAlgoMode === 'random'
-        ? Array.from({ length: targetRows.length }, () => selectedPresetIds[Math.floor(Math.random() * selectedPresetIds.length)])
-        : Array.from({ length: targetRows.length }, (_, i) => {
-            const grp = Math.floor(i / Math.max(1, presetChunkSize));
-            return selectedPresetIds[grp % selectedPresetIds.length];
-          })
-      : [];
+    // 4. 布局补丁与预设分配已在前面算好（见步骤 1）
+
+    // 4.5 若开启号码组配发：生成号码组序列（在覆层预设之后执行，确保新换预设也立刻换号且不污染原预设）
+    const phoneSequence: PhoneGroupPreset[] =
+      enablePhone && activePhoneGroups.length > 0
+        ? generatePhoneGroupSequence(
+            activePhoneGroups,
+            targetRows.length,
+            phoneAlgoMode,
+            phoneChunkSize
+          )
+        : [];
+    let phoneAppliedRowCount = 0;
 
     // 5. 将结果合并更新到 store
     targetRows.forEach((r, idx) => {
       const rowPatch: Partial<Row> = {};
 
-      const effectiveLayout =
-        enableLayout && layoutSequence[idx]
-          ? layoutSequence[idx].layout
-          : r.layout || currentTab?.layout || 'split2';
-      let effectiveGridLayout =
-        enableLayout && layoutSequence[idx]
-          ? layoutSequence[idx].gridLayout || null
-          : r.gridLayout || currentTab?.gridLayout || null;
-
       if (enableLayout) {
-        if (layoutSequence[idx]) {
-          rowPatch.layout = layoutSequence[idx].layout;
-          rowPatch.gridLayout = layoutSequence[idx].gridLayout || null;
-        }
-
-        // 画布比例混排或单选设置
-        let targetRatio: CanvasRatio | undefined = ratioSequence[idx];
-        if (autoSquareForDuet && effectiveLayout === 'duet') {
-          targetRatio = '1:1';
-        }
-        if (targetRatio) {
-          rowPatch.canvasRatio = targetRatio;
-          if (targetRatio === '1:1' && effectiveLayout === 'duet') {
-            rowPatch.duetWindowY = 0;
-            rowPatch.duetWindowH = 1080;
-          }
-        }
-
-        // 主/副视频位置随机互换 (上下/左右/大小窗/多宫格镜像)
-        if (randomSwapMainSub) {
-          const shouldFlip = idx % 2 === 1 || Math.random() < 0.5;
-          if (effectiveLayout === 'split2' || effectiveLayout === 'split3') {
-            rowPatch.longPosition = shouldFlip ? 'bottom' : 'top';
-          } else if (effectiveLayout === 'duet') {
-            rowPatch.duetSwapVideos = shouldFlip;
-          } else if (effectiveLayout === 'pip') {
-            rowPatch.pipSwapVideos = shouldFlip;
-          } else if (effectiveLayout === 'grid' && effectiveGridLayout) {
-            if (shouldFlip) {
-              effectiveGridLayout = flipGridTreeH(effectiveGridLayout);
-              rowPatch.gridLayout = effectiveGridLayout;
-            }
-          }
-        }
+        Object.assign(rowPatch, rowLayoutPatches[idx]);
       }
 
       if (enableSubVideo) {
@@ -1167,33 +1793,109 @@ export const MultiPresetAssignModal: React.FC = () => {
         if (subPatch) {
           Object.assign(rowPatch, subPatch);
         }
-        if (batchTrimMode === 'skip2') {
-          rowPatch.shortLoopStart = 2;
-          rowPatch.shortLoopEnd = null;
-          if (r.shortLoopRight || rowPatch.shortLoopRight) {
-            rowPatch.shortLoopRightStart = 2;
-            rowPatch.shortLoopRightEnd = null;
+        const trimSlots: Array<{ startKey: keyof Row; endKey: keyof Row; pathKey: keyof Row }> = [
+          { pathKey: 'shortLoop', startKey: 'shortLoopStart', endKey: 'shortLoopEnd' },
+          { pathKey: 'shortLoopRight', startKey: 'shortLoopRightStart', endKey: 'shortLoopRightEnd' },
+          { pathKey: 'shortLoop3', startKey: 'shortLoop3Start', endKey: 'shortLoop3End' },
+          { pathKey: 'shortLoop4', startKey: 'shortLoop4Start', endKey: 'shortLoop4End' },
+          { pathKey: 'shortLoop5', startKey: 'shortLoop5Start', endKey: 'shortLoop5End' },
+        ];
+        if (batchTrimMode === 'none') {
+          for (const s of trimSlots) {
+            (rowPatch as any)[s.startKey] = null;
+            (rowPatch as any)[s.endKey] = null;
           }
-        } else if (batchTrimMode === 'first5') {
-          rowPatch.shortLoopStart = 0;
-          rowPatch.shortLoopEnd = 5;
-          if (r.shortLoopRight || rowPatch.shortLoopRight) {
-            rowPatch.shortLoopRightStart = 0;
-            rowPatch.shortLoopRightEnd = 5;
-          }
-        } else if (batchTrimMode === 'custom') {
-          rowPatch.shortLoopStart = batchTrimStart;
-          rowPatch.shortLoopEnd = batchTrimEnd;
-          if (r.shortLoopRight || rowPatch.shortLoopRight) {
-            rowPatch.shortLoopRightStart = batchTrimStart;
-            rowPatch.shortLoopRightEnd = batchTrimEnd;
+        } else {
+          const trimS =
+            batchTrimMode === 'skip2' ? 2 : batchTrimMode === 'first5' ? 0 : batchTrimStart;
+          const trimE =
+            batchTrimMode === 'skip2' ? null : batchTrimMode === 'first5' ? 5 : batchTrimEnd;
+          for (const s of trimSlots) {
+            const effPath = (rowPatch[s.pathKey] ?? r[s.pathKey]) as string | undefined;
+            if (effPath || s.pathKey === 'shortLoop') {
+              (rowPatch as any)[s.startKey] = trimS;
+              (rowPatch as any)[s.endKey] = trimE;
+            }
           }
         }
       }
 
-      if (enablePreset && presetSequence[idx]) {
-        rowPatch.presetId = presetSequence[idx];
+      if (enablePreset && presetAssignResult.presetByRowId[r.id]) {
+        const assignedPid = presetAssignResult.presetByRowId[r.id];
+        rowPatch.presetId = assignedPid;
         rowPatch.customLayers = undefined; // 恢复跟随预设
+        // 未单独混排画布时，完整预设自带的画布一起套上（已在前面算好）
+        Object.assign(rowPatch, presetLayoutPatches[idx]);
+      }
+
+      // 主副视频互换后，图层同步对称（左右互换 → 左右镜像；上下互换 → 不跟随分界线的图层上下镜像）
+      if (mirrorLayersOnSwap) {
+        if (enableLayout && rowFlips[idx]) {
+          const eff: Row = { ...r, ...rowPatch };
+          const effLayout = eff.layout || currentTab?.layout || 'split2';
+          const axis: LayerMirrorAxis | null =
+            effLayout === 'duet' || effLayout === 'grid'
+              ? 'h'
+              : effLayout === 'split2' || effLayout === 'split3'
+              ? 'v'
+              : null;
+          if (axis) {
+            const effPid = eff.presetId || project.defaults.presetId;
+            const effPreset = presets.find((p) => p.id === effPid) || presets[0];
+            const baseLayers = getRowLayers(eff, effPreset?.layers);
+            const ratio = getRowEffectiveRatio(eff, currentTab, project.defaults);
+            const dims = getCanvasDimensions(ratio, eff.canvasWidth, eff.canvasHeight);
+            rowPatch.customLayers = mirrorLayersForSwap(baseLayers, axis, dims.width, dims.height);
+          }
+        } else if (enablePreset && !enableLayout && presetAssignResult.presetByRowId[r.id]) {
+          const eff: Row = { ...r, ...rowPatch };
+          const assignedPreset = presets.find((p) => p.id === presetAssignResult.presetByRowId[r.id]);
+          if (assignedPreset) {
+            const spec = resolvePresetPreviewSpec(assignedPreset, allLayoutChoices);
+            const axes = detectRowMirrorAxesRelativeToTemplate({
+              row: eff,
+              tab: currentTab,
+              defaults: project.defaults,
+              templateGridLayout: spec.gridLayout,
+              allGridPresets: [...mergedCustomGridPresets, ...BUILTIN_GRID_PRESETS],
+            });
+            if (axes.length > 0) {
+              const ratio = getRowEffectiveRatio(eff, currentTab, project.defaults);
+              const dims = getCanvasDimensions(ratio, eff.canvasWidth, eff.canvasHeight);
+              rowPatch.customLayers = mirrorLayersForAxes(
+                structuredClone(assignedPreset.layers || []),
+                axes,
+                dims.width,
+                dims.height
+              );
+            }
+          }
+        }
+      }
+
+      if (enablePhone && phoneSequence[idx]) {
+        const effectiveRow: Row = {
+          ...r,
+          ...rowPatch,
+        };
+        const effectivePresetId = effectiveRow.presetId || project.defaults.presetId;
+        const effectivePreset =
+          presets.find((p) => p.id === effectivePresetId) || presets[0];
+        const phonePatch = applyPhoneGroupToRow(
+          effectiveRow,
+          effectivePreset?.layers,
+          phoneSequence[idx],
+          { applyInviteText: phoneApplyInviteText }
+        );
+        if (phonePatch) {
+          if (phonePatch.customLayers) {
+            rowPatch.customLayers = phonePatch.customLayers;
+          }
+          if (phonePatch.texts) {
+            rowPatch.texts = phonePatch.texts;
+          }
+          phoneAppliedRowCount++;
+        }
       }
 
       if (Object.keys(rowPatch).length > 0) {
@@ -1205,6 +1907,7 @@ export const MultiPresetAssignModal: React.FC = () => {
       enableLayout,
       enableSubVideo,
       enablePreset,
+      enablePhone,
       includeMainVideo,
       mainVideoMode,
       mainMountedFolders,
@@ -1217,6 +1920,7 @@ export const MultiPresetAssignModal: React.FC = () => {
       batchTrimEnd,
       selectedLayoutIds,
       selectedRatios,
+      followLayoutRatio,
       autoSquareForDuet,
       randomSwapMainSub,
       layoutAlgoMode,
@@ -1224,6 +1928,13 @@ export const MultiPresetAssignModal: React.FC = () => {
       selectedPresetIds,
       presetAlgoMode,
       presetChunkSize,
+      matchPresetByLayout,
+      phoneSourceMode,
+      selectedPhoneGroupIds,
+      phoneInlineText,
+      phoneAlgoMode,
+      phoneChunkSize,
+      phoneApplyInviteText,
       mountedFolders,
       subVideoFiles,
       slotFolders,
@@ -1237,6 +1948,7 @@ export const MultiPresetAssignModal: React.FC = () => {
     if (enableLayout) {
       const layoutDesc: string[] = [];
       if (selectedLayoutIds.length > 0) layoutDesc.push(`布局模板${selectedLayoutIds.length}款`);
+      if (followLayoutRatio) layoutDesc.push(`跟随布局绑定画幅与视窗`);
       if (selectedRatios.length > 0) layoutDesc.push(`画布比例(${selectedRatios.join('/')})`);
       if (autoSquareForDuet) layoutDesc.push(`对播自动1:1`);
       if (randomSwapMainSub) layoutDesc.push(`主副位置随机互换`);
@@ -1256,9 +1968,63 @@ export const MultiPresetAssignModal: React.FC = () => {
           : `${mainLabel}副视频随机填充 (${activeSubVideoCount}个素材·同行无重)`
       );
     }
-    if (enablePreset) summaryParts.push(`覆层预设轮配 (${selectedPresetIds.length}套)`);
+    if (enablePreset) {
+      const unmatchedNote =
+        presetAssignResult.unmatchedBuckets.length > 0
+          ? `；未勾选匹配预设而保留原图层：${presetAssignResult.unmatchedBuckets
+              .map((b) => `${b.layoutName}(${b.rowCount}行)`)
+              .join('、')}`
+          : '';
+      summaryParts.push(
+        `覆层预设轮配 (${selectedPresetIds.length}套${matchPresetByLayout ? ' · 按行布局分桶配对' : ''}${unmatchedNote})`
+      );
+    }
+    if (enablePhone) {
+      summaryParts.push(
+        phoneAppliedRowCount > 0
+          ? `号码组配发 (${activePhoneGroups.length}组 · 已替换 ${phoneAppliedRowCount} 行)`
+          : `号码组配发 (${activePhoneGroups.length}组 · 命中 0 行；若号码为图片贴纸请到「图层→媒体」批量替换)`
+      );
+    }
 
-    alert(`✅ 已成功对 ${targetRows.length} 行任务应用：\n· ${summaryParts.join('\n· ')}`);
+    alert(
+      `✅ 已成功对 ${targetRows.length} 行任务应用：\n· ${summaryParts.join('\n· ')}${
+        stalePoolCount > 0
+          ? `\n\n⚠️ 素材池中有 ${stalePoolCount} 个文件已不存在（被移动或删除），已自动跳过，没有分配给任何任务。`
+          : ''
+      }`
+    );
+  };
+
+  const handleCancelModal = () => {
+    const snap = modalOpenSnapshotRef.current;
+    if (snap && snap.tabId === activeTabId && snap.cfg) {
+      syncToTab({
+        enableLayout: snap.cfg.enableLayout ?? false,
+        enableSubVideo: snap.cfg.enableSubVideo,
+        enablePreset: snap.cfg.enablePreset ?? true,
+        enablePhone: snap.cfg.enablePhone ?? false,
+        selectedLayoutIds: snap.cfg.selectedLayoutIds ?? [],
+        selectedRatios: snap.cfg.selectedRatios ?? [],
+        followLayoutRatio: snap.cfg.followLayoutRatio ?? true,
+        autoSquareForDuet: snap.cfg.autoSquareForDuet ?? false,
+        randomSwapMainSub: snap.cfg.randomSwapMainSub ?? false,
+        layoutAlgoMode: snap.cfg.layoutAlgoMode ?? 'shuffle',
+        layoutChunkSize: snap.cfg.layoutChunkSize ?? 3,
+        selectedPresetIds: snap.cfg.selectedPresetIds ?? [],
+        presetAlgoMode: snap.cfg.presetAlgoMode ?? 'cycle',
+        presetChunkSize: snap.cfg.presetChunkSize ?? 5,
+        matchPresetByLayout: snap.cfg.matchPresetByLayout ?? true,
+        phoneSourceMode: snap.cfg.phoneSourceMode ?? 'groups',
+        selectedPhoneGroupIds: snap.cfg.selectedPhoneGroupIds ?? [],
+        phoneInlineText: snap.cfg.phoneInlineText ?? '',
+        phoneAlgoMode: snap.cfg.phoneAlgoMode ?? 'shuffle',
+        phoneChunkSize: snap.cfg.phoneChunkSize ?? 5,
+        phoneApplyInviteText: snap.cfg.phoneApplyInviteText ?? false,
+      });
+    }
+    prevTabIdRef.current = null;
+    closeDialog('multiPresetAssign');
   };
 
   const handleCloseModal = () => {
@@ -1266,6 +2032,7 @@ export const MultiPresetAssignModal: React.FC = () => {
       enableLayout,
       enableSubVideo,
       enablePreset,
+      enablePhone,
       includeMainVideo,
       mainVideoMode,
       mainMountedFolders,
@@ -1278,6 +2045,7 @@ export const MultiPresetAssignModal: React.FC = () => {
       batchTrimEnd,
       selectedLayoutIds,
       selectedRatios,
+      followLayoutRatio,
       autoSquareForDuet,
       randomSwapMainSub,
       layoutAlgoMode,
@@ -1285,6 +2053,13 @@ export const MultiPresetAssignModal: React.FC = () => {
       selectedPresetIds,
       presetAlgoMode,
       presetChunkSize,
+      matchPresetByLayout,
+      phoneSourceMode,
+      selectedPhoneGroupIds,
+      phoneInlineText,
+      phoneAlgoMode,
+      phoneChunkSize,
+      phoneApplyInviteText,
       mountedFolders,
       subVideoFiles,
       slotFolders,
@@ -1293,7 +2068,7 @@ export const MultiPresetAssignModal: React.FC = () => {
     closeDialog('multiPresetAssign');
   };
 
-  const isAnyEnabled = enableLayout || enableSubVideo || enablePreset;
+  const isAnyEnabled = enableLayout || enableSubVideo || enablePreset || enablePhone;
 
   return (
     <div
@@ -1380,7 +2155,7 @@ export const MultiPresetAssignModal: React.FC = () => {
                 </span>
               </div>
               <div style={{ fontSize: 11, color: '#94a3b8', marginTop: 2 }}>
-                在同一批任务中混排画面布局与画布比例、智能混排主/副视频（同行绝不重复）、轮配文字与覆层风格
+                在同一批任务中混排画面布局与画布比例、智能混排主/副视频（同行绝不重复）、轮配覆层风格并按号码组自动配发手机号
               </div>
             </div>
           </div>
@@ -1502,6 +2277,25 @@ export const MultiPresetAssignModal: React.FC = () => {
             >
               {enablePreset ? '☑' : '☐'} ③ 覆层预设
             </button>
+            <button
+              type="button"
+              onClick={() => {
+                setOpenPhone(true);
+                setTimeout(() => cardPhoneRef.current?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 20);
+              }}
+              style={{
+                padding: '2px 8px',
+                fontSize: 10.5,
+                borderRadius: 4,
+                border: enablePhone ? '1px solid rgba(6,182,212,0.55)' : '1px solid #262b40',
+                background: enablePhone ? 'rgba(6,182,212,0.15)' : 'rgba(255,255,255,0.03)',
+                color: enablePhone ? '#22d3ee' : '#94a3b8',
+                cursor: 'pointer',
+              }}
+              title="点击展开并定位到【号码组配发与轮配】卡片"
+            >
+              {enablePhone ? '☑' : '☐'} ④ 号码组
+            </button>
 
             <span style={{ color: '#262b40' }}>|</span>
             <button
@@ -1510,6 +2304,7 @@ export const MultiPresetAssignModal: React.FC = () => {
                 setOpenLayout(false);
                 setOpenSubVideo(false);
                 setOpenPreset(false);
+                setOpenPhone(false);
               }}
               className="ghost"
               style={{ padding: '2px 7px', fontSize: 10.5, color: '#94a3b8', borderRadius: 3 }}
@@ -1523,6 +2318,7 @@ export const MultiPresetAssignModal: React.FC = () => {
                 setOpenLayout(true);
                 setOpenSubVideo(true);
                 setOpenPreset(true);
+                setOpenPhone(true);
               }}
               className="ghost"
               style={{ padding: '2px 7px', fontSize: 10.5, color: '#38bdf8', borderRadius: 3 }}
@@ -1595,10 +2391,10 @@ export const MultiPresetAssignModal: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <Film size={15} color={enableLayout ? '#f59e0b' : '#94a3b8'} />
                   <span style={{ fontSize: 13, fontWeight: 700, color: enableLayout ? '#fef3c7' : '#cbd5e1' }}>
-                    画面布局与画布比例混排
+                    单独混排画布（可选 · 拆开用）
                   </span>
                   <span style={{ fontSize: 11, color: '#94a3b8' }}>
-                    （混排分屏/多宫格模板、统一或混排 9:16 / 1:1 / 4:5 / 16:9 画布比例、随机互换主副位置）
+                    （不开启时画布跟随 ③ 预设整套套用；开启后按这里混排分屏/多格/画幅，③ 预设只套图层）
                   </span>
                 </div>
               </div>
@@ -1648,29 +2444,54 @@ export const MultiPresetAssignModal: React.FC = () => {
                         （选 1 种则全批次统一画幅；勾选多种则按下方规则跨行混排画幅）
                       </span>
                     </div>
-                    <label
-                      style={{
-                        display: 'inline-flex',
-                        alignItems: 'center',
-                        gap: 5,
-                        fontSize: 11,
-                        color: autoSquareForDuet ? '#34d399' : '#cbd5e1',
-                        cursor: 'pointer',
-                        fontWeight: 600,
-                      }}
-                      title="开启后，凡是分配到【左右对播】布局的任务行，自动切换为 1:1 方形画布并全幅铺满 1080×1080"
-                    >
-                      <input
-                        type="checkbox"
-                        checked={autoSquareForDuet}
-                        onChange={(e) => {
-                          setAutoSquareForDuet(e.target.checked);
-                          if (e.target.checked && !enableLayout) setEnableLayout(true);
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' }}>
+                      <label
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          fontSize: 11,
+                          color: followLayoutRatio ? '#38bdf8' : '#cbd5e1',
+                          cursor: 'pointer',
+                          fontWeight: 600,
                         }}
-                        style={{ accentColor: '#10b981' }}
-                      />
-                      <span>⚡ 左右对播布局自动设为 1:1 方形</span>
-                    </label>
+                        title="开启后，自定义多格预设若绑定了画布比例（如 1:1 / 9:16）与视窗留白，混排时自动按其绑定画幅生效，避免比例错配"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={followLayoutRatio}
+                          onChange={(e) => {
+                            setFollowLayoutRatio(e.target.checked);
+                            if (e.target.checked && !enableLayout) setEnableLayout(true);
+                          }}
+                          style={{ accentColor: '#38bdf8' }}
+                        />
+                        <span>🎯 优先跟随布局绑定画幅与视窗（推荐）</span>
+                      </label>
+                      <label
+                        style={{
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 5,
+                          fontSize: 11,
+                          color: autoSquareForDuet ? '#34d399' : '#cbd5e1',
+                          cursor: 'pointer',
+                          fontWeight: 600,
+                        }}
+                        title="开启后，凡是分配到【左右对播】布局的任务行，自动切换为 1:1 方形画布并全幅铺满 1080×1080"
+                      >
+                        <input
+                          type="checkbox"
+                          checked={autoSquareForDuet}
+                          onChange={(e) => {
+                            setAutoSquareForDuet(e.target.checked);
+                            if (e.target.checked && !enableLayout) setEnableLayout(true);
+                          }}
+                          style={{ accentColor: '#10b981' }}
+                        />
+                        <span>⚡ 左右对播自动 1:1</span>
+                      </label>
+                    </div>
                   </div>
 
                   <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
@@ -1688,20 +2509,20 @@ export const MultiPresetAssignModal: React.FC = () => {
                         color: selectedRatios.length === 0 ? '#38bdf8' : '#94a3b8',
                       }}
                     >
-                      保持各行原画幅 (不改动)
+                      {followLayoutRatio ? '跟随各布局绑定 / 保持原画幅' : '保持各行原画幅 (不改动)'}
                     </button>
                     {ALL_CANVAS_RATIOS.map((item) => {
-                      const isRatioChecked = selectedRatios.includes(item.ratio);
+                      const ratioOrderIdx = selectedRatios.indexOf(item.ratio);
+                      const isRatioChecked = ratioOrderIdx !== -1;
                       return (
-                        <button
+                        <div
                           key={item.ratio}
-                          type="button"
                           onClick={() => {
                             handleToggleRatio(item.ratio);
                             if (!enableLayout) setEnableLayout(true);
                           }}
                           style={{
-                            padding: '4px 10px',
+                            padding: '4px 9px',
                             fontSize: 11,
                             borderRadius: 5,
                             cursor: 'pointer',
@@ -1715,9 +2536,51 @@ export const MultiPresetAssignModal: React.FC = () => {
                           }}
                         >
                           {isRatioChecked ? <CheckSquare size={12} color="#f59e0b" /> : <Square size={12} color="#64748b" />}
+                          {isRatioChecked && selectedRatios.length >= 2 && (
+                            <span
+                              style={{
+                                width: 15,
+                                height: 15,
+                                borderRadius: '50%',
+                                background: '#d97706',
+                                color: '#fff',
+                                fontSize: 9,
+                                fontWeight: 700,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                justifyContent: 'center',
+                              }}
+                            >
+                              {ratioOrderIdx + 1}
+                            </span>
+                          )}
                           <span>{item.icon} {item.label}</span>
                           <span style={{ fontSize: 9.5, color: isRatioChecked ? '#fbbf24' : '#64748b' }}>({item.desc})</span>
-                        </button>
+                          {isRatioChecked && selectedRatios.length >= 2 && (
+                            <span style={{ display: 'inline-flex', gap: 1, marginLeft: 2 }} onClick={(e) => e.stopPropagation()}>
+                              <button
+                                type="button"
+                                disabled={ratioOrderIdx === 0}
+                                onClick={(e) => handleMoveRatioOrder(item.ratio, -1, e)}
+                                className="ghost"
+                                style={{ padding: '1px 2px', opacity: ratioOrderIdx === 0 ? 0.3 : 1, color: '#fbbf24' }}
+                                title="顺序前移"
+                              >
+                                <ArrowLeft size={10} />
+                              </button>
+                              <button
+                                type="button"
+                                disabled={ratioOrderIdx === selectedRatios.length - 1}
+                                onClick={(e) => handleMoveRatioOrder(item.ratio, 1, e)}
+                                className="ghost"
+                                style={{ padding: '1px 2px', opacity: ratioOrderIdx === selectedRatios.length - 1 ? 0.3 : 1, color: '#fbbf24' }}
+                                title="顺序后移"
+                              >
+                                <ArrowRight size={10} />
+                              </button>
+                            </span>
+                          )}
+                        </div>
                       );
                     })}
                   </div>
@@ -1787,7 +2650,8 @@ export const MultiPresetAssignModal: React.FC = () => {
                   }}
                 >
                   {allLayoutChoices.map((choice) => {
-                    const isChecked = selectedLayoutIds.includes(choice.id);
+                    const layoutOrderIdx = selectedLayoutIds.indexOf(choice.id);
+                    const isChecked = layoutOrderIdx !== -1;
                     const isCustomLayout = choice.category === 'custom_grid';
                     return (
                       <div
@@ -1821,42 +2685,116 @@ export const MultiPresetAssignModal: React.FC = () => {
                         ) : (
                           <Square size={14} color={isCustomLayout ? '#f59e0b' : '#64748b'} style={{ flexShrink: 0 }} />
                         )}
+                        {isChecked && selectedLayoutIds.length >= 2 && (
+                          <span
+                            style={{
+                              width: 15,
+                              height: 15,
+                              borderRadius: '50%',
+                              background: '#d97706',
+                              color: '#fff',
+                              fontSize: 9,
+                              fontWeight: 700,
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {layoutOrderIdx + 1}
+                          </span>
+                        )}
                         <div style={{ minWidth: 0, flex: 1 }}>
-                          <div style={{ fontSize: 11, fontWeight: isChecked || isCustomLayout ? 700 : 500, color: isChecked ? '#fff' : isCustomLayout ? '#fde68a' : '#cbd5e1', display: 'flex', alignItems: 'center', gap: 4 }}>
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {choice.name}
-                            </span>
+                          <div
+                            style={{ fontSize: 11, fontWeight: isChecked || isCustomLayout ? 700 : 500, color: isChecked ? '#fff' : isCustomLayout ? '#fde68a' : '#cbd5e1', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}
+                            title={`${choice.name}${choice.description ? `\n${choice.description}` : ''}`}
+                          >
+                            {choice.name}
+                          </div>
+                          <div style={{ display: 'flex', alignItems: 'center', gap: 3, marginTop: 2, flexWrap: 'wrap' }}>
                             {isCustomLayout && (
                               <span
                                 style={{
-                                  fontSize: 9,
-                                  padding: '0 4px',
+                                  fontSize: 8.5,
+                                  lineHeight: '13px',
+                                  padding: '0 3px',
                                   borderRadius: 3,
                                   background: 'rgba(245, 158, 11, 0.2)',
                                   color: '#fbbf24',
-                                  flexShrink: 0,
                                 }}
                               >
                                 自定义
                               </span>
                             )}
+                            {choice.boundCanvasRatio && (
+                              <span
+                                style={{
+                                  fontSize: 8.5,
+                                  lineHeight: '13px',
+                                  padding: '0 3px',
+                                  borderRadius: 3,
+                                  background: 'rgba(56, 189, 248, 0.2)',
+                                  color: '#7dd3fc',
+                                  fontWeight: 700,
+                                }}
+                                title={`该布局已绑定 ${choice.boundCanvasRatio} 画布比例`}
+                              >
+                                {choice.boundCanvasRatio}
+                              </span>
+                            )}
+                            {choice.windowEnabled && (
+                              <span
+                                style={{
+                                  fontSize: 8.5,
+                                  lineHeight: '13px',
+                                  padding: '0 3px',
+                                  borderRadius: 3,
+                                  background: 'rgba(52, 211, 153, 0.18)',
+                                  color: '#6ee7b7',
+                                }}
+                                title="该布局已绑定视窗留白配置"
+                              >
+                                视窗
+                              </span>
+                            )}
                             <span
                               style={{
-                                fontSize: 9,
-                                padding: '0 4px',
+                                fontSize: 8.5,
+                                lineHeight: '13px',
+                                padding: '0 3px',
                                 borderRadius: 3,
                                 background: choice.category === 'basic' ? 'rgba(56, 189, 248, 0.15)' : 'rgba(168, 85, 247, 0.15)',
                                 color: choice.category === 'basic' ? '#38bdf8' : '#c084fc',
-                                flexShrink: 0,
                               }}
                             >
                               需{choice.subVideoSlotsNeeded}副
                             </span>
                           </div>
-                          <div style={{ fontSize: 9.5, color: '#64748b', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', marginTop: 1 }}>
-                            {choice.description}
-                          </div>
                         </div>
+                        {isChecked && selectedLayoutIds.length >= 2 && (
+                          <div style={{ display: 'flex', gap: 1, flexShrink: 0 }} onClick={(e) => e.stopPropagation()}>
+                            <button
+                              type="button"
+                              disabled={layoutOrderIdx === 0}
+                              onClick={(e) => handleMoveLayoutOrder(choice.id, -1, e)}
+                              className="ghost"
+                              style={{ padding: '1px 2px', opacity: layoutOrderIdx === 0 ? 0.3 : 1, color: '#fbbf24' }}
+                              title="轮配顺序前移"
+                            >
+                              <ArrowLeft size={10.5} />
+                            </button>
+                            <button
+                              type="button"
+                              disabled={layoutOrderIdx === selectedLayoutIds.length - 1}
+                              onClick={(e) => handleMoveLayoutOrder(choice.id, 1, e)}
+                              className="ghost"
+                              style={{ padding: '1px 2px', opacity: layoutOrderIdx === selectedLayoutIds.length - 1 ? 0.3 : 1, color: '#fbbf24' }}
+                              title="轮配顺序后移"
+                            >
+                              <ArrowRight size={10.5} />
+                            </button>
+                          </div>
+                        )}
                       </div>
                     );
                   })}
@@ -1899,34 +2837,6 @@ export const MultiPresetAssignModal: React.FC = () => {
                       />
                       <span>独立真随机</span>
                     </label>
-                    <label style={{ display: 'inline-flex', alignItems: 'center', gap: 4, cursor: 'pointer' }}>
-                      <input
-                        type="radio"
-                        name="layoutAlgo"
-                        checked={layoutAlgoMode === 'chunk'}
-                        onChange={() => setLayoutAlgoMode('chunk')}
-                        style={{ accentColor: '#f59e0b' }}
-                      />
-                      <span>每</span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={layoutChunkSize}
-                        onChange={(e) => setLayoutChunkSize(Math.max(1, Number(e.target.value) || 1))}
-                        style={{
-                          width: 36,
-                          height: 20,
-                          fontSize: 10.5,
-                          background: '#0a0a16',
-                          border: '1px solid #f59e0b',
-                          borderRadius: 3,
-                          color: '#fff',
-                          textAlign: 'center',
-                        }}
-                      />
-                      <span>行换一种</span>
-                    </label>
                   </div>
 
                   {/* 新增：随机互换主/副视频画面位置 */}
@@ -1956,6 +2866,38 @@ export const MultiPresetAssignModal: React.FC = () => {
                     />
                     <span>🔄 随机互换主/副视频画面位置 (上下/左右/大小窗)</span>
                   </label>
+                  {randomSwapMainSub && (
+                    <label
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 5,
+                        cursor: 'pointer',
+                        padding: '3px 8px',
+                        borderRadius: 5,
+                        background: mirrorLayersOnSwap ? 'rgba(245, 158, 11, 0.1)' : 'rgba(255, 255, 255, 0.03)',
+                        border: '1px solid #262b40',
+                        color: mirrorLayersOnSwap ? '#fde68a' : '#94a3b8',
+                        fontWeight: 600,
+                      }}
+                      title="互换后图层自动对称：左右互换（对播 / 多格）→ 图层左右镜像；上下互换（双屏 / 三屏）→ 不跟随分界线的图层上下镜像，跟随分界线的保持不动"
+                    >
+                      <input
+                        type="checkbox"
+                        checked={mirrorLayersOnSwap}
+                        onChange={(e) => {
+                          setMirrorLayersOnSwap(e.target.checked);
+                          try {
+                            window.localStorage.setItem('split-studio.mirrorLayersOnSwap', e.target.checked ? '1' : '0');
+                          } catch {
+                            // ignore
+                          }
+                        }}
+                        style={{ accentColor: '#f59e0b' }}
+                      />
+                      <span>↔ 图层跟着对称</span>
+                    </label>
+                  )}
                 </div>
               </div>
             )}
@@ -2205,33 +3147,44 @@ export const MultiPresetAssignModal: React.FC = () => {
                       </span>
                       {mainMountedFolders.length > 0 ? (
                         <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
-                          {mainMountedFolders.map((fd) => (
-                            <span
-                              key={fd.folderPath}
-                              style={{
-                                fontSize: 10,
-                                padding: '1px 6px',
-                                borderRadius: 4,
-                                background: 'rgba(245, 158, 11, 0.16)',
-                                color: '#fde68a',
-                                border: '1px solid rgba(245, 158, 11, 0.35)',
-                                display: 'inline-flex',
-                                alignItems: 'center',
-                                gap: 4,
-                              }}
-                              title={fd.folderPath}
-                            >
-                              <span>📁 {fd.folderName} ({fd.files.length})</span>
-                              <button
-                                type="button"
-                                onClick={() => handleRemoveMainMountedFolder(fd.folderPath)}
-                                className="ghost"
-                                style={{ padding: 0, width: 12, height: 12, color: '#fca5a5', lineHeight: 1, cursor: 'pointer' }}
+                          {mainMountedFolders.map((fd) => {
+                            const isFilesOnly = fd.sourceType === 'files';
+                            return (
+                              <span
+                                key={`${fd.sourceType || 'folder'}:${fd.folderPath}`}
+                                style={{
+                                  fontSize: 10,
+                                  padding: '1px 6px',
+                                  borderRadius: 4,
+                                  background: isFilesOnly
+                                    ? 'rgba(56, 189, 248, 0.16)'
+                                    : 'rgba(245, 158, 11, 0.16)',
+                                  color: isFilesOnly ? '#bae6fd' : '#fde68a',
+                                  border: isFilesOnly
+                                    ? '1px solid rgba(56, 189, 248, 0.35)'
+                                    : '1px solid rgba(245, 158, 11, 0.35)',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                }}
+                                title={
+                                  isFilesOnly
+                                    ? `仅选定此目录下的 ${fd.files.length} 个文件（不会自动扫描同目录其他文件）\n${fd.folderPath}`
+                                    : `已挂载整个文件夹（${fd.files.length} 个素材）\n${fd.folderPath}`
+                                }
                               >
-                                ×
-                              </button>
-                            </span>
-                          ))}
+                                <span>{isFilesOnly ? '📄' : '📁'} {fd.folderName} ({fd.files.length})</span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveMainMountedFolder(fd.folderPath)}
+                                  className="ghost"
+                                  style={{ padding: 0, width: 12, height: 12, color: '#fca5a5', lineHeight: 1, cursor: 'pointer' }}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
                           <span style={{ fontSize: 10, color: '#fbbf24', fontWeight: 600 }}>
                             共 {mainVideoFiles.length} 个主视频
                           </span>
@@ -2311,7 +3264,7 @@ export const MultiPresetAssignModal: React.FC = () => {
                   <div style={{ display: 'inline-flex', background: '#0b0d17', padding: 3, borderRadius: 6, border: '1px solid #1e2438', gap: 4 }}>
                     <button
                       type="button"
-                      onClick={() => setSubPoolMode('unified')}
+                      onClick={() => handleSwitchSubPoolMode('unified')}
                       style={{
                         padding: '4px 10px',
                         fontSize: 11,
@@ -2327,7 +3280,7 @@ export const MultiPresetAssignModal: React.FC = () => {
                     </button>
                     <button
                       type="button"
-                      onClick={() => setSubPoolMode('perSlot')}
+                      onClick={() => handleSwitchSubPoolMode('perSlot')}
                       style={{
                         padding: '4px 10px',
                         fontSize: 11,
@@ -2473,43 +3426,69 @@ export const MultiPresetAssignModal: React.FC = () => {
                 {/* 模式 A：统一混排池的已挂载文件夹标签与文件预览 */}
                 {subPoolMode === 'unified' && (
                   <>
-                    {mountedFolders.length > 0 && (
-                      <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
-                        <span style={{ fontSize: 10.5, color: '#94a3b8', fontWeight: 600 }}>
-                          已挂载文件夹 ({mountedFolders.length})：
-                        </span>
-                        {mountedFolders.map((mf) => (
-                          <span
-                            key={mf.folderPath}
-                            style={{
-                              display: 'inline-flex',
-                              alignItems: 'center',
-                              gap: 5,
-                              padding: '2px 8px',
-                              borderRadius: 5,
-                              fontSize: 10.5,
-                              background: 'rgba(16, 185, 129, 0.14)',
-                              border: '1px solid rgba(16, 185, 129, 0.35)',
-                              color: '#a7f3d0',
-                            }}
-                            title={mf.folderPath}
-                          >
-                            <Folder size={11} color="#34d399" />
-                            <span>{mf.folderName}</span>
-                            <span style={{ color: '#34d399', fontWeight: 700 }}>({mf.files.length})</span>
-                            <button
-                              type="button"
-                              onClick={() => handleRemoveMountedFolder(mf.folderPath)}
-                              className="ghost"
-                              style={{ padding: 0, width: 14, height: 14, color: '#fca5a5', lineHeight: 1 }}
-                              title="移除此文件夹"
-                            >
-                              ×
-                            </button>
+                    {mountedFolders.length > 0 && (() => {
+                      const allFilesOnly = mountedFolders.every((mf) => mf.sourceType === 'files');
+                      const allRealFolders = mountedFolders.every((mf) => mf.sourceType !== 'files');
+                      const groupLabel = allFilesOnly
+                        ? `已选定文件组 (${mountedFolders.length})：`
+                        : allRealFolders
+                        ? `已挂载文件夹 (${mountedFolders.length})：`
+                        : `已挂载素材源 (${mountedFolders.length})：`;
+                      return (
+                        <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: 6 }}>
+                          <span style={{ fontSize: 10.5, color: '#94a3b8', fontWeight: 600 }}>
+                            {groupLabel}
                           </span>
-                        ))}
-                      </div>
-                    )}
+                          {mountedFolders.map((mf) => {
+                            const isFilesOnly = mf.sourceType === 'files';
+                            return (
+                              <span
+                                key={`${mf.sourceType || 'folder'}:${mf.folderPath}`}
+                                style={{
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 5,
+                                  padding: '2px 8px',
+                                  borderRadius: 5,
+                                  fontSize: 10.5,
+                                  background: isFilesOnly
+                                    ? 'rgba(56, 189, 248, 0.14)'
+                                    : 'rgba(16, 185, 129, 0.14)',
+                                  border: isFilesOnly
+                                    ? '1px solid rgba(56, 189, 248, 0.38)'
+                                    : '1px solid rgba(16, 185, 129, 0.35)',
+                                  color: isFilesOnly ? '#bae6fd' : '#a7f3d0',
+                                }}
+                                title={
+                                  isFilesOnly
+                                    ? `仅挂载选定的 ${mf.files.length} 个文件（绝不会自动扫描同目录其他文件）\n目录：${mf.folderPath}`
+                                    : `已挂载整个文件夹（${mf.files.length} 个素材）\n目录：${mf.folderPath}`
+                                }
+                              >
+                                {isFilesOnly ? (
+                                  <FileVideo size={11} color="#38bdf8" />
+                                ) : (
+                                  <Folder size={11} color="#34d399" />
+                                )}
+                                <span>{mf.folderName}</span>
+                                <span style={{ color: isFilesOnly ? '#38bdf8' : '#34d399', fontWeight: 700 }}>
+                                  ({mf.files.length})
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => handleRemoveMountedFolder(mf.folderPath, mf.sourceType)}
+                                  className="ghost"
+                                  style={{ padding: 0, width: 14, height: 14, color: '#fca5a5', lineHeight: 1 }}
+                                  title={isFilesOnly ? '移除此批选定文件' : '移除此文件夹'}
+                                >
+                                  ×
+                                </button>
+                              </span>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
 
                     {subVideoFiles.length > 0 && (
                       <div
@@ -2518,41 +3497,62 @@ export const MultiPresetAssignModal: React.FC = () => {
                           border: '1px solid #1c2033',
                           borderRadius: 6,
                           padding: '8px 10px',
-                          maxHeight: 82,
+                          maxHeight: 110,
                           overflowY: 'auto',
                           display: 'flex',
                           flexWrap: 'wrap',
                           gap: 6,
                         }}
                       >
-                        {subVideoFiles.slice(0, 30).map((file, idx) => {
+                        {subVideoFiles.map((file) => {
                           const name = file.split(/[\\/]/).pop() || file;
                           return (
                             <span
-                              key={idx}
+                              key={file}
                               style={{
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
                                 fontSize: 10,
                                 padding: '2px 6px',
                                 background: '#161928',
                                 border: '1px solid #282d46',
                                 borderRadius: 4,
                                 color: '#94a3b8',
-                                maxWidth: 160,
-                                overflow: 'hidden',
-                                textOverflow: 'ellipsis',
-                                whiteSpace: 'nowrap',
+                                maxWidth: 190,
                               }}
                               title={file}
                             >
-                              {name}
+                              <span
+                                style={{
+                                  overflow: 'hidden',
+                                  textOverflow: 'ellipsis',
+                                  whiteSpace: 'nowrap',
+                                }}
+                              >
+                                {name}
+                              </span>
+                              <button
+                                type="button"
+                                onClick={() => handleRemoveSingleSubVideoFile(file)}
+                                className="ghost"
+                                style={{
+                                  padding: 0,
+                                  width: 12,
+                                  height: 12,
+                                  fontSize: 10,
+                                  color: '#64748b',
+                                  lineHeight: 1,
+                                  flexShrink: 0,
+                                  cursor: 'pointer',
+                                }}
+                                title={`从本批素材池移除「${name}」`}
+                              >
+                                ×
+                              </button>
                             </span>
                           );
                         })}
-                        {subVideoFiles.length > 30 && (
-                          <span style={{ fontSize: 10, padding: '2px 6px', color: '#64748b' }}>
-                            ... 等共 {subVideoFiles.length} 个
-                          </span>
-                        )}
                       </div>
                     )}
                   </>
@@ -2608,33 +3608,44 @@ export const MultiPresetAssignModal: React.FC = () => {
                         </span>
                         {mainMountedFolders.length > 0 ? (
                           <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
-                            {mainMountedFolders.map((fd) => (
-                              <span
-                                key={fd.folderPath}
-                                style={{
-                                  fontSize: 10,
-                                  padding: '1px 6px',
-                                  borderRadius: 4,
-                                  background: 'rgba(245, 158, 11, 0.16)',
-                                  color: '#fde68a',
-                                  border: '1px solid rgba(245, 158, 11, 0.35)',
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: 4,
-                                }}
-                                title={fd.folderPath}
-                              >
-                                <span>📁 {fd.folderName} ({fd.files.length})</span>
-                                <button
-                                  type="button"
-                                  onClick={() => handleRemoveMainMountedFolder(fd.folderPath)}
-                                  className="ghost"
-                                  style={{ padding: 0, width: 12, height: 12, color: '#fca5a5', lineHeight: 1, cursor: 'pointer' }}
+                            {mainMountedFolders.map((fd) => {
+                              const isFilesOnly = fd.sourceType === 'files';
+                              return (
+                                <span
+                                  key={`${fd.sourceType || 'folder'}:${fd.folderPath}`}
+                                  style={{
+                                    fontSize: 10,
+                                    padding: '1px 6px',
+                                    borderRadius: 4,
+                                    background: isFilesOnly
+                                      ? 'rgba(56, 189, 248, 0.16)'
+                                      : 'rgba(245, 158, 11, 0.16)',
+                                    color: isFilesOnly ? '#bae6fd' : '#fde68a',
+                                    border: isFilesOnly
+                                      ? '1px solid rgba(56, 189, 248, 0.35)'
+                                      : '1px solid rgba(245, 158, 11, 0.35)',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 4,
+                                  }}
+                                  title={
+                                    isFilesOnly
+                                      ? `仅选定此目录下的 ${fd.files.length} 个文件（不会自动扫描同目录其他文件）\n${fd.folderPath}`
+                                      : `已挂载整个文件夹（${fd.files.length} 个素材）\n${fd.folderPath}`
+                                  }
                                 >
-                                  ×
-                                </button>
-                              </span>
-                            ))}
+                                  <span>{isFilesOnly ? '📄' : '📁'} {fd.folderName} ({fd.files.length})</span>
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRemoveMainMountedFolder(fd.folderPath, fd.sourceType)}
+                                    className="ghost"
+                                    style={{ padding: 0, width: 12, height: 12, color: '#fca5a5', lineHeight: 1, cursor: 'pointer' }}
+                                  >
+                                    ×
+                                  </button>
+                                </span>
+                              );
+                            })}
                             <span style={{ fontSize: 10, color: '#fbbf24', fontWeight: 600 }}>
                               共 {mainVideoFiles.length} 个
                             </span>
@@ -2743,34 +3754,45 @@ export const MultiPresetAssignModal: React.FC = () => {
                             </span>
                             {foldersForSlot.length > 0 ? (
                               <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
-                                {foldersForSlot.map((fd) => (
-                                  <span
-                                    key={fd.folderPath}
-                                    style={{
-                                      fontSize: 10,
-                                      padding: '1px 6px',
-                                      borderRadius: 4,
-                                      background: 'rgba(16, 185, 129, 0.15)',
-                                      color: '#a7f3d0',
-                                      border: '1px solid rgba(16, 185, 129, 0.3)',
-                                      display: 'inline-flex',
-                                      alignItems: 'center',
-                                      gap: 4,
-                                    }}
-                                    title={fd.folderPath}
-                                  >
-                                    <span>📁 {fd.folderName} ({fd.files.length})</span>
-                                    <button
-                                      type="button"
-                                      onClick={() => handleRemoveSlotFolder(slotKey, fd.folderPath)}
-                                      className="ghost"
-                                      style={{ padding: 0, width: 12, height: 12, color: '#fca5a5', lineHeight: 1, cursor: 'pointer' }}
-                                      title="移除此文件夹"
+                                {foldersForSlot.map((fd) => {
+                                  const isFilesOnly = fd.sourceType === 'files';
+                                  return (
+                                    <span
+                                      key={`${fd.sourceType || 'folder'}:${fd.folderPath}`}
+                                      style={{
+                                        fontSize: 10,
+                                        padding: '1px 6px',
+                                        borderRadius: 4,
+                                        background: isFilesOnly
+                                          ? 'rgba(56, 189, 248, 0.15)'
+                                          : 'rgba(16, 185, 129, 0.15)',
+                                        color: isFilesOnly ? '#bae6fd' : '#a7f3d0',
+                                        border: isFilesOnly
+                                          ? '1px solid rgba(56, 189, 248, 0.35)'
+                                          : '1px solid rgba(16, 185, 129, 0.3)',
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 4,
+                                      }}
+                                      title={
+                                        isFilesOnly
+                                          ? `仅选定此目录下的 ${fd.files.length} 个文件（不会自动扫描同目录其他文件）\n${fd.folderPath}`
+                                          : `已挂载整个文件夹（${fd.files.length} 个素材）\n${fd.folderPath}`
+                                      }
                                     >
-                                      ×
-                                    </button>
-                                  </span>
-                                ))}
+                                      <span>{isFilesOnly ? '📄' : '📁'} {fd.folderName} ({fd.files.length})</span>
+                                      <button
+                                        type="button"
+                                        onClick={() => handleRemoveSlotFolder(slotKey, fd.folderPath, fd.sourceType)}
+                                        className="ghost"
+                                        style={{ padding: 0, width: 12, height: 12, color: '#fca5a5', lineHeight: 1, cursor: 'pointer' }}
+                                        title={isFilesOnly ? '移除此批选定文件' : '移除此文件夹'}
+                                      >
+                                        ×
+                                      </button>
+                                    </span>
+                                  );
+                                })}
                                 <span style={{ fontSize: 10, color: '#34d399', fontWeight: 600 }}>
                                   共 {filesForSlot.length} 个
                                 </span>
@@ -2961,6 +3983,7 @@ export const MultiPresetAssignModal: React.FC = () => {
             ref={cardPresetRef}
             style={{
               flexShrink: 0,
+              marginBottom: 14,
               background: '#131625',
               border: enablePreset ? '1px solid #a855f7' : '1px solid #1f2337',
               borderRadius: 8,
@@ -3001,10 +4024,12 @@ export const MultiPresetAssignModal: React.FC = () => {
                 <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                   <Layers size={15} color={enablePreset ? '#a855f7' : '#94a3b8'} />
                   <span style={{ fontSize: 13, fontWeight: 700, color: enablePreset ? '#f3e8ff' : '#cbd5e1' }}>
-                    覆层预设轮配
+                    预设轮配
                   </span>
-                  <span style={{ fontSize: 11, color: '#94a3b8' }}>
-                    （循环/随机分配标题卡片与文字贴纸预设，排版统一但主题各异）
+                  <span style={{ fontSize: 11, color: enableLayout ? '#fbbf24' : '#94a3b8' }}>
+                    {enableLayout
+                      ? '（已拆开：只套图层，画布由 ① 单独混排）'
+                      : '（默认整套：画布 + 图层一起套用）'}
                   </span>
                 </div>
               </div>
@@ -3030,15 +4055,215 @@ export const MultiPresetAssignModal: React.FC = () => {
 
             {/* 卡片展开内容 */}
             {openPreset && (
-              <div style={{ padding: '14px', borderTop: '1px solid #1f2337', display: 'grid', gridTemplateColumns: '1.2fr 1fr', gap: 16 }}>
-                {/* 预设列表 */}
+              <div style={{ padding: '14px', borderTop: '1px solid #1f2337', display: 'flex', flexDirection: 'column', gap: 10 }}>
+                {/* 顶部按布局分桶配对开关 + 一键勾选匹配预设 */}
+                <div
+                  style={{
+                    padding: '8px 10px',
+                    background: matchPresetByLayout ? 'rgba(168, 85, 247, 0.09)' : 'rgba(255, 255, 255, 0.02)',
+                    border: matchPresetByLayout
+                      ? '1px solid rgba(168, 85, 247, 0.35)'
+                      : '1px solid #22263c',
+                    borderRadius: 6,
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                  }}
+                >
+                  <label style={{ display: 'flex', alignItems: 'center', gap: 7, cursor: 'pointer', flex: 1, minWidth: 260 }}>
+                    <input
+                      type="checkbox"
+                      checked={matchPresetByLayout}
+                      onChange={(e) => setMatchPresetByLayout(e.target.checked)}
+                      style={{ accentColor: '#a855f7' }}
+                    />
+                    <div>
+                      <div style={{ fontSize: 11.5, fontWeight: 700, color: matchPresetByLayout ? '#e9d5ff' : '#cbd5e1' }}>
+                        🎯 按每行布局/画幅自动分桶匹配专属预设（推荐 · 防混排错位）
+                      </div>
+                      <div style={{ fontSize: 10, color: '#94a3b8' }}>
+                        各布局仅在匹配自身布局/画幅的已选预设中独立轮配，绝不把 9:16 与 1:1 模板混发串台
+                      </div>
+                    </div>
+                  </label>
+
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const matchedIds = findAutoSelectPresetIdsForLayouts(
+                        presets,
+                        previewTargetLayoutSpecs,
+                        allLayoutChoices
+                      );
+                      if (matchedIds.length === 0) {
+                        alert('当前模板库中没有匹配所选布局的自定义预设，请手动勾选或先保存模板。');
+                        return;
+                      }
+                      setSelectedPresetIds(matchedIds);
+                      setMatchPresetByLayout(true);
+                      if (!enablePreset) setEnablePreset(true);
+                    }}
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      borderRadius: 5,
+                      border: '1px solid rgba(56, 189, 248, 0.45)',
+                      background: 'rgba(56, 189, 248, 0.14)',
+                      color: '#7dd3fc',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                    }}
+                    title="根据上方勾选的布局（或当前批次各行布局），一键自动勾选对应的专属图层预设"
+                  >
+                    ⚡ 一键勾选匹配布局的预设
+                  </button>
+                </div>
+
+                {/* 视图切换 + 预览时刻 + 大图画廊快捷条 */}
+                <div
+                  style={{
+                    display: 'flex',
+                    alignItems: 'center',
+                    justifyContent: 'space-between',
+                    flexWrap: 'wrap',
+                    gap: 8,
+                    padding: '6px 10px',
+                    borderRadius: 6,
+                    background: '#0f1221',
+                    border: '1px solid #22263c',
+                  }}
+                >
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        background: '#080a14',
+                        borderRadius: 5,
+                        padding: 2,
+                        border: '1px solid #262b40',
+                      }}
+                    >
+                      <button
+                        type="button"
+                        onClick={() => togglePresetViewMode('gallery')}
+                        style={{
+                          padding: '3px 9px',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          borderRadius: 4,
+                          border: 'none',
+                          background: presetViewMode === 'gallery' ? 'rgba(168, 85, 247, 0.28)' : 'transparent',
+                          color: presetViewMode === 'gallery' ? '#f3e8ff' : '#94a3b8',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        <LayoutGrid size={11} />
+                        缩略图画廊
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => togglePresetViewMode('list')}
+                        style={{
+                          padding: '3px 9px',
+                          fontSize: 10.5,
+                          fontWeight: 600,
+                          borderRadius: 4,
+                          border: 'none',
+                          background: presetViewMode === 'list' ? 'rgba(168, 85, 247, 0.28)' : 'transparent',
+                          color: presetViewMode === 'list' ? '#f3e8ff' : '#94a3b8',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
+                        }}
+                      >
+                        <List size={11} />
+                        紧凑列表
+                      </button>
+                    </div>
+
+                    <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4, marginLeft: 4 }}>
+                      <Clock size={11} color="#38bdf8" />
+                      <span style={{ fontSize: 10, color: '#94a3b8' }}>预览时刻:</span>
+                      <button
+                        type="button"
+                        onClick={() => setPresetPreviewTime(2)}
+                        style={{
+                          padding: '2px 7px',
+                          fontSize: 10,
+                          borderRadius: 4,
+                          border: presetPreviewTime < 8 ? '1px solid #38bdf8' : '1px solid #2a314a',
+                          background: presetPreviewTime < 8 ? 'rgba(56, 189, 248, 0.2)' : 'rgba(255,255,255,0.03)',
+                          color: presetPreviewTime < 8 ? '#7dd3fc' : '#cbd5e1',
+                          cursor: 'pointer',
+                        }}
+                        title="切换到 2s 预览开头标题封面"
+                      >
+                        封面 2s
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setPresetPreviewTime(15)}
+                        style={{
+                          padding: '2px 7px',
+                          fontSize: 10,
+                          borderRadius: 4,
+                          border: presetPreviewTime >= 8 ? '1px solid #34d399' : '1px solid #2a314a',
+                          background: presetPreviewTime >= 8 ? 'rgba(16, 185, 129, 0.2)' : 'rgba(255,255,255,0.03)',
+                          color: presetPreviewTime >= 8 ? '#6ee7b7' : '#cbd5e1',
+                          cursor: 'pointer',
+                        }}
+                        title="切换到 15s 预览 WA 邀约卡片"
+                      >
+                        邀约 15s
+                      </button>
+                    </div>
+                  </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowPresetGalleryOverlay(true)}
+                    style={{
+                      padding: '4px 10px',
+                      fontSize: 10.5,
+                      fontWeight: 600,
+                      borderRadius: 5,
+                      border: '1px solid rgba(56, 189, 248, 0.45)',
+                      background: 'rgba(56, 189, 248, 0.14)',
+                      color: '#7dd3fc',
+                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 5,
+                    }}
+                    title="打开全屏大图画廊直观多选预设"
+                  >
+                    <Maximize2 size={11} />
+                    大图画廊选图
+                  </button>
+                </div>
+
+                <div
+                  style={{
+                    display: 'grid',
+                    gridTemplateColumns: presetViewMode === 'gallery' ? '1fr' : '1.2fr 1fr',
+                    gap: presetViewMode === 'gallery' ? 12 : 16,
+                  }}
+                >
+                {/* 预设列表 / 缩略图画廊 */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
                   {/* 关键词快速筛选框 */}
                   <div style={{ position: 'relative', width: '100%' }}>
                     <Search size={11} color="#64748b" style={{ position: 'absolute', left: 7, top: 6, pointerEvents: 'none' }} />
                     <input
                       type="text"
-                      placeholder="🔍 空格多词筛选 (如: 小夏 通用 / 李阳 五格 / 43)，按 Enter 快速全选..."
+                      placeholder="🔍 空格多词筛选 (如: 竖屏 通用 / 方形 蓝卡 / 胶囊)，按 Enter 快速全选..."
                       value={presetKeyword}
                       onChange={(e) => setPresetKeyword(e.target.value)}
                       onKeyDown={(e) => {
@@ -3202,7 +4427,9 @@ export const MultiPresetAssignModal: React.FC = () => {
 
                   <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                     <span style={{ fontSize: 11, fontWeight: 600, color: '#c084fc' }}>
-                      勾选参与轮配的预设 ({selectedPresetIds.length}/{filteredPresets.length})：
+                      {filteredPresets.length < presets.length
+                        ? `勾选参与轮配的预设 (当前筛选 ${filteredPresets.length} 套 · 共已选 ${selectedPresetIds.length} 套)：`
+                        : `勾选参与轮配的预设 (${selectedPresetIds.length}/${filteredPresets.length}，已勾选自动置顶可调序)：`}
                     </span>
                     <div style={{ display: 'flex', gap: 6 }}>
                       <button
@@ -3228,27 +4455,48 @@ export const MultiPresetAssignModal: React.FC = () => {
 
                   <div
                     style={{
-                      maxHeight: 220,
+                      maxHeight: presetViewMode === 'gallery' ? 400 : 250,
                       overflowY: 'auto',
                       scrollbarWidth: 'thin',
                       scrollbarColor: '#a855f7 #0d0d1c',
                       background: '#0d0d1c',
                       border: '1px solid #222244',
                       borderRadius: 6,
-                      padding: '4px',
+                      padding: presetViewMode === 'gallery' ? '8px' : '4px',
                       display: 'flex',
                       flexDirection: 'column',
                       gap: 4,
                     }}
                   >
-                    {filteredPresets.length === 0 ? (
+                    {presetViewMode === 'gallery' ? (
+                      <BatchPresetGridCards
+                        orderedPresets={orderedFilteredPresets}
+                        selectedPresetOrderMap={selectedPresetOrderMap}
+                        orderedSelectedPresetsInView={orderedSelectedPresetsInView}
+                        previewSpecById={presetPreviewSpecById}
+                        allLayoutChoices={allLayoutChoices}
+                        reviewTime={presetPreviewTime}
+                        onSeekTime={setPresetPreviewTime}
+                        onTogglePreset={handleTogglePreset}
+                        onSwapVisible={swapPresetByVisibleId}
+                        draggingPresetId={draggingPresetId}
+                        dragOverPresetId={dragOverPresetId}
+                        setDraggingPresetId={setDraggingPresetId}
+                        setDragOverPresetId={setDragOverPresetId}
+                        onDropReorder={handleDropPresetReorder}
+                        cardSize="compact"
+                      />
+                    ) : orderedFilteredPresets.length === 0 ? (
                       <div style={{ padding: 16, textAlign: 'center', color: '#64748b', fontSize: 11 }}>
                         未找到匹配的预设
                       </div>
                     ) : (
-                      filteredPresets.map((preset, idx) => {
+                      orderedFilteredPresets.map((preset, idx) => {
                         const orderIdx = selectedPresetOrderMap.get(preset.id) ?? -1;
                         const isChecked = orderIdx !== -1;
+                        const visibleSelectedIdx = isChecked
+                          ? orderedSelectedPresetsInView.findIndex((p) => p.id === preset.id)
+                          : -1;
                         const textCard = preset.layers.find((l) => l.type === 'textCard') as TextCardLayer | undefined;
                         const cardColor = textCard?.font?.color || '#ffffff';
                         const cardBg = textCard?.bgColor || '#1e1e38';
@@ -3257,16 +4505,50 @@ export const MultiPresetAssignModal: React.FC = () => {
                         return (
                           <div
                             key={preset.id}
+                            draggable={isChecked}
+                            onMouseEnter={() => setHoveredPresetId(preset.id)}
+                            onDragStart={(e) => {
+                              if (!isChecked) return;
+                              setDraggingPresetId(preset.id);
+                              e.dataTransfer.effectAllowed = 'move';
+                            }}
+                            onDragOver={(e) => {
+                              if (!isChecked || !draggingPresetId || draggingPresetId === preset.id) return;
+                              e.preventDefault();
+                              setDragOverPresetId(preset.id);
+                            }}
+                            onDragLeave={() => {
+                              if (dragOverPresetId === preset.id) setDragOverPresetId(null);
+                            }}
+                            onDrop={(e) => {
+                              e.preventDefault();
+                              e.stopPropagation();
+                              if (isChecked && draggingPresetId) {
+                                handleDropPresetReorder(draggingPresetId, preset.id);
+                              }
+                              setDraggingPresetId(null);
+                              setDragOverPresetId(null);
+                            }}
+                            onDragEnd={() => {
+                              setDraggingPresetId(null);
+                              setDragOverPresetId(null);
+                            }}
                             onClick={() => handleTogglePreset(preset.id)}
                             style={{
                               padding: '5px 8px',
                               background: isChecked ? 'rgba(168, 85, 247, 0.12)' : 'rgba(255, 255, 255, 0.02)',
-                              border: isChecked ? '1px solid #a855f7' : '1px solid #1e1e38',
+                              border:
+                                dragOverPresetId === preset.id
+                                  ? '1px dashed #38bdf8'
+                                  : isChecked
+                                  ? '1px solid #a855f7'
+                                  : '1px solid #1e1e38',
                               borderRadius: 4,
                               display: 'flex',
                               alignItems: 'center',
                               gap: 8,
                               cursor: 'pointer',
+                              opacity: draggingPresetId === preset.id ? 0.55 : 1,
                               ...(idx >= 12
                                 ? {
                                     contentVisibility: 'auto' as const,
@@ -3320,24 +4602,54 @@ export const MultiPresetAssignModal: React.FC = () => {
                               <span style={{ fontSize: 11, fontWeight: isChecked ? 600 : 400, color: isChecked ? '#fff' : '#94a3b8', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
                                 {preset.name}
                               </span>
-                              <span
-                                style={{
-                                  fontSize: 9,
-                                  color: lMeta.badgeColor,
-                                  background: lMeta.badgeBg,
-                                  border: `1px solid ${lMeta.badgeBorder}`,
-                                  padding: '0 4px',
-                                  borderRadius: 3,
-                                  flexShrink: 0,
-                                  display: 'inline-flex',
-                                  alignItems: 'center',
-                                  gap: 2,
-                                }}
-                                title={`适用布局：${lMeta.label}`}
-                              >
-                                <span>{lMeta.icon}</span>
-                                <span>{lMeta.short}</span>
-                              </span>
+                              {(() => {
+                                const binding = resolvePresetLayoutBinding(preset, allLayoutChoices);
+                                if (binding.mode !== 'any') {
+                                  return (
+                                    <span
+                                      style={{
+                                        fontSize: 9,
+                                        color: '#7dd3fc',
+                                        background: 'rgba(56, 189, 248, 0.14)',
+                                        border:
+                                          binding.source === 'explicit'
+                                            ? '1px solid rgba(56, 189, 248, 0.45)'
+                                            : '1px dashed rgba(56, 189, 248, 0.35)',
+                                        padding: '0 4px',
+                                        borderRadius: 3,
+                                        flexShrink: 0,
+                                        display: 'inline-flex',
+                                        alignItems: 'center',
+                                        gap: 2,
+                                      }}
+                                      title={binding.label}
+                                    >
+                                      <span>🔗</span>
+                                      <span>{binding.shortLabel}</span>
+                                    </span>
+                                  );
+                                }
+                                return (
+                                  <span
+                                    style={{
+                                      fontSize: 9,
+                                      color: lMeta.badgeColor,
+                                      background: lMeta.badgeBg,
+                                      border: `1px solid ${lMeta.badgeBorder}`,
+                                      padding: '0 4px',
+                                      borderRadius: 3,
+                                      flexShrink: 0,
+                                      display: 'inline-flex',
+                                      alignItems: 'center',
+                                      gap: 2,
+                                    }}
+                                    title={`适用布局：${lMeta.label}`}
+                                  >
+                                    <span>{lMeta.icon}</span>
+                                    <span>{lMeta.short}</span>
+                                  </span>
+                                );
+                              })()}
                               {(() => {
                                 const sg = isBuiltinPreset(preset)
                                   ? getPresetStyleGroupMeta(getPresetStyleGroup(preset))
@@ -3364,20 +4676,34 @@ export const MultiPresetAssignModal: React.FC = () => {
 
                             {/* 排序微调 */}
                             {isChecked && (
-                              <div style={{ display: 'flex', gap: 2 }} onClick={(e) => e.stopPropagation()}>
+                              <div style={{ display: 'flex', alignItems: 'center', gap: 2 }} onClick={(e) => e.stopPropagation()}>
+                                <span title="按住上下拖动预设行即可调序" style={{ color: '#64748b', cursor: 'grab', display: 'inline-flex', padding: '1px' }}>
+                                  <GripVertical size={11} />
+                                </span>
                                 <button
-                                  disabled={orderIdx === 0}
-                                  onClick={(e) => handleMovePresetUp(orderIdx, e)}
+                                  type="button"
+                                  disabled={visibleSelectedIdx <= 0}
+                                  onClick={(e) => swapPresetByVisibleId(preset.id, -1, e)}
                                   className="ghost"
-                                  style={{ padding: '1px 3px', opacity: orderIdx === 0 ? 0.3 : 1, color: '#38bdf8' }}
+                                  style={{ padding: '1px 3px', opacity: visibleSelectedIdx <= 0 ? 0.3 : 1, color: '#38bdf8' }}
+                                  title="上移顺序"
                                 >
                                   <ArrowUp size={11} />
                                 </button>
                                 <button
-                                  disabled={orderIdx === selectedPresetIds.length - 1}
-                                  onClick={(e) => handleMovePresetDown(orderIdx, e)}
+                                  type="button"
+                                  disabled={visibleSelectedIdx < 0 || visibleSelectedIdx >= orderedSelectedPresetsInView.length - 1}
+                                  onClick={(e) => swapPresetByVisibleId(preset.id, 1, e)}
                                   className="ghost"
-                                  style={{ padding: '1px 3px', opacity: orderIdx === selectedPresetIds.length - 1 ? 0.3 : 1, color: '#38bdf8' }}
+                                  style={{
+                                    padding: '1px 3px',
+                                    opacity:
+                                      visibleSelectedIdx < 0 || visibleSelectedIdx >= orderedSelectedPresetsInView.length - 1
+                                        ? 0.3
+                                        : 1,
+                                    color: '#38bdf8',
+                                  }}
+                                  title="下移顺序"
                                 >
                                   <ArrowDown size={11} />
                                 </button>
@@ -3390,12 +4716,38 @@ export const MultiPresetAssignModal: React.FC = () => {
                   </div>
                 </div>
 
-                {/* 轮换规则设置 */}
+                {/* 列表模式实时悬停预览 + 轮换规则设置 */}
                 <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                  {presetViewMode === 'list' && (() => {
+                    const previewTarget =
+                      (hoveredPresetId && orderedFilteredPresets.find((p) => p.id === hoveredPresetId)) ||
+                      orderedSelectedPresetsInView[0] ||
+                      orderedFilteredPresets[0] ||
+                      null;
+                    return (
+                      <BatchPresetHoverPreview
+                        preset={previewTarget}
+                        previewSpec={previewTarget ? presetPreviewSpecById.get(previewTarget.id) || null : null}
+                        reviewTime={presetPreviewTime}
+                        onSeekTime={setPresetPreviewTime}
+                        allLayoutChoices={allLayoutChoices}
+                        onOpenFullGallery={() => setShowPresetGalleryOverlay(true)}
+                      />
+                    );
+                  })()}
+
                   <span style={{ fontSize: 11, fontWeight: 600, color: '#a78bfa', display: 'flex', alignItems: 'center', gap: 4 }}>
                     <RotateCw size={12} />
                     预设轮替规则：
                   </span>
+
+                  <div
+                    style={
+                      presetViewMode === 'gallery'
+                        ? { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0, 1fr))', gap: 8 }
+                        : { display: 'flex', flexDirection: 'column', gap: 8 }
+                    }
+                  >
 
                   <label
                     style={{
@@ -3480,53 +4832,824 @@ export const MultiPresetAssignModal: React.FC = () => {
                       <div style={{ fontSize: 9.5, color: '#94a3b8' }}>每行独立随机，无固定模式</div>
                     </div>
                   </label>
+                  </div>
+                </div>
+                </div>
+              </div>
+            )}
+          </div>
 
-                  <label
+          {/* ======================================================== */}
+          {/* 卡片 4: 号码组批量配发与多号轮配 */}
+          {/* ======================================================== */}
+          <div
+            ref={cardPhoneRef}
+            style={{
+              flexShrink: 0,
+              background: '#131625',
+              border: enablePhone ? '1px solid #06b6d4' : '1px solid #1f2337',
+              borderRadius: 8,
+              overflow: 'hidden',
+              transition: 'border-color 0.2s',
+            }}
+          >
+            {/* 卡片标题栏 */}
+            <div
+              onClick={() => setOpenPhone((v) => !v)}
+              style={{
+                padding: '10px 14px',
+                background: enablePhone ? 'rgba(6, 182, 212, 0.09)' : '#16192b',
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'space-between',
+                cursor: 'pointer',
+                userSelect: 'none',
+              }}
+            >
+              <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+                <div
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    const next = !enablePhone;
+                    setEnablePhone(next);
+                    if (next) setOpenPhone(true);
+                  }}
+                  style={{ display: 'flex', alignItems: 'center', padding: 2 }}
+                  title={enablePhone ? '点击取消启用此模块' : '点击勾选启用此模块'}
+                >
+                  {enablePhone ? (
+                    <CheckSquare size={17} color="#06b6d4" />
+                  ) : (
+                    <Square size={17} color="#64748b" />
+                  )}
+                </div>
+                <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                  <Phone size={15} color={enablePhone ? '#22d3ee' : '#94a3b8'} />
+                  <span style={{ fontSize: 13, fontWeight: 700, color: enablePhone ? '#cffafe' : '#cbd5e1' }}>
+                    号码组配发与多号轮配
+                  </span>
+                  <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                    （覆层预设与手机号彻底解耦：支持号码组库跨项目复用或临时粘贴，一键按组配发到 WA 卡与含号码文本层）
+                  </span>
+                </div>
+              </div>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexShrink: 0 }}>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    padding: '2px 8px',
+                    borderRadius: 4,
+                    background: enablePhone ? 'rgba(6, 182, 212, 0.2)' : 'rgba(255, 255, 255, 0.04)',
+                    color: enablePhone ? '#22d3ee' : '#64748b',
+                    fontWeight: 600,
+                  }}
+                >
+                  {enablePhone ? `已启用 (${activePhoneGroups.length}组)` : '未勾选启用'}
+                </span>
+                <span style={{ fontSize: 10.5, color: '#94a3b8', display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+                  {openPhone ? '收起' : '展开'}
+                  {openPhone ? <ChevronDown size={15} color="#22d3ee" /> : <ChevronRight size={15} color="#64748b" />}
+                </span>
+              </div>
+            </div>
+
+            {/* 卡片展开内容 */}
+            {openPhone && (
+              <div style={{ padding: '14px', borderTop: '1px solid #1f2337', display: 'flex', flexDirection: 'column', gap: 12 }}>
+                {/* 顶部模式切换栏 */}
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                  <div
                     style={{
-                      padding: '6px 8px',
-                      background: presetAlgoMode === 'chunk' ? 'rgba(168, 85, 247, 0.15)' : 'rgba(255, 255, 255, 0.02)',
-                      border: presetAlgoMode === 'chunk' ? '1px solid #a855f7' : '1px solid #222244',
-                      borderRadius: 4,
-                      display: 'flex',
-                      alignItems: 'center',
-                      gap: 6,
-                      fontSize: 11,
-                      cursor: 'pointer',
+                      display: 'inline-flex',
+                      padding: 2,
+                      background: '#0a0c16',
+                      border: '1px solid #222842',
+                      borderRadius: 6,
+                      gap: 2,
                     }}
                   >
-                    <input
-                      type="radio"
-                      name="presetAlgo"
-                      checked={presetAlgoMode === 'chunk'}
-                      onChange={() => setPresetAlgoMode('chunk')}
-                      style={{ accentColor: '#a855f7' }}
-                    />
-                    <div style={{ display: 'flex', alignItems: 'center', gap: 4 }}>
-                      <span style={{ fontWeight: 600, color: presetAlgoMode === 'chunk' ? '#f3e8ff' : '#cbd5e1' }}>
-                        每
-                      </span>
-                      <input
-                        type="number"
-                        min={1}
-                        max={50}
-                        value={presetChunkSize}
-                        onChange={(e) => setPresetChunkSize(Math.max(1, Number(e.target.value) || 1))}
+                    <button
+                      type="button"
+                      onClick={() => setPhoneSourceMode('groups')}
+                      style={{
+                        padding: '4px 10px',
+                        fontSize: 11,
+                        fontWeight: phoneSourceMode === 'groups' ? 600 : 400,
+                        borderRadius: 4,
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: phoneSourceMode === 'groups' ? 'rgba(6, 182, 212, 0.22)' : 'transparent',
+                        color: phoneSourceMode === 'groups' ? '#67e8f9' : '#94a3b8',
+                      }}
+                    >
+                      📇 号码组库 ({phoneGroups.length})
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => setPhoneSourceMode('inline')}
+                      style={{
+                        padding: '4px 10px',
+                        fontSize: 11,
+                        fontWeight: phoneSourceMode === 'inline' ? 600 : 400,
+                        borderRadius: 4,
+                        border: 'none',
+                        cursor: 'pointer',
+                        background: phoneSourceMode === 'inline' ? 'rgba(6, 182, 212, 0.22)' : 'transparent',
+                        color: phoneSourceMode === 'inline' ? '#67e8f9' : '#94a3b8',
+                      }}
+                    >
+                      ⚡ 临时粘贴快速分流 ({parsedInlinePhoneGroups.length})
+                    </button>
+                  </div>
+
+                  {phoneSourceMode === 'groups' && (
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          setEditingPhoneGroup({
+                            name: '',
+                            phones: '',
+                            inviteText: '',
+                          })
+                        }
                         style={{
-                          width: 36,
-                          height: 20,
+                          padding: '3px 9px',
                           fontSize: 10.5,
-                          background: '#0a0a16',
-                          border: '1px solid #a855f7',
-                          borderRadius: 3,
-                          color: '#fff',
-                          textAlign: 'center',
+                          fontWeight: 600,
+                          borderRadius: 4,
+                          border: '1px solid rgba(6, 182, 212, 0.5)',
+                          background: 'rgba(6, 182, 212, 0.14)',
+                          color: '#67e8f9',
+                          cursor: 'pointer',
+                          display: 'inline-flex',
+                          alignItems: 'center',
+                          gap: 4,
                         }}
-                      />
-                      <span style={{ fontWeight: 600, color: presetAlgoMode === 'chunk' ? '#f3e8ff' : '#cbd5e1' }}>
-                        行切换一套
-                      </span>
+                      >
+                        <Plus size={12} />
+                        新建号码组
+                      </button>
+                      {phoneGroups.length > 0 && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPhoneGroupIds(phoneGroups.map((g) => g.id))}
+                            className="ghost"
+                            style={{ padding: '2px 6px', fontSize: 10, color: '#38bdf8' }}
+                          >
+                            全选
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setSelectedPhoneGroupIds([])}
+                            className="ghost"
+                            style={{ padding: '2px 6px', fontSize: 10, color: '#94a3b8' }}
+                          >
+                            清空
+                          </button>
+                        </>
+                      )}
                     </div>
-                  </label>
+                  )}
+                </div>
+
+                {/* 主体双栏 */}
+                <div style={{ display: 'grid', gridTemplateColumns: '1.25fr 1fr', gap: 16 }}>
+                  {/* 左栏：号码组库 OR 临时粘贴 */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    {phoneSourceMode === 'groups' ? (
+                      <>
+                        {/* 内联新建/编辑号码组表单 */}
+                        {editingPhoneGroup && (
+                          <div
+                            style={{
+                              padding: 10,
+                              background: '#0b1220',
+                              border: '1px solid rgba(6, 182, 212, 0.5)',
+                              borderRadius: 6,
+                              display: 'flex',
+                              flexDirection: 'column',
+                              gap: 7,
+                            }}
+                          >
+                            <div style={{ fontSize: 11, fontWeight: 600, color: '#67e8f9' }}>
+                              {editingPhoneGroup.id ? '✏️ 编辑号码组' : '➕ 新建常用号码组（全局持久化，跨项目复用）'}
+                            </div>
+                            <input
+                              type="text"
+                              placeholder="组名，如：欧洲客服A组 / 意语双号主推..."
+                              value={editingPhoneGroup.name}
+                              onChange={(e) =>
+                                setEditingPhoneGroup((prev) => (prev ? { ...prev, name: e.target.value } : prev))
+                              }
+                              style={{
+                                width: '100%',
+                                height: 26,
+                                padding: '0 8px',
+                                fontSize: 11,
+                                background: '#070a14',
+                                border: '1px solid #26314a',
+                                borderRadius: 4,
+                                color: '#f8fafc',
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                              <span style={{ fontSize: 10, color: '#94a3b8' }}>手机号（每行 1 个；填 2 行即双号卡）</span>
+                              {parsePhoneLines(editingPhoneGroup.phones).length >= 2 && (
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingPhoneGroup((prev) =>
+                                      prev ? { ...prev, phones: reversePhoneLines(prev.phones) } : prev
+                                    )
+                                  }
+                                  style={{
+                                    padding: '2px 7px',
+                                    fontSize: 10,
+                                    fontWeight: 600,
+                                    borderRadius: 4,
+                                    border: '1px solid rgba(56, 189, 248, 0.45)',
+                                    background: 'rgba(56, 189, 248, 0.12)',
+                                    color: '#7dd3fc',
+                                    cursor: 'pointer',
+                                    display: 'inline-flex',
+                                    alignItems: 'center',
+                                    gap: 3,
+                                  }}
+                                  title="把第 1 个与第 2 个号码上下换行对调显示顺序"
+                                >
+                                  <ArrowUpDown size={10.5} />
+                                  <span>上下对调号码位置</span>
+                                </button>
+                              )}
+                            </div>
+                            <textarea
+                              rows={3}
+                              placeholder={'手机号（每行 1 个；填 2 行即双号卡）\n例如：\n+39 371 646 1545\n+39 371 646 1888'}
+                              value={editingPhoneGroup.phones}
+                              onChange={(e) =>
+                                setEditingPhoneGroup((prev) => (prev ? { ...prev, phones: e.target.value } : prev))
+                              }
+                              style={{
+                                width: '100%',
+                                padding: '6px 8px',
+                                fontSize: 11,
+                                fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                                background: '#070a14',
+                                border: '1px solid #26314a',
+                                borderRadius: 4,
+                                color: '#f8fafc',
+                                resize: 'vertical',
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                            <textarea
+                              rows={2}
+                              placeholder="可选引导文案（支持换行；留空则仅换号码，保留原模板卡片文案）"
+                              value={editingPhoneGroup.inviteText}
+                              onChange={(e) =>
+                                setEditingPhoneGroup((prev) =>
+                                  prev ? { ...prev, inviteText: e.target.value } : prev
+                                )
+                              }
+                              style={{
+                                width: '100%',
+                                padding: '5px 8px',
+                                fontSize: 10.5,
+                                lineHeight: 1.4,
+                                background: '#070a14',
+                                border: '1px solid #26314a',
+                                borderRadius: 4,
+                                color: '#cbd5e1',
+                                resize: 'vertical',
+                                boxSizing: 'border-box',
+                              }}
+                            />
+                            <div style={{ display: 'flex', justifyContent: 'flex-end', gap: 6 }}>
+                              <button
+                                type="button"
+                                onClick={() => setEditingPhoneGroup(null)}
+                                className="ghost"
+                                style={{ padding: '3px 10px', fontSize: 10.5, color: '#94a3b8' }}
+                              >
+                                取消
+                              </button>
+                              <button
+                                type="button"
+                                disabled={isSavingPhoneGroup}
+                                onClick={() => void handleSaveEditingPhoneGroup()}
+                                style={{
+                                  padding: '3px 10px',
+                                  fontSize: 10.5,
+                                  fontWeight: 600,
+                                  borderRadius: 4,
+                                  border: 'none',
+                                  background: '#0891b2',
+                                  color: '#fff',
+                                  cursor: isSavingPhoneGroup ? 'wait' : 'pointer',
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  gap: 4,
+                                }}
+                              >
+                                <Save size={11} />
+                                {isSavingPhoneGroup ? '保存中...' : '保存号码组'}
+                              </button>
+                            </div>
+                          </div>
+                        )}
+
+                        <div
+                          style={{
+                            maxHeight: 220,
+                            overflowY: 'auto',
+                            scrollbarWidth: 'thin',
+                            scrollbarColor: '#06b6d4 #0d0d1c',
+                            background: '#0d0d1c',
+                            border: '1px solid #1e293b',
+                            borderRadius: 6,
+                            padding: 5,
+                            display: 'flex',
+                            flexDirection: 'column',
+                            gap: 5,
+                          }}
+                        >
+                          {phoneGroups.length === 0 ? (
+                            <div
+                              style={{
+                                padding: '18px 12px',
+                                textAlign: 'center',
+                                color: '#94a3b8',
+                                fontSize: 11,
+                                display: 'flex',
+                                flexDirection: 'column',
+                                alignItems: 'center',
+                                gap: 8,
+                              }}
+                            >
+                              <div>还没有保存的号码组（支持单号/双号组，跨项目长期复用）</div>
+                              <div style={{ display: 'flex', gap: 8 }}>
+                                <button
+                                  type="button"
+                                  onClick={() =>
+                                    setEditingPhoneGroup({ name: '', phones: '', inviteText: '' })
+                                  }
+                                  style={{
+                                    padding: '4px 10px',
+                                    fontSize: 11,
+                                    borderRadius: 4,
+                                    border: '1px solid rgba(6, 182, 212, 0.5)',
+                                    background: 'rgba(6, 182, 212, 0.14)',
+                                    color: '#67e8f9',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  + 创建第一个号码组
+                                </button>
+                                <button
+                                  type="button"
+                                  onClick={() => setPhoneSourceMode('inline')}
+                                  className="ghost"
+                                  style={{ padding: '4px 10px', fontSize: 11, color: '#94a3b8' }}
+                                >
+                                  或直接临时粘贴 →
+                                </button>
+                              </div>
+                            </div>
+                          ) : (
+                            phoneGroups.map((group, visualIdx) => {
+                              const orderIdx = selectedPhoneOrderMap.get(group.id) ?? -1;
+                              const isChecked = orderIdx !== -1;
+                              const phoneLines = parsePhoneLines(group.phones);
+                              const countLabel =
+                                phoneLines.length <= 1
+                                  ? '单号'
+                                  : phoneLines.length === 2
+                                  ? '双号'
+                                  : `${phoneLines.length}号`;
+
+                              return (
+                                <div
+                                  key={group.id}
+                                  draggable
+                                  onDragStart={(e) => {
+                                    setDraggingPhoneGroupId(group.id);
+                                    e.dataTransfer.effectAllowed = 'move';
+                                  }}
+                                  onDragOver={(e) => {
+                                    if (!draggingPhoneGroupId || draggingPhoneGroupId === group.id) return;
+                                    e.preventDefault();
+                                    setDragOverPhoneGroupId(group.id);
+                                  }}
+                                  onDragLeave={() => {
+                                    if (dragOverPhoneGroupId === group.id) setDragOverPhoneGroupId(null);
+                                  }}
+                                  onDrop={(e) => {
+                                    e.preventDefault();
+                                    e.stopPropagation();
+                                    if (draggingPhoneGroupId) {
+                                      handleDropPhoneGroupReorder(draggingPhoneGroupId, group.id);
+                                    }
+                                    setDraggingPhoneGroupId(null);
+                                    setDragOverPhoneGroupId(null);
+                                  }}
+                                  onDragEnd={() => {
+                                    setDraggingPhoneGroupId(null);
+                                    setDragOverPhoneGroupId(null);
+                                  }}
+                                  onClick={() => handleTogglePhoneGroup(group.id)}
+                                  style={{
+                                    padding: '6px 8px',
+                                    background: isChecked
+                                      ? 'rgba(6, 182, 212, 0.13)'
+                                      : 'rgba(255, 255, 255, 0.02)',
+                                    border:
+                                      dragOverPhoneGroupId === group.id
+                                        ? '1px dashed #38bdf8'
+                                        : isChecked
+                                        ? '1px solid #06b6d4'
+                                        : '1px solid #1e2438',
+                                    borderRadius: 5,
+                                    display: 'flex',
+                                    alignItems: 'center',
+                                    gap: 7,
+                                    cursor: 'pointer',
+                                    opacity: draggingPhoneGroupId === group.id ? 0.55 : 1,
+                                  }}
+                                >
+                                  <span
+                                    title="按住拖动上下调整号码组行顺序"
+                                    style={{ color: '#64748b', cursor: 'grab', display: 'inline-flex', flexShrink: 0 }}
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <GripVertical size={12} />
+                                  </span>
+                                  {isChecked ? (
+                                    <CheckSquare size={13} color="#22d3ee" style={{ flexShrink: 0 }} />
+                                  ) : (
+                                    <Square size={13} color="#64748b" style={{ flexShrink: 0 }} />
+                                  )}
+
+                                  {isChecked ? (
+                                    <span
+                                      style={{
+                                        width: 16,
+                                        height: 16,
+                                        borderRadius: '50%',
+                                        background: '#0891b2',
+                                        color: '#fff',
+                                        fontSize: 9.5,
+                                        fontWeight: 700,
+                                        display: 'flex',
+                                        alignItems: 'center',
+                                        justifyContent: 'center',
+                                        flexShrink: 0,
+                                      }}
+                                    >
+                                      {orderIdx + 1}
+                                    </span>
+                                  ) : (
+                                    <span style={{ width: 16, flexShrink: 0 }} />
+                                  )}
+
+                                  <div style={{ flex: 1, minWidth: 0 }}>
+                                    <div style={{ display: 'flex', alignItems: 'center', gap: 5 }}>
+                                      <span
+                                        style={{
+                                          fontSize: 11.5,
+                                          fontWeight: isChecked ? 600 : 500,
+                                          color: isChecked ? '#ecfeff' : '#cbd5e1',
+                                          overflow: 'hidden',
+                                          textOverflow: 'ellipsis',
+                                          whiteSpace: 'nowrap',
+                                        }}
+                                      >
+                                        {group.name}
+                                      </span>
+                                      <span
+                                        style={{
+                                          fontSize: 9,
+                                          padding: '0 4px',
+                                          borderRadius: 3,
+                                          background:
+                                            phoneLines.length >= 2
+                                              ? 'rgba(245, 158, 11, 0.15)'
+                                              : 'rgba(6, 182, 212, 0.15)',
+                                          color: phoneLines.length >= 2 ? '#fbbf24' : '#67e8f9',
+                                          border:
+                                            phoneLines.length >= 2
+                                              ? '1px solid rgba(245, 158, 11, 0.3)'
+                                              : '1px solid rgba(6, 182, 212, 0.3)',
+                                          flexShrink: 0,
+                                        }}
+                                      >
+                                        {countLabel}
+                                      </span>
+                                      {group.inviteText && (
+                                        <span
+                                          style={{
+                                            fontSize: 9,
+                                            padding: '0 4px',
+                                            borderRadius: 3,
+                                            background: 'rgba(16, 185, 129, 0.15)',
+                                            color: '#34d399',
+                                            flexShrink: 0,
+                                          }}
+                                          title={group.inviteText}
+                                        >
+                                          含文案
+                                        </span>
+                                      )}
+                                    </div>
+                                    <div
+                                      style={{
+                                        fontSize: 10,
+                                        color: '#94a3b8',
+                                        fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                                        marginTop: 2,
+                                        overflow: 'hidden',
+                                        textOverflow: 'ellipsis',
+                                        whiteSpace: 'nowrap',
+                                      }}
+                                    >
+                                      {phoneLines.join('  /  ')}
+                                    </div>
+                                  </div>
+
+                                  <div
+                                    style={{ display: 'flex', alignItems: 'center', gap: 2, flexShrink: 0 }}
+                                    onClick={(e) => e.stopPropagation()}
+                                  >
+                                    <button
+                                      type="button"
+                                      disabled={visualIdx === 0}
+                                      onClick={(e) => handleMovePhoneGroupVisual(visualIdx, -1, e)}
+                                      className="ghost"
+                                      style={{ padding: '2px 3px', opacity: visualIdx === 0 ? 0.3 : 1, color: '#38bdf8' }}
+                                      title="上移一行"
+                                    >
+                                      <ArrowUp size={11} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      disabled={visualIdx >= phoneGroups.length - 1}
+                                      onClick={(e) => handleMovePhoneGroupVisual(visualIdx, 1, e)}
+                                      className="ghost"
+                                      style={{
+                                        padding: '2px 3px',
+                                        opacity: visualIdx >= phoneGroups.length - 1 ? 0.3 : 1,
+                                        color: '#38bdf8',
+                                      }}
+                                      title="下移一行"
+                                    >
+                                      <ArrowDown size={11} />
+                                    </button>
+                                    {phoneLines.length >= 2 && (
+                                      <button
+                                        type="button"
+                                        onClick={(e) => void handleSwapGroupPhoneLines(group, e)}
+                                        className="ghost"
+                                        style={{ padding: '2px 3px', color: '#fbbf24' }}
+                                        title="上下对调组内号码位置（第1行 ↔ 第2行）"
+                                      >
+                                        <ArrowUpDown size={11} />
+                                      </button>
+                                    )}
+                                    <button
+                                      type="button"
+                                      onClick={() =>
+                                        setEditingPhoneGroup({
+                                          id: group.id,
+                                          name: group.name,
+                                          phones: group.phones,
+                                          inviteText: group.inviteText || '',
+                                        })
+                                      }
+                                      className="ghost"
+                                      style={{ padding: '2px 4px', color: '#94a3b8' }}
+                                      title="编辑号码组"
+                                    >
+                                      <Pencil size={11} />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      onClick={(e) => void handleDeletePhoneGroup(group, e)}
+                                      className="ghost"
+                                      style={{ padding: '2px 4px', color: '#f87171' }}
+                                      title="删除号码组"
+                                    >
+                                      <Trash2 size={11} />
+                                    </button>
+                                  </div>
+                                </div>
+                              );
+                            })
+                          )}
+                        </div>
+                      </>
+                    ) : (
+                      /* 临时粘贴模式 */
+                      <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
+                        <div style={{ fontSize: 10.5, color: '#94a3b8', lineHeight: 1.45 }}>
+                          每行 1 个号码作为 1 组；双号卡可用 <code style={{ color: '#67e8f9' }}>|</code> 分隔（如 <code style={{ color: '#cbd5e1' }}>+39 111... | +39 222...</code>）或用空行分段：
+                        </div>
+                        <textarea
+                          rows={7}
+                          value={phoneInlineText}
+                          onChange={(e) => setPhoneInlineText(e.target.value)}
+                          placeholder={'+39 371 646 1545\n+39 371 646 1888\n+44 7700 900123 | +44 7700 900456'}
+                          style={{
+                            width: '100%',
+                            padding: '8px 10px',
+                            fontSize: 11.5,
+                            lineHeight: 1.5,
+                            fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                            background: '#0a0c16',
+                            border: '1px solid #22304a',
+                            borderRadius: 6,
+                            color: '#f8fafc',
+                            resize: 'vertical',
+                            boxSizing: 'border-box',
+                          }}
+                        />
+                        <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                          <span style={{ fontSize: 10.5, color: parsedInlinePhoneGroups.length > 0 ? '#22d3ee' : '#64748b' }}>
+                            已识别 <strong>{parsedInlinePhoneGroups.length}</strong> 个号码组
+                            {parsedInlinePhoneGroups.length > 0 &&
+                              `（含 ${parsedInlinePhoneGroups.filter((g) => parsePhoneLines(g.phones).length >= 2).length} 个双/多号组）`}
+                          </span>
+                          <div style={{ display: 'flex', gap: 6 }}>
+                            {phoneInlineText.trim() && (
+                              <button
+                                type="button"
+                                onClick={() => setPhoneInlineText('')}
+                                className="ghost"
+                                style={{ padding: '2px 7px', fontSize: 10.5, color: '#94a3b8' }}
+                              >
+                                清空
+                              </button>
+                            )}
+                            {parsedInlinePhoneGroups.length > 0 && (
+                              <button
+                                type="button"
+                                disabled={isSavingPhoneGroup}
+                                onClick={() => void handleSaveInlineToLibrary()}
+                                style={{
+                                  padding: '2px 8px',
+                                  fontSize: 10.5,
+                                  borderRadius: 4,
+                                  border: '1px solid rgba(6, 182, 212, 0.45)',
+                                  background: 'rgba(6, 182, 212, 0.14)',
+                                  color: '#67e8f9',
+                                  cursor: 'pointer',
+                                }}
+                              >
+                                📥 存入号码组库
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* 右栏：分配规则 + 文案开关 */}
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                    <span style={{ fontSize: 11, fontWeight: 600, color: '#67e8f9', display: 'flex', alignItems: 'center', gap: 4 }}>
+                      <RotateCw size={12} />
+                      号码分配规则：
+                    </span>
+
+                    <label
+                      style={{
+                        padding: '6px 8px',
+                        background: phoneAlgoMode === 'shuffle' ? 'rgba(6, 182, 212, 0.15)' : 'rgba(255, 255, 255, 0.02)',
+                        border: phoneAlgoMode === 'shuffle' ? '1px solid #06b6d4' : '1px solid #1e293b',
+                        borderRadius: 4,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 11,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="radio"
+                        name="phoneAlgo"
+                        checked={phoneAlgoMode === 'shuffle'}
+                        onChange={() => setPhoneAlgoMode('shuffle')}
+                        style={{ accentColor: '#06b6d4' }}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 600, color: phoneAlgoMode === 'shuffle' ? '#cffafe' : '#cbd5e1' }}>
+                          均摊洗牌发牌（推荐）
+                        </div>
+                        <div style={{ fontSize: 9.5, color: '#94a3b8' }}>每组号码频次均等且顺序打乱，适合多号防封分流</div>
+                      </div>
+                    </label>
+
+                    <label
+                      style={{
+                        padding: '6px 8px',
+                        background: phoneAlgoMode === 'cycle' ? 'rgba(6, 182, 212, 0.15)' : 'rgba(255, 255, 255, 0.02)',
+                        border: phoneAlgoMode === 'cycle' ? '1px solid #06b6d4' : '1px solid #1e293b',
+                        borderRadius: 4,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 11,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="radio"
+                        name="phoneAlgo"
+                        checked={phoneAlgoMode === 'cycle'}
+                        onChange={() => setPhoneAlgoMode('cycle')}
+                        style={{ accentColor: '#06b6d4' }}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 600, color: phoneAlgoMode === 'cycle' ? '#cffafe' : '#cbd5e1' }}>
+                          规律循环轮替 (A→B→C)
+                        </div>
+                        <div style={{ fontSize: 9.5, color: '#94a3b8' }}>按勾选顺序交替分配，相邻两行号码不重复</div>
+                      </div>
+                    </label>
+
+                    <label
+                      style={{
+                        padding: '6px 8px',
+                        background: phoneAlgoMode === 'random' ? 'rgba(6, 182, 212, 0.15)' : 'rgba(255, 255, 255, 0.02)',
+                        border: phoneAlgoMode === 'random' ? '1px solid #06b6d4' : '1px solid #1e293b',
+                        borderRadius: 4,
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: 6,
+                        fontSize: 11,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="radio"
+                        name="phoneAlgo"
+                        checked={phoneAlgoMode === 'random'}
+                        onChange={() => setPhoneAlgoMode('random')}
+                        style={{ accentColor: '#06b6d4' }}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 600, color: phoneAlgoMode === 'random' ? '#cffafe' : '#cbd5e1' }}>
+                          独立真随机 (Pure Random)
+                        </div>
+                        <div style={{ fontSize: 9.5, color: '#94a3b8' }}>每行独立随机抽取号码组，无固定周期</div>
+                      </div>
+                    </label>
+
+                    {/* 引导文案覆盖开关 */}
+                    <label
+                      style={{
+                        marginTop: 2,
+                        padding: '6px 8px',
+                        background: 'rgba(15, 23, 42, 0.65)',
+                        border: '1px solid #1e293b',
+                        borderRadius: 4,
+                        display: 'flex',
+                        alignItems: 'flex-start',
+                        gap: 6,
+                        fontSize: 10.5,
+                        cursor: 'pointer',
+                      }}
+                    >
+                      <input
+                        type="checkbox"
+                        checked={phoneApplyInviteText}
+                        onChange={(e) => setPhoneApplyInviteText(e.target.checked)}
+                        style={{ accentColor: '#06b6d4', marginTop: 2 }}
+                      />
+                      <div>
+                        <div style={{ fontWeight: 600, color: '#e2e8f0' }}>同步覆盖卡片引导文案</div>
+                        <div style={{ fontSize: 9.5, color: '#94a3b8', marginTop: 1 }}>
+                          默认关闭：仅替换手机号数字，严格保留原预设的字色、加粗、富文本标签与外围文案
+                        </div>
+                      </div>
+                    </label>
+
+                    {/* 说明提示 */}
+                    <div
+                      style={{
+                        padding: '6px 8px',
+                        background: 'rgba(6, 182, 212, 0.06)',
+                        border: '1px dashed rgba(6, 182, 212, 0.28)',
+                        borderRadius: 4,
+                        fontSize: 9.5,
+                        color: '#94a3b8',
+                        lineHeight: 1.45,
+                      }}
+                    >
+                      💡 自动穿透 WA 邀约卡、含号码文本图层及模板关联行（自动独立落盘，绝不污染原预设）。若号码是图片贴纸，请用右侧「图层 → 媒体 → 批量替换媒体」。
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
@@ -3570,6 +5693,11 @@ export const MultiPresetAssignModal: React.FC = () => {
                     覆层预设轮配 ({selectedPresetIds.length}套)
                   </span>
                 )}
+                {enablePhone && (
+                  <span style={{ color: '#22d3ee', background: 'rgba(6, 182, 212, 0.15)', padding: '1px 6px', borderRadius: 3 }}>
+                    号码组配发 ({activePhoneGroups.length}组)
+                  </span>
+                )}
               </span>
             ) : (
               <span style={{ color: '#64748b' }}>请至少勾选开启上方一项功能模块</span>
@@ -3579,7 +5707,7 @@ export const MultiPresetAssignModal: React.FC = () => {
           {/* 右侧操作按钮 */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
             <button
-              onClick={handleCloseModal}
+              onClick={handleCancelModal}
               className="ghost"
               style={{ padding: '6px 14px', fontSize: 12, color: '#94a3b8' }}
             >
@@ -3615,6 +5743,42 @@ export const MultiPresetAssignModal: React.FC = () => {
           </div>
         </div>
       </div>
+
+      <BatchPresetGalleryOverlay
+        open={showPresetGalleryOverlay}
+        onClose={() => setShowPresetGalleryOverlay(false)}
+        presets={presets}
+        filteredPresets={filteredPresets}
+        orderedFilteredPresets={orderedFilteredPresets}
+        selectedPresetIds={selectedPresetIds}
+        selectedPresetOrderMap={selectedPresetOrderMap}
+        orderedSelectedPresetsInView={orderedSelectedPresetsInView}
+        previewSpecById={presetPreviewSpecById}
+        allLayoutChoices={allLayoutChoices}
+        presetKeyword={presetKeyword}
+        setPresetKeyword={setPresetKeyword}
+        presetCategoryFilter={presetCategoryFilter}
+        setPresetCategoryFilter={setPresetCategoryFilter}
+        presetCategories={presetCategories}
+        presetLayoutFilter={presetLayoutFilter}
+        setPresetLayoutFilter={setPresetLayoutFilter}
+        selectedLayoutTags={selectedLayoutTags}
+        reviewTime={presetPreviewTime}
+        onSeekTime={setPresetPreviewTime}
+        onTogglePreset={handleTogglePreset}
+        onSelectAllFiltered={() => {
+          const idsToAdd = filteredPresets.map((p) => p.id);
+          setSelectedPresetIds((prev) => Array.from(new Set([...prev, ...idsToAdd])));
+        }}
+        onInvertSelect={handleInvertSelectPresets}
+        onClearPresets={handleClearPresets}
+        onSwapVisible={swapPresetByVisibleId}
+        draggingPresetId={draggingPresetId}
+        dragOverPresetId={dragOverPresetId}
+        setDraggingPresetId={setDraggingPresetId}
+        setDragOverPresetId={setDragOverPresetId}
+        onDropReorder={handleDropPresetReorder}
+      />
     </div>
   );
 };

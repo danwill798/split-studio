@@ -4,6 +4,7 @@ import { BUILTIN_PRESETS, DEFAULT_PROJECT_DEFAULTS, DEFAULT_WATERMARKS, createEm
 import { DEFAULT_NAMING, cleanTitleFromFilename, hasRawFilenameArtifacts } from './naming.js';
 import { migrateLegacyWaLayer } from './wa-card.js';
 import { normalizeGridTree } from './layout.js';
+import { parseRuns, serializeRuns } from './rich-runs.js';
 
 const VALID_TAB_LAYOUTS: TabLayout[] = ['single', 'split2', 'split3', 'duet', 'pip', 'grid'];
 
@@ -84,6 +85,96 @@ function normalizeTrimPair(rawStart: any, rawEnd: any): [number | null, number |
   return [finalStart, e];
 }
 
+const RICH_TAG_TOKEN_RE = /\[(\/?)(color|c|bg|mark|size|b|i|u|s)(?:=([^\]]*))?\]/gi;
+
+/**
+ * 清理真正损坏的富文本 BBCode（未闭合、孤立闭合或冗余套叠同类 color/c 标签）：
+ * - 合法成对的多段富文本（包括 3 段、5 段及以上 [color=...]/[c=...]/[size=...]/[mark=...] 等）原样保留。
+ * - 存在未闭合/孤立标签时，仅剥离孤立的损坏标签 Token，保留其余成对合法样式。
+ * - 若仍存在连续重复嵌套的同源 color/c 标签（如 [color=#f00][color=#0f0]...[/color][/color]），用 parseRuns/serializeRuns 规范化。
+ */
+export function sanitizeCorruptedRichText(raw: string): string {
+  if (!raw || !raw.includes('[')) return raw;
+
+  interface RichTagToken {
+    start: number;
+    end: number;
+    tag: string;
+    isClose: boolean;
+  }
+
+  const tokens: RichTagToken[] = [];
+  RICH_TAG_TOKEN_RE.lastIndex = 0;
+  let m: RegExpExecArray | null;
+  while ((m = RICH_TAG_TOKEN_RE.exec(raw)) !== null) {
+    tokens.push({
+      start: m.index,
+      end: RICH_TAG_TOKEN_RE.lastIndex,
+      tag: m[2].toLowerCase(),
+      isClose: Boolean(m[1]),
+    });
+  }
+
+  const hasRedundantNesting =
+    /(?:\[(?:color|c)=[^\]]+\]\s*){2,}/i.test(raw) ||
+    /\[\/(?:color|c)\]\s*\[\/(?:color|c)\]/i.test(raw);
+
+  if (tokens.length === 0) {
+    return raw;
+  }
+
+  const matched = new Array<boolean>(tokens.length).fill(false);
+  const stacks = new Map<string, number[]>();
+
+  for (let i = 0; i < tokens.length; i++) {
+    const t = tokens[i];
+    if (!t.isClose) {
+      let stack = stacks.get(t.tag);
+      if (!stack) {
+        stack = [];
+        stacks.set(t.tag, stack);
+      }
+      stack.push(i);
+    } else {
+      const stack = stacks.get(t.tag);
+      if (stack && stack.length > 0) {
+        const openIdx = stack.pop()!;
+        matched[openIdx] = true;
+        matched[i] = true;
+      }
+    }
+  }
+
+  const hasUnmatched = matched.some((ok) => !ok);
+  if (!hasUnmatched && !hasRedundantNesting) {
+    return raw;
+  }
+
+  let cleaned = raw;
+  if (hasUnmatched) {
+    let out = '';
+    let cursor = 0;
+    for (let i = 0; i < tokens.length; i++) {
+      if (!matched[i]) {
+        out += raw.slice(cursor, tokens[i].start);
+        cursor = tokens[i].end;
+      }
+    }
+    out += raw.slice(cursor);
+    cleaned = out;
+  }
+
+  if (
+    hasRedundantNesting ||
+    /(?:\[(?:color|c)=[^\]]+\]\s*){2,}/i.test(cleaned) ||
+    /\[\/(?:color|c)\]\s*\[\/(?:color|c)\]/i.test(cleaned)
+  ) {
+    return serializeRuns(parseRuns(cleaned));
+  }
+
+  return cleaned;
+}
+
 /**
  * 归一化旧版贴纸或媒体图层：统一转为标准 MediaLayer（按素材路径放入覆层）
  */
@@ -109,13 +200,7 @@ export function normalizeLegacyLayer(raw: any): any {
   }
 
   if (l.type === 'textCard' && typeof l.defaultText === 'string') {
-    let txt = l.defaultText;
-    if (/\[(?:color|c)=[^\]]*\]/i.test(txt)) {
-      const matchCount = (txt.match(/\[(?:color|c)=[^\]]*\]/gi) || []).length;
-      if (matchCount > 2 || !txt.includes('[/color]')) {
-        txt = txt.replace(/\[\/?(?:color|c|bg|mark|size|b|i|u|s)(?:=[^\]]*)?\]/gi, '');
-      }
-    }
+    let txt = sanitizeCorruptedRichText(l.defaultText);
     if (isTitleTextLayer(l) && hasRawFilenameArtifacts(txt)) {
       txt = cleanTitleFromFilename(txt) || txt;
     }
@@ -196,14 +281,7 @@ export function sanitizeAndMigrateProject(raw: any): Project {
       if (row.texts && typeof row.texts === 'object') {
         for (const [k, v] of Object.entries(row.texts)) {
           if (v !== undefined && v !== null) {
-            let str = String(v);
-            // 自动防御：如果含有异常嵌套或未闭合的 [color=...] 标签，进行深度净化保留纯文本
-            if (/\[(?:color|c)=[^\]]*\]/i.test(str)) {
-              const matchCount = (str.match(/\[(?:color|c)=[^\]]*\]/gi) || []).length;
-              if (matchCount > 2 || !str.includes('[/color]')) {
-                str = str.replace(/\[\/?(?:color|c|bg|mark|size|b|i|u|s)(?:=[^\]]*)?\]/gi, '');
-              }
-            }
+            let str = sanitizeCorruptedRichText(String(v));
             // 自动清洗标题中残留的开头序号（如 007_）、后缀序号（如 -2）或结尾扩展名，并在误删开头自然数字时用源文件名恢复
             if (k === 'title') {
               str = recoverRowTitleFromVideo(str, longVideo);
@@ -373,6 +451,10 @@ export function sanitizeAndMigrateProject(raw: any): Project {
         shortLoop5End,
         layout: VALID_TAB_LAYOUTS.includes(row.layout) ? row.layout : null,
         gridLayout: row.gridLayout ? normalizeGridTree(row.gridLayout) : null,
+        gridPresetId:
+          typeof row.gridPresetId === 'string' && row.gridPresetId.trim()
+            ? row.gridPresetId.trim()
+            : null,
         duetBgSource:
           row.duetBgSource === 'sub'
             ? 'sub'

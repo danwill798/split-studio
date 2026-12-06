@@ -12,8 +12,10 @@ import {
 import {
   describeFaceRun,
   faceSlotLabel,
+  formatFaceAxesShort,
   runBatchFaceFraming,
   runRowFaceFraming,
+  useFaceFramingAxes,
   useFaceFramingBusy,
   useFaceFramingPreset,
   useFocusedFaceSlot,
@@ -88,6 +90,13 @@ export const MediaTab: React.FC = () => {
 
   const [flashNote, flash] = useFlashNote(2500);
   const [facePreset, handleChangeFacePreset] = useFaceFramingPreset();
+  const [faceAxes, setFaceAxes] = useFaceFramingAxes();
+  const faceAxesLabel = formatFaceAxesShort(faceAxes);
+  const toggleFaceAxis = (key: 'adjustX' | 'adjustY' | 'adjustZoom') => {
+    const next = { ...faceAxes, [key]: !faceAxes[key] };
+    if (!next.adjustX && !next.adjustY && !next.adjustZoom) return;
+    setFaceAxes(next);
+  };
   const faceBusy = useFaceFramingBusy();
   const focusedFaceSlot = useFocusedFaceSlot(activeRowId || undefined);
 
@@ -566,6 +575,32 @@ export const MediaTab: React.FC = () => {
             defaultValue={1}
             onChange={(v) => updateLongFraming({ zoom: v })}
           />
+          <IxRow
+            label="追脸维度"
+            title="控制 AI 追脸允许修改的项（与批量追脸共享设置；不勾选「缩放」则保持原尺寸）"
+          >
+            <IxButton
+              variant={faceAxes.adjustX ? 'active' : undefined}
+              style={{ flex: 1, padding: '0 4px' }}
+              onClick={() => toggleFaceAxis('adjustX')}
+            >
+              {faceAxes.adjustX ? '✓ X' : 'X'}
+            </IxButton>
+            <IxButton
+              variant={faceAxes.adjustY ? 'active' : undefined}
+              style={{ flex: 1, padding: '0 4px' }}
+              onClick={() => toggleFaceAxis('adjustY')}
+            >
+              {faceAxes.adjustY ? '✓ Y' : 'Y'}
+            </IxButton>
+            <IxButton
+              variant={faceAxes.adjustZoom ? 'active' : undefined}
+              style={{ flex: 1, padding: '0 4px' }}
+              onClick={() => toggleFaceAxis('adjustZoom')}
+            >
+              {faceAxes.adjustZoom ? '✓ 缩放' : '缩放'}
+            </IxButton>
+          </IxRow>
           <IxRow label="快速">
             <IxButton
               onClick={() => updateLongFraming({ focusX: 50, focusY: 50, zoom: 1.0 })}
@@ -576,10 +611,10 @@ export const MediaTab: React.FC = () => {
             <IxButton
               disabled={!activeRow.longVideo || Boolean(faceBusy)}
               onClick={() => void handleAutoFaceFrame('long')}
-              title="只对主视频：离线 AI 自动识别人物脸部并智能放大构图"
+              title={`只对主视频执行 AI 追脸（当前维度：${faceAxesLabel}）`}
             >
               <ScanFace size={11} />
-              <span>AI 追脸</span>
+              <span>{`AI 追脸 (${faceAxesLabel})`}</span>
             </IxButton>
           </IxRow>
         </IxDisclosure>
@@ -961,6 +996,32 @@ export const MediaTab: React.FC = () => {
                 ]}
                 onChange={handleChangeFacePreset}
               />
+            </IxRow>
+            <IxRow
+              label="追脸维度"
+              title="控制 AI 追脸允许修改的项（与批量追脸共享设置；不勾选「缩放」则保持原尺寸）"
+            >
+              <IxButton
+                variant={faceAxes.adjustX ? 'active' : undefined}
+                style={{ flex: 1, padding: '0 4px' }}
+                onClick={() => toggleFaceAxis('adjustX')}
+              >
+                {faceAxes.adjustX ? '✓ X' : 'X'}
+              </IxButton>
+              <IxButton
+                variant={faceAxes.adjustY ? 'active' : undefined}
+                style={{ flex: 1, padding: '0 4px' }}
+                onClick={() => toggleFaceAxis('adjustY')}
+              >
+                {faceAxes.adjustY ? '✓ Y' : 'Y'}
+              </IxButton>
+              <IxButton
+                variant={faceAxes.adjustZoom ? 'active' : undefined}
+                style={{ flex: 1, padding: '0 4px' }}
+                onClick={() => toggleFaceAxis('adjustZoom')}
+              >
+                {faceAxes.adjustZoom ? '✓ 缩放' : '缩放'}
+              </IxButton>
             </IxRow>
             <IxRow label="快速">
               <IxButton

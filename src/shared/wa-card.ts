@@ -3,9 +3,10 @@
  * 纯函数，前后端共用、可单测。
  */
 import type { WaCardLayer, WaCardVariant, Layer } from './types.js';
+import { splitRichLines, hasInlineColorTags, stripInlineColorTags } from './rich-runs.js';
 
-export const WA_DEFAULT_PHONES = '+00 0000 000 000\n+00 1111 111 111';
-export const WA_SANDWICH_DEFAULT_PHONES = '+00 000000000\n+00 1111111111';
+export const WA_DEFAULT_PHONES = '+';
+export const WA_SANDWICH_DEFAULT_PHONES = '+';
 /** 胶囊卡片默认文案：3 行结构 + 重点词高亮 */
 export const WA_PILL_DEFAULT_TEXT =
   'Want to Grow Closer to God?\nJoin our [color=#8B3A0E]FREE[/color] WhatsApp Bible Study.\n📱 send "[color=#8B3A0E]BIBLE STUDY[/color]" on WhatsApp:';
@@ -17,7 +18,8 @@ export const WA_SANDWICH_DEFAULT_TEXT =
   'Message us on WhatsApp at\nto join our <c #22c55e>FREE</c> online Bible study.';
 export const WA_DEFAULT_TEXT = WA_PILL_DEFAULT_TEXT;
 export const WA_FONT_FAMILY = "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif";
-export const WA_DEFAULT_SHADOW = '0 10px 28px rgba(2, 6, 23, 0.38)';
+export const WA_DEFAULT_SHADOW = '';
+export const WA_CARD_SHADOW_PRESET = '0 10px 28px rgba(15, 23, 42, 0.28)';
 export const WA_BASE_PHONE_SIZE = 50;
 
 /** 双层胶囊主题预设（含完整配套文案色、重点词强调色与底卡配色 + 兼容旧工程主题 id） */
@@ -275,6 +277,7 @@ export function buildWaPillThemePatch(layer: WaCardLayer, themeId: string): Part
     cardBg: theme.cardBg,
     textColor: theme.textColor,
     cardBorderColor: undefined,
+    ...(hasInlineColorTags(layer.phones) ? { phones: stripInlineColorTags(layer.phones) } : {}),
     defaultText: recolorWaBodyHighlights(layer.defaultText ?? WA_PILL_DEFAULT_TEXT, theme.accentColor),
   };
 }
@@ -288,9 +291,12 @@ export function buildWaCardThemePatch(
   const rawText = layer.defaultText ?? getWaDefaultTextForVariant(layer.variant);
   const hasColorTag = /\[(?:color|c)=|<c\s+/i.test(rawText);
   return {
+    boxEnabled: true,
+    bgGradient: null,
     cardBg: theme.bg,
     textColor: theme.fg,
     phoneColor: theme.phone,
+    ...(hasInlineColorTags(layer.phones) ? { phones: stripInlineColorTags(layer.phones) } : {}),
     defaultText: hasColorTag ? recolorWaBodyHighlights(rawText, accentColor) : rawText,
   };
 }
@@ -300,6 +306,7 @@ export const WA_VARIANT_LABELS: Record<WaCardVariant, string> = {
   'phones-first': '单卡·上号',
   'text-first': '单卡·上文',
   'sandwich': '通栏·双号三明治',
+  'free': '自由定制',
 };
 
 export function isWaCardLayer(l: unknown): l is WaCardLayer {
@@ -362,7 +369,35 @@ export function makeWaCardLayer(id: string, overrides: Partial<WaCardLayer> = {}
 /**
  * 切换版式：保留号码、文案、位置、时间、字体与用户装饰开关，套用该版式的推荐配色与间距。
  */
-export function buildWaVariantPatch(layer: WaCardLayer, variant: WaCardVariant): Partial<WaCardLayer> {
+export function buildWaVariantPatch(
+  layer: WaCardLayer,
+  variant: WaCardVariant,
+  canvasWidth = 1080
+): Partial<WaCardLayer> {
+  const cw = Math.max(720, Math.round(canvasWidth));
+  if (variant === 'free') {
+    const inferredOrder: NonNullable<WaCardLayer['freeOrder']> =
+      layer.freeOrder ||
+      (layer.variant === 'sandwich'
+        ? 'sandwich'
+        : layer.variant === 'text-first'
+        ? 'text-top'
+        : 'phones-top');
+    const bg = layer.cardBg || '#FFFFFF';
+    const fromPill = layer.variant === 'dual-pill';
+    return {
+      variant: 'free',
+      freeOrder: inferredOrder,
+      contentAlign: layer.contentAlign || 'center',
+      cardBg: fromPill ? '#FFFFFF' : bg,
+      textColor: fromPill ? '#1E293B' : layer.textColor,
+      phoneColor: fromPill ? '#0F172A' : layer.phoneColor,
+      cardBorderColor: fromPill ? 'rgba(15, 23, 42, 0.10)' : layer.cardBorderColor,
+      cardBorderWidth: fromPill ? 1 : layer.cardBorderWidth,
+      boxEnabled: layer.boxEnabled ?? true,
+      bgOpacity: layer.bgOpacity ?? 1,
+    };
+  }
   if (variant === 'dual-pill') {
     const themeId = layer.pillTheme || 'royal-blue';
     const nextLayer = isBuiltinWaDefaultText(layer.defaultText)
@@ -371,7 +406,10 @@ export function buildWaVariantPatch(layer: WaCardLayer, variant: WaCardVariant):
     const themePatch = buildWaPillThemePatch(nextLayer, themeId);
     const fullWidthReset = layer.sizing === 'fullWidth' ? { sizing: 'auto' as const, w: 880, x: 100 } : {};
     const phonesRestore =
-      layer.phones === WA_SANDWICH_DEFAULT_PHONES || layer.phones === '+33 755857485\n+39 3791962408'
+      layer.phones === WA_SANDWICH_DEFAULT_PHONES ||
+      layer.phones === '+00 000000000\n+00 1111111111' ||
+      layer.phones === '+00 0000 000 000\n+00 1111 111 111' ||
+      layer.phones === '+33 755857485\n+39 3791962408'
         ? { phones: WA_DEFAULT_PHONES }
         : {};
     return {
@@ -397,7 +435,7 @@ export function buildWaVariantPatch(layer: WaCardLayer, variant: WaCardVariant):
     return {
       variant: 'sandwich',
       sizing: 'fullWidth',
-      w: 1080,
+      w: cw,
       x: 0,
       cardRadius: 0,
       cardBg: '#082142',
@@ -456,6 +494,14 @@ export function isLightColor(color: string): boolean {
   return 0.299 * r + 0.587 * g + 0.114 * b > 170;
 }
 
+/** 判断邀约卡底板（渐变或纯色）是否为浅色基调，用于分隔线与浅深文案自适应 */
+export function isWaBackdropLight(layer: Pick<WaCardLayer, 'cardBg' | 'bgGradient'>): boolean {
+  if (layer.bgGradient?.colors?.length) {
+    return isLightColor(layer.bgGradient.colors[0]);
+  }
+  return isLightColor(layer.cardBg || '#FFFFFF');
+}
+
 /** 号码行识别：+44 7301 902 513 / 0044... / (555) 123-4567 */
 export const WA_PHONE_LINE_RE = /^\s*(?:\+|00)?\s*\(?\d[\d\s\-().]{5,}\d\s*$/;
 
@@ -466,10 +512,7 @@ function stripTags(raw: string): string {
 }
 
 function splitLines(raw: string): string[] {
-  return (raw || '')
-    .split(/\r?\n/)
-    .map((l) => l.trim())
-    .filter(Boolean);
+  return splitRichLines(raw);
 }
 
 /**
@@ -488,7 +531,7 @@ export function resolveWaContent(layer: Pick<WaCardLayer, 'phones' | 'defaultTex
   if (layer.fixedText || !rawText || rawText.trim() === '' || rawText.trim() === baseBody) {
     return { phones: fallbackPhones, body: baseBody };
   }
-  const lines = rawText.trim().split(/\r?\n/);
+  const lines = splitRichLines(rawText);
   const phoneLines = lines.filter((l) => WA_PHONE_LINE_RE.test(stripTags(l).trim())).map((l) => l.trim());
   const bodyLines = lines.filter((l) => !WA_PHONE_LINE_RE.test(stripTags(l).trim()));
   const body = bodyLines.join('\n').trim();
@@ -500,11 +543,11 @@ export function resolveWaContent(layer: Pick<WaCardLayer, 'phones' | 'defaultTex
 
 /**
  * 三明治版式文字拆分：第一行作为上方引导语，第二行及后续行作为下方说明/促进行动文案。
- * 若只有一行，则只显示在上方。
+ * 若只有一行，则只显示在上方。跨行富文本标签会在拆分后自动各自闭合保留样式。
  */
 export function splitSandwichText(body: string): { topText: string; bottomText: string } {
   if (!body) return { topText: '', bottomText: '' };
-  const lines = body.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
+  const lines = splitRichLines(body);
   if (lines.length <= 1) {
     return { topText: lines[0] || '', bottomText: '' };
   }
@@ -555,7 +598,12 @@ export function buildWaFullWidthPatch(layer: WaCardLayer, canvasWidth = 1080): P
 }
 
 /** 按确定性目标百分比（50px = 100%）等比缩放邀约卡 */
-export function buildWaAbsoluteScalePatch(layer: WaCardLayer, targetPct: number): Partial<WaCardLayer> {
+export function buildWaAbsoluteScalePatch(
+  layer: WaCardLayer,
+  targetPct: number,
+  canvasWidth = 1080
+): Partial<WaCardLayer> {
+  const cw = Math.max(720, Math.round(canvasWidth));
   const clampedPct = Math.max(25, Math.min(400, targetPct));
   const curSize = Math.max(12, layer.phoneSize || WA_BASE_PHONE_SIZE);
   const targetSize = Math.max(12, Math.round((WA_BASE_PHONE_SIZE * clampedPct) / 100));
@@ -563,11 +611,11 @@ export function buildWaAbsoluteScalePatch(layer: WaCardLayer, targetPct: number)
   const patch = buildWaScalePatch(layer, factor);
   patch.phoneSize = targetSize;
   if (layer.sizing === 'fixed') {
-    const nw = Math.max(160, Math.min(1080, Math.round((layer.w || 880) * factor)));
+    const nw = Math.max(160, Math.min(cw, Math.round((layer.w || 880) * factor)));
     patch.w = nw;
     patch.x = Math.round((layer.x || 0) + (layer.w || 880) / 2 - nw / 2);
   } else if (layer.sizing === 'fullWidth') {
-    patch.w = 1080;
+    patch.w = cw;
     patch.x = 0;
   }
   return patch;
@@ -732,8 +780,7 @@ function extractPhoneLines(text: string): string {
 }
 
 function stripPhoneLines(text: string): string {
-  return (text || '')
-    .split(/\r?\n/)
+  return splitRichLines(text)
     .filter((l) => !WA_PHONE_LINE_RE.test(stripTags(l).trim()))
     .join('\n')
     .trim();

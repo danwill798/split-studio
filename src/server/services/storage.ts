@@ -2,8 +2,16 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import type { ExportNameSource } from '../../shared/naming.js';
-import { isUnsafePathInput } from '../security.js';
+import type {
+  ExportNameSource,
+  ExportDateFormat,
+  FilenameIllegalCharMode,
+  ExportSubfolderMode,
+  ImportTitleRule,
+} from '../../shared/naming.js';
+import { DEFAULT_IMPORT_TITLE_RULE, normalizeImportTitleRule } from '../../shared/naming.js';
+import type { UpdateChannel } from '../../shared/version.js';
+import { isUnsafePathInput, validateBinaryPath } from '../security.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -23,7 +31,7 @@ export const dataDir = path.join(userDataDir, 'data');
 export const logsDir = path.join(userDataDir, 'logs');
 export const settingsPath = path.join(dataDir, 'settings.json');
 
-const DEV_ROOT_RE = /^d:\\remotion\\split-studio/i;
+const DEV_ROOT_RE = /^d:\\remotion\\split-studio(?:[\\/]|$)/i;
 
 export function isDevHardcodedPath(p?: string | null): boolean {
   return typeof p === 'string' && DEV_ROOT_RE.test(p.trim());
@@ -73,13 +81,25 @@ export interface AppSettings {
   includeIndex?: boolean;
   indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot';
   exportNameSource?: ExportNameSource;
+  exportCustomTemplate?: string;
+  exportStartIndex?: number;
   exportNamePrefix?: string;
+  exportNameSuffix?: string;
   exportIncludeLayoutTag?: boolean;
+  exportDateFormat?: ExportDateFormat;
+  exportScheduleStartDate?: string;
+  exportSchedulePerDay?: number;
+  exportMaxTitleLength?: number;
+  exportIllegalCharMode?: FilenameIllegalCharMode;
+  exportSubfolderMode?: ExportSubfolderMode;
+  importTitleRule?: ImportTitleRule;
   outputDir: string;
   mediaRoots: string[];
   assetLibraryFolders?: string[];
   assetLibraryFiles?: string[];
   mcpEnabled?: boolean;
+  mcpServerName?: string;
+  updateChannel?: UpdateChannel;
 }
 
 export function isTargetDriveAvailable(targetDir: string): boolean {
@@ -88,11 +108,7 @@ export function isTargetDriveAvailable(targetDir: string): boolean {
   if (!trimmed) return false;
   const winDrive = /^([A-Za-z]:)[\\/]/.exec(trimmed);
   if (winDrive) {
-    try {
-      return fs.existsSync(`${winDrive[1]}\\`);
-    } catch {
-      return false;
-    }
+    return fs.existsSync(`${winDrive[1]}\\`);
   }
   return true;
 }
@@ -102,66 +118,109 @@ export function resolveSafeOutputBaseDir(rawDir?: string | null): string {
     return defaultOutputDir;
   }
   const resolved = path.resolve(rawDir.trim());
-  if (isUnsafePathInput(resolved) || !isTargetDriveAvailable(resolved)) {
+  if (!isTargetDriveAvailable(resolved)) {
     return defaultOutputDir;
   }
   return resolved;
 }
 
-function buildDefaultSettings(): AppSettings {
+function getDefaultSettings(): AppSettings {
   return {
     ffmpegPath: detectBinaryPath('ffmpeg'),
     ffprobePath: detectBinaryPath('ffprobe'),
-    encoder: process.platform === 'darwin' ? 'h264_videotoolbox' : 'h264_nvenc',
+    encoder: 'auto',
     videoQuality: 'high',
     concurrency: 2,
     performanceMode: 'silent',
     autoDateFolder: true,
     includeIndex: true,
     indexFormat: 'pad3',
+    exportNameSource: 'title',
+    exportCustomTemplate: '{序号}_{标题}',
+    exportStartIndex: 1,
+    exportNamePrefix: '',
+    exportNameSuffix: '',
+    exportIncludeLayoutTag: false,
+    exportDateFormat: 'YYYYMMDD',
+    exportScheduleStartDate: '',
+    exportSchedulePerDay: 0,
+    exportMaxTitleLength: 0,
+    exportIllegalCharMode: 'underscore',
+    exportSubfolderMode: 'date',
+    importTitleRule: {
+      ...DEFAULT_IMPORT_TITLE_RULE,
+      ignoreWords: [...DEFAULT_IMPORT_TITLE_RULE.ignoreWords],
+    },
     outputDir: defaultOutputDir,
-    mediaRoots: [os.homedir()],
+    mediaRoots: [userDataDir],
+    assetLibraryFolders: [],
+    assetLibraryFiles: [],
     mcpEnabled: false,
+    mcpServerName: 'split-studio',
+    updateChannel: 'stable',
   };
 }
 
-function isExistingSafeBinary(p?: string, expectedBase?: 'ffmpeg' | 'ffprobe'): boolean {
-  if (!p || isUnsafePathInput(p)) return false;
-  try {
-    const resolved = path.resolve(p);
-    if (isUnsafePathInput(resolved)) return false;
-    if (expectedBase) {
-      const base = path.basename(resolved).toLowerCase();
-      if (base !== expectedBase && base !== `${expectedBase}.exe`) return false;
-    }
-    return fs.existsSync(resolved) && fs.statSync(resolved).isFile();
-  } catch {
-    return false;
-  }
-}
-
 export function getSettings(): AppSettings {
-  const defaults = buildDefaultSettings();
-  if (!fs.existsSync(settingsPath)) {
-    saveSettings(defaults);
-    return defaults;
-  }
+  const defaultSettings = getDefaultSettings();
   try {
-    const raw = fs.readFileSync(settingsPath, 'utf8');
-    const merged: AppSettings = { ...defaults, ...JSON.parse(raw) };
-    if (!isExistingSafeBinary(merged.ffmpegPath, 'ffmpeg')) {
-      merged.ffmpegPath = detectBinaryPath('ffmpeg');
+    if (!fs.existsSync(settingsPath)) {
+      saveSettings(defaultSettings);
+      return defaultSettings;
     }
-    if (!isExistingSafeBinary(merged.ffprobePath, 'ffprobe')) {
+    const raw = fs.readFileSync(settingsPath, 'utf8');
+    const parsed = JSON.parse(raw) as Partial<AppSettings>;
+    const merged: AppSettings = {
+      ...defaultSettings,
+      ...parsed,
+      importTitleRule: normalizeImportTitleRule(parsed.importTitleRule),
+    };
+
+    let healed = false;
+    if (
+      !merged.ffmpegPath ||
+      isDevHardcodedPath(merged.ffmpegPath) ||
+      !validateBinaryPath(merged.ffmpegPath, 'ffmpeg', resourcesDir).ok
+    ) {
+      merged.ffmpegPath = detectBinaryPath('ffmpeg');
+      healed = true;
+    }
+    if (
+      !merged.ffprobePath ||
+      isDevHardcodedPath(merged.ffprobePath) ||
+      !validateBinaryPath(merged.ffprobePath, 'ffprobe', resourcesDir).ok
+    ) {
       merged.ffprobePath = detectBinaryPath('ffprobe');
+      healed = true;
     }
     if (!merged.outputDir || isUnsafePathInput(merged.outputDir) || isDevHardcodedPath(merged.outputDir)) {
       merged.outputDir = defaultOutputDir;
+      healed = true;
+    }
+    if (
+      !Array.isArray(merged.mediaRoots) ||
+      merged.mediaRoots.length === 0 ||
+      merged.mediaRoots.some((p) => isDevHardcodedPath(p))
+    ) {
+      merged.mediaRoots = [userDataDir];
+      healed = true;
+    }
+    if (!merged.encoder) {
+      merged.encoder = 'auto';
+      healed = true;
+    }
+
+    if (healed) {
+      try {
+        saveSettings(merged);
+      } catch {
+        // best-effort persist
+      }
     }
     return merged;
   } catch (err) {
     console.error('Error reading settings.json:', err);
-    return defaults;
+    return defaultSettings;
   }
 }
 
@@ -175,24 +234,29 @@ export function saveSettings(settings: AppSettings): void {
 
 export function allocateDateOutputDir(
   baseDir: string,
-  create = true
+  create = true,
+  excludeDirs?: ReadonlySet<string>
 ): { dirPath: string; folderName: string } {
-  const effectiveBase =
-    baseDir && !isUnsafePathInput(baseDir) && !isDevHardcodedPath(baseDir)
-      ? path.resolve(baseDir)
-      : defaultOutputDir;
-
+  const safeBaseDir = resolveSafeOutputBaseDir(baseDir);
   const now = new Date();
   const y = now.getFullYear();
   const m = String(now.getMonth() + 1).padStart(2, '0');
   const d = String(now.getDate()).padStart(2, '0');
   const today = `${y}-${m}-${d}`;
 
-  if (create && !fs.existsSync(effectiveBase)) {
-    fs.mkdirSync(effectiveBase, { recursive: true });
+  if (create && !fs.existsSync(safeBaseDir)) {
+    fs.mkdirSync(safeBaseDir, { recursive: true });
+  }
+
+  const normalizedExcluded = new Set<string>();
+  if (excludeDirs) {
+    for (const dir of excludeDirs) {
+      if (dir) normalizedExcluded.add(path.resolve(dir).toLowerCase());
+    }
   }
 
   const isCandidateAvailable = (targetPath: string): boolean => {
+    if (normalizedExcluded.has(path.resolve(targetPath).toLowerCase())) return false;
     if (!fs.existsSync(targetPath)) return true;
     try {
       const entries = fs.readdirSync(targetPath);
@@ -210,7 +274,7 @@ export function allocateDateOutputDir(
     }
   };
 
-  const firstCandidate = path.join(effectiveBase, today);
+  const firstCandidate = path.join(safeBaseDir, today);
   if (isCandidateAvailable(firstCandidate)) {
     if (create && !fs.existsSync(firstCandidate)) {
       fs.mkdirSync(firstCandidate, { recursive: true });
@@ -221,7 +285,7 @@ export function allocateDateOutputDir(
   let seq = 2;
   while (seq <= 999) {
     const folderName = `${today}_${String(seq).padStart(2, '0')}`;
-    const candidate = path.join(effectiveBase, folderName);
+    const candidate = path.join(safeBaseDir, folderName);
     if (isCandidateAvailable(candidate)) {
       if (create && !fs.existsSync(candidate)) {
         fs.mkdirSync(candidate, { recursive: true });
@@ -232,7 +296,7 @@ export function allocateDateOutputDir(
   }
 
   const fallbackName = `${today}_${Date.now()}`;
-  const fallbackPath = path.join(effectiveBase, fallbackName);
+  const fallbackPath = path.join(safeBaseDir, fallbackName);
   if (create && !fs.existsSync(fallbackPath)) {
     fs.mkdirSync(fallbackPath, { recursive: true });
   }

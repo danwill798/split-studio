@@ -181,15 +181,16 @@ export const GridStage: React.FC<GridStageProps> = ({
     mode: 'top' | 'bottom' | 'move',
     e: React.PointerEvent<HTMLDivElement>
   ) => {
-    if (previewLocked || !gridWin) return;
+    if (previewLocked) return;
+    if (mode === 'move' && !gridWin) return;
     e.preventDefault();
     e.stopPropagation();
     (e.currentTarget as HTMLElement).setPointerCapture(e.pointerId);
     setGridWinDrag({
       mode,
       startClientY: e.clientY,
-      startY: gridWin.y,
-      startH: gridWin.h,
+      startY: gridWin ? gridWin.y : 0,
+      startH: gridWin ? gridWin.h : canvasH,
     });
   };
 
@@ -204,17 +205,31 @@ export const GridStage: React.FC<GridStageProps> = ({
       const nextY = Math.max(0, Math.min(maxY, snapEven(gridWinDrag.startY + deltaY)));
       onUpdateRow(activeRow.id, { gridWindowY: nextY, gridWindowH: h });
     } else if (gridWinDrag.mode === 'top') {
-      // 拉动上边线：底边固定不动，自由调整顶边位置与视窗高度
+      // 拉动上边线：底边固定不动，自由调整顶边位置与视窗高度（拉回顶边时恢复全幅）
       const bottom = Math.min(canvasH, gridWinDrag.startY + gridWinDrag.startH);
       const maxTop = Math.max(0, bottom - minWinH);
       const nextY = Math.max(0, Math.min(maxTop, snapEven(gridWinDrag.startY + deltaY)));
-      const nextH = Math.min(maxWinH, Math.max(minWinH, snapEven(bottom - nextY)));
-      onUpdateRow(activeRow.id, { gridWindowY: nextY, gridWindowH: nextH });
+      const nextH = snapEven(bottom - nextY);
+      if (nextY <= 4 && nextH >= canvasH - 4) {
+        onUpdateRow(activeRow.id, { gridWindowY: null, gridWindowH: null });
+      } else {
+        onUpdateRow(activeRow.id, {
+          gridWindowY: nextY,
+          gridWindowH: Math.min(maxWinH, Math.max(minWinH, nextH)),
+        });
+      }
     } else {
-      // 拉动下边线：顶边固定不动，自由调整视窗高度与底边位置
-      const maxH = Math.min(maxWinH, Math.max(minWinH, canvasH - gridWinDrag.startY));
+      // 拉动下边线：顶边固定不动，自由调整视窗高度与底边位置（拉回底边时恢复全幅）
+      const maxH = Math.max(minWinH, canvasH - gridWinDrag.startY);
       const nextH = Math.max(minWinH, Math.min(maxH, snapEven(gridWinDrag.startH + deltaY)));
-      onUpdateRow(activeRow.id, { gridWindowY: gridWinDrag.startY, gridWindowH: nextH });
+      if (gridWinDrag.startY <= 4 && nextH >= canvasH - 4) {
+        onUpdateRow(activeRow.id, { gridWindowY: null, gridWindowH: null });
+      } else {
+        onUpdateRow(activeRow.id, {
+          gridWindowY: gridWinDrag.startY,
+          gridWindowH: Math.min(maxWinH, nextH),
+        });
+      }
     }
   };
 
@@ -313,6 +328,118 @@ export const GridStage: React.FC<GridStageProps> = ({
             ))}
         </div>
       )}
+      {!gridWin && showGuides && !previewLocked && (
+        <>
+          {/* 全幅状态下悬停画布顶边即可向下拉出顶部留白 */}
+          <div
+            onPointerDown={(e) => handleGridWinPointerDown('top', e)}
+            onPointerMove={handleGridWinPointerMove}
+            onPointerUp={handleGridWinPointerUp}
+            onMouseEnter={() => setHoveredWinEdge('top')}
+            onMouseLeave={() => setHoveredWinEdge((cur) => (cur === 'top' ? null : cur))}
+            style={{
+              position: 'absolute',
+              left: 0,
+              top: 0,
+              width: '100%',
+              height: 10,
+              cursor: 'ns-resize',
+              zIndex: gridWinDrag?.mode === 'top' ? 58 : 54,
+              display: 'flex',
+              alignItems: 'flex-start',
+              justifyContent: 'center',
+              userSelect: 'none',
+            }}
+            title="向下拖动开启视窗顶部留白"
+          >
+            {(hoveredWinEdge === 'top' || gridWinDrag?.mode === 'top') && (
+              <div
+                style={{
+                  width: '100%',
+                  height: 3,
+                  background: '#38bdf8',
+                  boxShadow: '0 0 8px #38bdf8',
+                  position: 'relative',
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    top: 6,
+                    transform: 'translateX(-50%)',
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    background: 'rgba(15, 23, 42, 0.9)',
+                    border: '1px solid rgba(56, 189, 248, 0.65)',
+                    color: '#bae6fd',
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  ▼ 向下拖动拉出顶部留白
+                </span>
+              </div>
+            )}
+          </div>
+          {/* 全幅状态下悬停画布底边即可向上拉出底部留白 */}
+          <div
+            onPointerDown={(e) => handleGridWinPointerDown('bottom', e)}
+            onPointerMove={handleGridWinPointerMove}
+            onPointerUp={handleGridWinPointerUp}
+            onMouseEnter={() => setHoveredWinEdge('bottom')}
+            onMouseLeave={() => setHoveredWinEdge((cur) => (cur === 'bottom' ? null : cur))}
+            style={{
+              position: 'absolute',
+              left: 0,
+              bottom: 0,
+              width: '100%',
+              height: 10,
+              cursor: 'ns-resize',
+              zIndex: gridWinDrag?.mode === 'bottom' ? 58 : 54,
+              display: 'flex',
+              alignItems: 'flex-end',
+              justifyContent: 'center',
+              userSelect: 'none',
+            }}
+            title="向上拖动开启视窗底部留白"
+          >
+            {(hoveredWinEdge === 'bottom' || gridWinDrag?.mode === 'bottom') && (
+              <div
+                style={{
+                  width: '100%',
+                  height: 3,
+                  background: '#38bdf8',
+                  boxShadow: '0 0 8px #38bdf8',
+                  position: 'relative',
+                }}
+              >
+                <span
+                  style={{
+                    position: 'absolute',
+                    left: '50%',
+                    bottom: 6,
+                    transform: 'translateX(-50%)',
+                    padding: '1px 7px',
+                    borderRadius: 999,
+                    background: 'rgba(15, 23, 42, 0.9)',
+                    border: '1px solid rgba(56, 189, 248, 0.65)',
+                    color: '#bae6fd',
+                    fontSize: 9.5,
+                    fontWeight: 600,
+                    whiteSpace: 'nowrap',
+                    pointerEvents: 'none',
+                  }}
+                >
+                  ▲ 向上拖动拉出底部留白
+                </span>
+              </div>
+            )}
+          </div>
+        </>
+      )}
       {gridWin && showGuides && (
         <>
           {/* 视窗上边线：直接上下拖动独立调整顶边位置（底边保持不动） */}
@@ -329,7 +456,7 @@ export const GridStage: React.FC<GridStageProps> = ({
               width: '100%',
               height: 12,
               cursor: 'ns-resize',
-              zIndex: gridWinDrag?.mode === 'top' ? 56 : 49,
+              zIndex: gridWinDrag?.mode === 'top' ? 58 : 54,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -393,7 +520,7 @@ export const GridStage: React.FC<GridStageProps> = ({
                 gridWin.y * previewScale >= 28
                   ? gridWin.y * previewScale - 24
                   : gridWin.y * previewScale + 8,
-              zIndex: gridWinDrag?.mode === 'move' ? 56 : 50,
+              zIndex: gridWinDrag?.mode === 'move' ? 58 : 55,
               display: 'inline-flex',
               alignItems: 'center',
               gap: 3,
@@ -504,7 +631,7 @@ export const GridStage: React.FC<GridStageProps> = ({
               width: '100%',
               height: 12,
               cursor: 'ns-resize',
-              zIndex: gridWinDrag?.mode === 'bottom' ? 56 : 49,
+              zIndex: gridWinDrag?.mode === 'bottom' ? 58 : 54,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -982,7 +1109,7 @@ export const GridStage: React.FC<GridStageProps> = ({
                 width: isH ? line.lineW * previewScale : 12,
                 height: isH ? 12 : line.lineH * previewScale,
                 cursor: isH ? 'ns-resize' : 'ew-resize',
-                zIndex: isDragging ? 55 : 49,
+                zIndex: isDragging ? 58 : 54,
                 display: 'flex',
                 alignItems: 'center',
                 justifyContent: 'center',

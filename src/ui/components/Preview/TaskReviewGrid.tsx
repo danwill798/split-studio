@@ -1,15 +1,16 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import {
   AlertTriangle,
   ArrowLeft,
+  ChevronLeft,
+  ChevronRight,
   Clock,
   Layers,
   MonitorPlay,
   Search,
   Shuffle,
   Sparkles,
-  ScanFace,
   X,
 } from 'lucide-react';
 import { useStore } from '../../store/index.js';
@@ -19,6 +20,8 @@ import { cleanTitleFromFilename } from '../../../shared/naming.js';
 import { getEnhanceCssFilter } from '../../../shared/video-enhance.js';
 import { getLayerContentZIndex, isVideoMediaPath } from '../../../shared/media-layer.js';
 import {
+  CanvasRatio,
+  GridNode,
   MediaInfo,
   Preset,
   Project,
@@ -33,17 +36,17 @@ import {
   getShortRightVideoState,
   getShortVideoState,
 } from './previewPlayback.js';
+import {
+  computePaginationSlice,
+  findPageForRowId,
+  releaseIdleVideoDecoders,
+  toMediaUrl,
+  useVideoFrameUrl,
+} from './videoFramePool.js';
 import { TextCard, cleanAllRichTextArtifacts } from '../../../remotion/components/TextCard';
 import { WaCard } from '../../../remotion/components/WaCard';
 import { WatermarkOverlay } from '../WatermarkOverlay.js';
-
-function toMediaUrl(filePath?: string | null): string {
-  if (!filePath) return '';
-  if (filePath.startsWith('http') || filePath.startsWith('data:') || filePath.startsWith('/')) {
-    return filePath;
-  }
-  return `/media?path=${encodeURIComponent(filePath)}`;
-}
+import { computeLayerAnimFrame } from '../../../shared/layer-anim.js';
 
 function getLayoutBadge(layout?: TabLayout | null) {
   switch (layout) {
@@ -78,6 +81,7 @@ interface MiniSlotMediaProps {
   targetTime: number;
   enhanceCss?: string;
   isImage: boolean;
+  enabled: boolean;
   zIndex?: number;
   borderCss?: string;
   borderRadius?: number;
@@ -93,32 +97,15 @@ const MiniSlotMedia: React.FC<MiniSlotMediaProps> = ({
   targetTime,
   enhanceCss,
   isImage,
+  enabled,
   zIndex = 1,
   borderCss,
   borderRadius,
   placeholder,
 }) => {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const url = toMediaUrl(srcPath);
-
-  const syncSeek = (el: HTMLVideoElement, t: number) => {
-    const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-    const clamped = dur > 0 ? Math.max(0, Math.min(dur - 0.05, t)) : Math.max(0, t);
-    if (Math.abs(el.currentTime - clamped) > 0.08) {
-      try {
-        el.currentTime = clamped;
-      } catch {}
-    }
-  };
-
-  useEffect(() => {
-    const el = videoRef.current;
-    if (!el || isImage || !url) return;
-    if (!el.paused) el.pause();
-    if (el.readyState >= 1) {
-      syncSeek(el, targetTime);
-    }
-  }, [targetTime, url, isImage]);
+  const frameUrl = useVideoFrameUrl(srcPath, targetTime, enabled && !isImage);
+  const directUrl = toMediaUrl(srcPath);
+  const imgUrl = isImage ? directUrl : frameUrl;
 
   const left = (slot.x ?? 0) * scale;
   const top = slot.y * scale;
@@ -141,10 +128,11 @@ const MiniSlotMedia: React.FC<MiniSlotMediaProps> = ({
         boxSizing: 'border-box',
       }}
     >
-      {url ? (
-        isImage ? (
+      {directUrl ? (
+        imgUrl ? (
           <img
-            src={url}
+            src={imgUrl}
+            decoding="async"
             alt=""
             style={{
               position: 'absolute',
@@ -158,28 +146,20 @@ const MiniSlotMedia: React.FC<MiniSlotMediaProps> = ({
             }}
           />
         ) : (
-          <video
-            ref={videoRef}
-            src={url}
-            muted
-            playsInline
-            preload="metadata"
-            onLoadedMetadata={(e) => {
-              const v = e.currentTarget;
-              if (!v.paused) v.pause();
-              syncSeek(v, targetTime);
-            }}
+          <div
             style={{
-              position: 'absolute',
-              left: -transform.cropX * scale,
-              top: -transform.cropY * scale,
-              width: transform.scaledW * scale,
-              height: transform.scaledH * scale,
-              maxWidth: 'none',
-              filter: enhanceCss || undefined,
-              pointerEvents: 'none',
+              width: '100%',
+              height: '100%',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              background: 'linear-gradient(135deg, #0b1020 0%, #111932 100%)',
+              color: '#475569',
+              fontSize: 9,
             }}
-          />
+          >
+            读取帧...
+          </div>
         )
       ) : (
         <div
@@ -204,56 +184,59 @@ interface MiniBlurBackdropProps {
   srcPath?: string | null;
   targetTime: number;
   isImage: boolean;
+  enabled: boolean;
 }
 
-const MiniBlurBackdrop: React.FC<MiniBlurBackdropProps> = ({ srcPath, targetTime, isImage }) => {
-  const videoRef = useRef<HTMLVideoElement | null>(null);
-  const url = toMediaUrl(srcPath);
+const MiniBlurBackdrop: React.FC<MiniBlurBackdropProps> = ({
+  srcPath,
+  targetTime,
+  isImage,
+  enabled,
+}) => {
+  const frameUrl = useVideoFrameUrl(srcPath, targetTime, enabled && !isImage);
+  const imgUrl = isImage ? toMediaUrl(srcPath) : frameUrl;
 
-  useEffect(() => {
-    const el = videoRef.current;
-    if (!el || isImage || !url) return;
-    if (el.readyState >= 1) {
-      const dur = Number.isFinite(el.duration) && el.duration > 0 ? el.duration : 0;
-      const clamped = dur > 0 ? Math.max(0, Math.min(dur - 0.05, targetTime)) : Math.max(0, targetTime);
-      if (Math.abs(el.currentTime - clamped) > 0.15) {
-        try {
-          el.currentTime = clamped;
-        } catch {}
-      }
-    }
-  }, [targetTime, url, isImage]);
-
-  if (!url) return null;
-  const sharedCss: React.CSSProperties = {
-    position: 'absolute',
-    inset: 0,
-    width: '100%',
-    height: '100%',
-    objectFit: 'cover',
-    filter: 'blur(12px) brightness(0.62)',
-    transform: 'scale(1.12)',
-    pointerEvents: 'none',
-    zIndex: 0,
-  };
-  return isImage ? (
-    <img src={url} alt="" style={sharedCss} />
-  ) : (
-    <video
-      ref={videoRef}
-      src={url}
-      muted
-      playsInline
-      preload="metadata"
-      onLoadedMetadata={(e) => {
-        const v = e.currentTarget;
-        const dur = Number.isFinite(v.duration) && v.duration > 0 ? v.duration : 0;
-        const clamped = dur > 0 ? Math.max(0, Math.min(dur - 0.05, targetTime)) : Math.max(0, targetTime);
-        try {
-          v.currentTime = clamped;
-        } catch {}
+  if (!imgUrl) return null;
+  return (
+    <img
+      src={imgUrl}
+      decoding="async"
+      alt=""
+      style={{
+        position: 'absolute',
+        inset: 0,
+        width: '100%',
+        height: '100%',
+        objectFit: 'cover',
+        filter: 'blur(8px) brightness(0.62)',
+        transform: 'scale(1.1)',
+        pointerEvents: 'none',
+        zIndex: 0,
       }}
-      style={sharedCss}
+    />
+  );
+};
+
+const MiniLayerVideoThumb: React.FC<{
+  src: string;
+  targetTime: number;
+  enabled: boolean;
+  fit?: string;
+}> = ({ src, targetTime, enabled, fit }) => {
+  const url = useVideoFrameUrl(src, targetTime, enabled);
+  if (!url) return null;
+  return (
+    <img
+      src={url}
+      decoding="async"
+      alt=""
+      style={{
+        width: '100%',
+        height: '100%',
+        objectFit: fit === 'cover' ? 'cover' : 'contain',
+        display: 'block',
+        pointerEvents: 'none',
+      }}
     />
   );
 };
@@ -261,16 +244,22 @@ const MiniBlurBackdrop: React.FC<MiniBlurBackdropProps> = ({ srcPath, targetTime
 interface ReviewCardProps {
   row: Row;
   origIndex: number;
-  project: Project;
+  resolveProjectStub: Project;
   presets: Preset[];
   probeMap: Record<string, MediaInfo>;
   watermarks: WatermarkItem[];
   tabLayout: TabLayout;
+  tabGridLayout?: GridNode | null;
+  tabCanvasRatio?: CanvasRatio;
+  tabWidth?: number | null;
+  tabHeight?: number | null;
   reviewTime: number;
   reviewPinEnd: boolean;
   stageFrameH: number;
   isActive: boolean;
   isSelected: boolean;
+  isVisibleAndActive: boolean;
+  isNearViewport: boolean;
   onSelect: (rowId: string) => void;
   onToggleCheck: (rowId: string, shiftKey: boolean, ctrlKey: boolean) => void;
   onEnterEdit: (rowId: string, time: number) => void;
@@ -281,54 +270,76 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
   ({
     row,
     origIndex,
-    project,
+    resolveProjectStub,
     presets,
     probeMap,
     watermarks,
     tabLayout,
+    tabGridLayout,
+    tabCanvasRatio,
+    tabWidth,
+    tabHeight,
     reviewTime,
     reviewPinEnd,
     stageFrameH,
     isActive,
     isSelected,
+    isVisibleAndActive,
+    isNearViewport,
     onSelect,
     onToggleCheck,
     onEnterEdit,
     onShuffleSub,
   }) => {
-    const cardRef = useRef<HTMLDivElement | null>(null);
-    const [isNearViewport, setIsNearViewport] = useState(origIndex < 16);
+    const framesEnabled = isVisibleAndActive && isNearViewport;
 
-    useEffect(() => {
-      const el = cardRef.current;
-      if (!el || typeof IntersectionObserver === 'undefined') {
-        setIsNearViewport(true);
-        return;
-      }
-      const io = new IntersectionObserver(
-        (entries) => {
-          const visible = entries.some((e) => e.isIntersecting);
-          setIsNearViewport(visible);
-        },
-        { rootMargin: '280px 0px', threshold: 0 }
-      );
-      io.observe(el);
-      return () => io.disconnect();
-    }, []);
+    const effectiveRow = useMemo(
+      () =>
+        row.canvasRatio &&
+        (row.canvasWidth != null || tabWidth == null) &&
+        (row.canvasHeight != null || tabHeight == null)
+          ? row
+          : {
+              ...row,
+              canvasRatio: row.canvasRatio || tabCanvasRatio,
+              canvasWidth: row.canvasWidth ?? tabWidth ?? undefined,
+              canvasHeight: row.canvasHeight ?? tabHeight ?? undefined,
+            },
+      [row, tabCanvasRatio, tabWidth, tabHeight]
+    );
 
     const spec: RenderSpec | null = useMemo(() => {
       if (!isNearViewport) return null;
       try {
-        return resolveRow(row, origIndex, project, presets, probeMap);
+        return resolveRow(
+          effectiveRow,
+          origIndex,
+          resolveProjectStub,
+          presets,
+          probeMap,
+          undefined,
+          tabLayout,
+          tabGridLayout
+        );
       } catch {
         return null;
       }
-    }, [isNearViewport, row, origIndex, project, presets, probeMap]);
+    }, [
+      isNearViewport,
+      effectiveRow,
+      origIndex,
+      resolveProjectStub,
+      presets,
+      probeMap,
+      tabLayout,
+      tabGridLayout,
+    ]);
 
     const effLayout = (row.layout || tabLayout || 'split2') as TabLayout;
     const layoutBadge = getLayoutBadge(effLayout);
     const presetObj =
-      presets.find((p) => p.id === (row.presetId || project.defaults?.presetId)) || presets[0];
+      presets.find((p) => p.id === (row.presetId || resolveProjectStub.defaults?.presetId)) ||
+      presets[0];
     const hasCustomLayers = Array.isArray(row.customLayers);
     const layerCount = hasCustomLayers
       ? row.customLayers!.length
@@ -409,11 +420,15 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
         ? `${Math.max(1, spec.pip.borderWidth * stageScale)}px solid ${spec.pip.borderColor || '#ffffff'}`
         : undefined;
 
-    const ratioText = row.canvasRatio || project.tabs.find((t) => t.rows.some((r) => r.id === row.id))?.canvasRatio || project.defaults?.canvasRatio || '9:16';
+    const ratioText =
+      row.canvasRatio ||
+      tabCanvasRatio ||
+      resolveProjectStub.defaults?.canvasRatio ||
+      '9:16';
 
     return (
       <div
-        ref={cardRef}
+        data-review-row-id={row.id}
         onClick={() => onSelect(row.id)}
         onDoubleClick={() => onEnterEdit(row.id, effTime)}
         style={{
@@ -431,7 +446,7 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
           boxShadow: isActive
             ? '0 0 0 1px rgba(56, 189, 248, 0.35), 0 8px 22px rgba(2, 132, 199, 0.22)'
             : '0 4px 12px rgba(0, 0, 0, 0.35)',
-          transition: 'border-color 0.14s ease, box-shadow 0.14s ease, transform 0.12s ease',
+          transition: 'border-color 0.14s ease, box-shadow 0.14s ease',
         }}
       >
         {/* 1. 画面实时预览区 */}
@@ -465,6 +480,7 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                   srcPath={duetBgClip.path}
                   targetTime={duetBgClip.t}
                   isImage={isMediaImage(duetBgClip.path, duetBgClip.info)}
+                  enabled={framesEnabled}
                 />
               )}
 
@@ -478,6 +494,7 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                 targetTime={longState?.currentTime ?? effTime}
                 enhanceCss={longEnhanceCss}
                 isImage={isMediaImage(spec.long.path, spec.long.info)}
+                enabled={framesEnabled}
                 zIndex={pipIsLongSmall ? 3 : 1}
                 borderCss={pipIsLongSmall ? pipBorderCss : undefined}
                 borderRadius={pipIsLongSmall ? Math.round(10 * stageScale) : undefined}
@@ -495,6 +512,7 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                   targetTime={shortState?.currentTime ?? effTime}
                   enhanceCss={shortEnhanceCss}
                   isImage={isMediaImage(shortState?.activeSrc || spec.short.loop.path, spec.short.loop.info)}
+                  enabled={framesEnabled}
                   zIndex={pipIsShortSmall ? 3 : 2}
                   borderCss={pipIsShortSmall ? pipBorderCss : undefined}
                   borderRadius={pipIsShortSmall ? Math.round(10 * stageScale) : undefined}
@@ -513,6 +531,7 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                   targetTime={shortRightState?.currentTime ?? effTime}
                   enhanceCss={getEnhanceCssFilter(spec.shortRight.enhance)}
                   isImage={isMediaImage(spec.shortRight.loop.path, spec.shortRight.loop.info)}
+                  enabled={framesEnabled}
                   zIndex={2}
                   placeholder="右副视频"
                 />
@@ -530,6 +549,7 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                   targetTime={effTime}
                   enhanceCss={getEnhanceCssFilter(ex.enhance)}
                   isImage={isMediaImage(ex.loop.path, ex.loop.info)}
+                  enabled={framesEnabled}
                   zIndex={2}
                   placeholder="副格"
                 />
@@ -539,12 +559,12 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
               {(spec.layers || []).map((layer, lIdx) => {
                 if (layer.enabled === false) return null;
                 if (effTime < layer.start || effTime > layer.end) return null;
-                let opacity = layer.opacity ?? 1;
-                if (layer.fadeIn > 0 && effTime < layer.start + layer.fadeIn) {
-                  opacity *= (effTime - layer.start) / layer.fadeIn;
-                } else if (layer.fadeOut > 0 && effTime > layer.end - layer.fadeOut) {
-                  opacity *= (layer.end - effTime) / layer.fadeOut;
-                }
+                const anim = computeLayerAnimFrame(layer, effTime, layer.end, canvasW, canvasH);
+                const opacity = (layer.opacity ?? 1) * anim.opacityFactor;
+                const animTransform =
+                  anim.dx !== 0 || anim.dy !== 0 || anim.scale !== 1
+                    ? `translate(${(anim.dx * stageScale).toFixed(2)}px, ${(anim.dy * stageScale).toFixed(2)}px) scale(${anim.scale.toFixed(4)})`
+                    : undefined;
 
                 return (
                   <div
@@ -557,6 +577,8 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                       height: layer.h * stageScale,
                       zIndex: getLayerContentZIndex(lIdx),
                       opacity,
+                      transform: animTransform,
+                      transformOrigin: 'center center',
                       pointerEvents: 'none',
                     }}
                   >
@@ -586,21 +608,16 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                     )}
                     {layer.type === 'media' && layer.src && (
                       isVideoMediaPath(layer.src) ? (
-                        <video
-                          src={toMediaUrl(layer.src)}
-                          muted
-                          playsInline
-                          preload="metadata"
-                          style={{
-                            width: '100%',
-                            height: '100%',
-                            objectFit: layer.fit === 'cover' ? 'cover' : 'contain',
-                            display: 'block',
-                          }}
+                        <MiniLayerVideoThumb
+                          src={layer.src}
+                          targetTime={Math.max(0, effTime - (layer.start || 0))}
+                          enabled={framesEnabled}
+                          fit={layer.fit}
                         />
                       ) : (
                         <img
                           src={toMediaUrl(layer.src)}
+                          decoding="async"
                           alt=""
                           style={{
                             width: '100%',
@@ -802,6 +819,23 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                 <Layers size={9} />
                 {layerCount}
               </span>
+              {row.aiFraming?.long === 'noface' && (
+                <span
+                  style={{
+                    fontSize: 9.5,
+                    padding: '1px 5px',
+                    borderRadius: 3,
+                    background: 'rgba(239, 68, 68, 0.14)',
+                    border: '1px solid rgba(239, 68, 68, 0.35)',
+                    color: '#fca5a5',
+                    whiteSpace: 'nowrap',
+                    flexShrink: 0,
+                  }}
+                  title="上次 AI 追脸未在主视频中识别到人脸，保持原取景未改动；可再次点击批量追脸或点精修微调"
+                >
+                  主未检出脸
+                </span>
+              )}
             </div>
 
             <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0 }}>
@@ -863,8 +897,51 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
 );
 
 type ReviewFilter = 'all' | 'selected' | 'missing' | 'custom';
+type ReviewPageSize = 0 | 8 | 12 | 16 | 24;
 
-export const TaskReviewGrid: React.FC = () => {
+interface TabReviewSession {
+  page: number;
+  scrollTop: number;
+  filterMode: ReviewFilter;
+  searchQuery: string;
+  reviewTime: number;
+  reviewPinEnd: boolean;
+  lastActiveRowId: string | null;
+}
+
+const tabReviewSessionMap = new Map<string, TabReviewSession>();
+
+function readInitialPageSize(): ReviewPageSize {
+  try {
+    const raw = localStorage.getItem('split_studio_review_page_size');
+    if (raw === null || raw === '') return 12;
+    const saved = Number(raw);
+    if (saved === 0 || saved === 8 || saved === 12 || saved === 16 || saved === 24) {
+      return saved;
+    }
+  } catch {}
+  return 12;
+}
+
+function buildPageNumbers(current: number, total: number): Array<number | 'ellipsis'> {
+  if (total <= 7) {
+    return Array.from({ length: total }, (_, i) => i);
+  }
+  const pages: Array<number | 'ellipsis'> = [0];
+  if (current > 2) pages.push('ellipsis');
+  const start = Math.max(1, current - 1);
+  const end = Math.min(total - 2, current + 1);
+  for (let i = start; i <= end; i++) pages.push(i);
+  if (current < total - 3) pages.push('ellipsis');
+  pages.push(total - 1);
+  return pages;
+}
+
+export interface TaskReviewGridProps {
+  isVisible?: boolean;
+}
+
+export const TaskReviewGrid: React.FC<TaskReviewGridProps> = ({ isVisible = true }) => {
   const {
     project,
     activeTabId,
@@ -874,14 +951,10 @@ export const TaskReviewGrid: React.FC = () => {
     probeMap,
     watermarks,
     previewTime,
-    setActiveRow,
-    toggleRowSelection,
     selectAllRows,
-    setPreviewTime,
     setWorkspaceViewMode,
     quickShuffleSubVideos,
     batchSmartPunctuateTitles,
-    updateRow,
   } = useStore(
     useShallow((s) => ({
       project: s.project,
@@ -892,19 +965,25 @@ export const TaskReviewGrid: React.FC = () => {
       probeMap: s.probeMap,
       watermarks: s.watermarks,
       previewTime: s.previewTime,
-      setActiveRow: s.setActiveRow,
-      toggleRowSelection: s.toggleRowSelection,
       selectAllRows: s.selectAllRows,
-      setPreviewTime: s.setPreviewTime,
       setWorkspaceViewMode: s.setWorkspaceViewMode,
       quickShuffleSubVideos: s.quickShuffleSubVideos,
       batchSmartPunctuateTitles: s.batchSmartPunctuateTitles,
-      updateRow: s.updateRow,
     }))
   );
 
-  const [filterMode, setFilterMode] = useState<ReviewFilter>('all');
-  const [searchQuery, setSearchQuery] = useState('');
+  const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
+  const sessionTabId = currentTab?.id || activeTabId || '__default__';
+  const rows = currentTab?.rows || [];
+  const tabLayout = (currentTab?.layout || 'split2') as TabLayout;
+  const tabGridLayout = currentTab?.gridLayout;
+  const tabCanvasRatio = currentTab?.canvasRatio;
+  const tabWidth = currentTab?.width;
+  const tabHeight = currentTab?.height;
+
+  const initialSession = tabReviewSessionMap.get(sessionTabId);
+  const [filterMode, setFilterMode] = useState<ReviewFilter>(initialSession?.filterMode || 'all');
+  const [searchQuery, setSearchQuery] = useState(initialSession?.searchQuery || '');
   const [cols, setCols] = useState<3 | 4 | 5>(() => {
     try {
       const saved = Number(localStorage.getItem('split_studio_review_cols'));
@@ -912,13 +991,74 @@ export const TaskReviewGrid: React.FC = () => {
     } catch {}
     return 4;
   });
-  const [reviewTime, setReviewTime] = useState<number>(() => Math.max(0, previewTime || 0));
-  const [reviewPinEnd, setReviewPinEnd] = useState(false);
+  const [pageSize, setPageSize] = useState<ReviewPageSize>(readInitialPageSize);
+  const [currentPage, setCurrentPage] = useState<number>(initialSession?.page || 0);
+  const [reviewTime, setReviewTime] = useState<number>(
+    () => initialSession?.reviewTime ?? Math.max(0, previewTime || 0)
+  );
+  const [sliderTime, setSliderTime] = useState<number>(
+    () => initialSession?.reviewTime ?? Math.max(0, previewTime || 0)
+  );
+  const [reviewPinEnd, setReviewPinEnd] = useState<boolean>(initialSession?.reviewPinEnd || false);
   const [punctTip, setPunctTip] = useState('');
 
-  const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
-  const rows = currentTab?.rows || [];
-  const tabLayout = (currentTab?.layout || 'split2') as TabLayout;
+  const scrollContainerRef = useRef<HTMLDivElement | null>(null);
+  const gridWrapperRef = useRef<HTMLDivElement | null>(null);
+  const savedScrollTopRef = useRef<number>(initialSession?.scrollTop || 0);
+  const prevTabIdRef = useRef<string>(sessionTabId);
+  const lastHandledActiveRowIdRef = useRef<string | null>(
+    initialSession?.lastActiveRowId ?? activeRowId ?? null
+  );
+  const sessionTabIdRef = useRef(sessionTabId);
+  sessionTabIdRef.current = sessionTabId;
+
+  // 稳定传入每个卡片的 resolveProjectStub，避免单行修改导致全部卡片失效重算
+  const resolveProjectStub = useMemo<Project>(
+    () => ({
+      ...project,
+      tabs: [],
+    }),
+    [project.name, project.outputDir, project.fps, project.defaults, project.naming]
+  );
+
+  // 切换到“精修”时自动卸载空闲硬件视频解码器
+  useEffect(() => {
+    if (!isVisible) {
+      releaseIdleVideoDecoders();
+    }
+  }, [isVisible]);
+
+  // 切换工程或分批页签时，保存旧页签状态并恢复新页签页码与滚动位置
+  useEffect(() => {
+    const prevId = prevTabIdRef.current;
+    if (prevId !== sessionTabId) {
+      prevTabIdRef.current = sessionTabId;
+      const saved = tabReviewSessionMap.get(sessionTabId);
+      setFilterMode(saved?.filterMode || 'all');
+      setSearchQuery(saved?.searchQuery || '');
+      setCurrentPage(saved?.page || 0);
+      const nextTime = saved?.reviewTime ?? Math.max(0, previewTime || 0);
+      setReviewTime(nextTime);
+      setSliderTime(nextTime);
+      setReviewPinEnd(saved?.reviewPinEnd || false);
+      savedScrollTopRef.current = saved?.scrollTop || 0;
+      lastHandledActiveRowIdRef.current = saved?.lastActiveRowId ?? activeRowId ?? null;
+    }
+  }, [sessionTabId, previewTime, activeRowId]);
+
+  // 同步持久会话状态
+  useEffect(() => {
+    tabReviewSessionMap.set(sessionTabId, {
+      page: currentPage,
+      scrollTop: savedScrollTopRef.current,
+      filterMode,
+      searchQuery,
+      reviewTime,
+      reviewPinEnd,
+      lastActiveRowId: lastHandledActiveRowIdRef.current,
+    });
+  }, [sessionTabId, currentPage, filterMode, searchQuery, reviewTime, reviewPinEnd]);
+
   const selectedSet = useMemo(() => new Set(selectedRowIds), [selectedRowIds]);
 
   const { missingCount, customCount, maxRowDuration } = useMemo(() => {
@@ -969,6 +1109,183 @@ export const TaskReviewGrid: React.FC = () => {
       });
   }, [rows, filterMode, searchQuery, selectedSet, tabLayout]);
 
+  const { pageItems, safePage, totalPages, startIndex, endIndex } = useMemo(
+    () => computePaginationSlice(filteredItems, currentPage, pageSize),
+    [filteredItems, currentPage, pageSize]
+  );
+
+  // 当筛选导致总页数缩小时收敛页码
+  useEffect(() => {
+    if (safePage !== currentPage) {
+      setCurrentPage(safePage);
+    }
+  }, [safePage, currentPage]);
+
+  // 分页较密或“全部”模式时，使用单个共享 IntersectionObserver 门控屏幕外卡片
+  const needsObserver = pageSize === 0 || pageSize > 16;
+  const [observedVisibleIds, setObservedVisibleIds] = useState<Set<string>>(() => new Set());
+
+  useEffect(() => {
+    if (!needsObserver || !isVisible) return;
+    const root = scrollContainerRef.current;
+    const wrapper = gridWrapperRef.current;
+    if (!root || !wrapper || typeof IntersectionObserver === 'undefined') return;
+
+    setObservedVisibleIds((prev) => {
+      const next = new Set(prev);
+      for (let i = 0; i < Math.min(12, pageItems.length); i++) {
+        next.add(pageItems[i].row.id);
+      }
+      return next;
+    });
+
+    const io = new IntersectionObserver(
+      (entries) => {
+        setObservedVisibleIds((prev) => {
+          let changed = false;
+          const next = new Set(prev);
+          for (const entry of entries) {
+            const id = (entry.target as HTMLElement).getAttribute('data-review-row-id');
+            if (!id) continue;
+            if (entry.isIntersecting) {
+              if (!next.has(id)) {
+                next.add(id);
+                changed = true;
+              }
+            } else if (next.has(id)) {
+              next.delete(id);
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      },
+      { root, rootMargin: '360px 0px', threshold: 0 }
+    );
+
+    const cards = wrapper.querySelectorAll('[data-review-row-id]');
+    cards.forEach((el) => io.observe(el));
+    return () => io.disconnect();
+  }, [needsObserver, isVisible, pageItems]);
+
+  // 视图切回“多卡审核”或切换分批页签时，精确恢复之前的 scrollTop
+  useLayoutEffect(() => {
+    if (!isVisible) return;
+    const el = scrollContainerRef.current;
+    if (!el) return;
+    if (Math.abs(el.scrollTop - savedScrollTopRef.current) > 1) {
+      el.scrollTop = savedScrollTopRef.current;
+    }
+  }, [isVisible, sessionTabId]);
+
+  // 若用户在左侧任务列表切换了活动任务（外部改变 activeRowId），自动翻页并滚动定位
+  useEffect(() => {
+    if (!isVisible || !activeRowId) return;
+    if (activeRowId === lastHandledActiveRowIdRef.current) return;
+    lastHandledActiveRowIdRef.current = activeRowId;
+
+    const existing = tabReviewSessionMap.get(sessionTabId);
+    if (existing) {
+      existing.lastActiveRowId = activeRowId;
+    }
+
+    const targetPage = findPageForRowId(filteredItems, activeRowId, pageSize);
+    if (targetPage === null) return;
+    if (targetPage !== safePage) {
+      setCurrentPage(targetPage);
+    }
+
+    const rafId = requestAnimationFrame(() => {
+      const container = scrollContainerRef.current;
+      if (!container) return;
+      const cardEl = Array.from(container.querySelectorAll('[data-review-row-id]')).find(
+        (node) => node.getAttribute('data-review-row-id') === activeRowId
+      ) as HTMLElement | undefined;
+      if (cardEl) {
+        cardEl.scrollIntoView({ block: 'nearest' });
+        savedScrollTopRef.current = container.scrollTop;
+        const cur = tabReviewSessionMap.get(sessionTabId);
+        if (cur) cur.scrollTop = container.scrollTop;
+      }
+    });
+    return () => cancelAnimationFrame(rafId);
+  }, [isVisible, activeRowId, filteredItems, pageSize, safePage, sessionTabId]);
+
+  // 时间线拖拽节流（保持滑块 60fps 响应，卡片 120ms 节流刷新，松手立即落盘同步）
+  const timelineThrottleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pendingTimeRef = useRef<number>(reviewTime);
+
+  const commitReviewTimeNow = useCallback((t: number) => {
+    if (timelineThrottleTimerRef.current) {
+      clearTimeout(timelineThrottleTimerRef.current);
+      timelineThrottleTimerRef.current = null;
+    }
+    setReviewPinEnd(false);
+    setSliderTime(t);
+    setReviewTime(t);
+  }, []);
+
+  const handleSliderScrub = useCallback((t: number) => {
+    setReviewPinEnd(false);
+    setSliderTime(t);
+    pendingTimeRef.current = t;
+    if (!timelineThrottleTimerRef.current) {
+      timelineThrottleTimerRef.current = setTimeout(() => {
+        timelineThrottleTimerRef.current = null;
+        setReviewTime(pendingTimeRef.current);
+      }, 120);
+    }
+  }, []);
+
+  const flushSliderScrub = useCallback(() => {
+    if (timelineThrottleTimerRef.current) {
+      clearTimeout(timelineThrottleTimerRef.current);
+      timelineThrottleTimerRef.current = null;
+      setReviewTime(pendingTimeRef.current);
+    }
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      if (timelineThrottleTimerRef.current) {
+        clearTimeout(timelineThrottleTimerRef.current);
+      }
+    };
+  }, []);
+
+  // 键盘 PageUp / PageDown 快速翻页
+  const goToPage = useCallback(
+    (nextPage: number, resetScroll = true) => {
+      const clamped = Math.max(0, Math.min(totalPages - 1, nextPage));
+      setCurrentPage(clamped);
+      if (resetScroll && scrollContainerRef.current) {
+        scrollContainerRef.current.scrollTop = 0;
+        savedScrollTopRef.current = 0;
+      }
+    },
+    [totalPages]
+  );
+
+  useEffect(() => {
+    if (!isVisible || totalPages <= 1) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const activeEl = document.activeElement as HTMLElement | null;
+      const tag = (activeEl?.tagName || '').toLowerCase();
+      if (tag === 'input' || tag === 'textarea' || tag === 'select' || activeEl?.isContentEditable) {
+        return;
+      }
+      if (e.key === 'PageDown') {
+        e.preventDefault();
+        goToPage(safePage + 1);
+      } else if (e.key === 'PageUp') {
+        e.preventDefault();
+        goToPage(safePage - 1);
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  }, [isVisible, totalPages, safePage, goToPage]);
+
   const handleChangeCols = (n: 3 | 4 | 5) => {
     setCols(n);
     try {
@@ -976,15 +1293,54 @@ export const TaskReviewGrid: React.FC = () => {
     } catch {}
   };
 
-  const handleSelectCard = (rowId: string) => {
-    setActiveRow(rowId);
+  const handleChangePageSize = (nextSize: ReviewPageSize) => {
+    const firstVisibleGlobalIdx = pageSize > 0 ? safePage * pageSize : 0;
+    const nextPage = nextSize > 0 ? Math.floor(firstVisibleGlobalIdx / nextSize) : 0;
+    setPageSize(nextSize);
+    setCurrentPage(nextPage);
+    savedScrollTopRef.current = 0;
+    if (scrollContainerRef.current) {
+      scrollContainerRef.current.scrollTop = 0;
+    }
+    try {
+      localStorage.setItem('split_studio_review_page_size', String(nextSize));
+    } catch {}
   };
 
-  const handleEnterEdit = (rowId: string, time: number) => {
-    setActiveRow(rowId);
-    setPreviewTime(time);
-    setWorkspaceViewMode('single');
-  };
+  // 保持回调引用稳定，确保 React.memo 真正隔离未变化卡片
+  const handleSelectCard = useCallback((rowId: string) => {
+    lastHandledActiveRowIdRef.current = rowId;
+    const cur = tabReviewSessionMap.get(sessionTabIdRef.current);
+    if (cur) cur.lastActiveRowId = rowId;
+    useStore.getState().setActiveRow(rowId);
+  }, []);
+
+  const handleToggleCheck = useCallback(
+    (rowId: string, shiftKey: boolean, ctrlKey: boolean) => {
+      useStore.getState().toggleRowSelection(rowId, shiftKey, ctrlKey, true);
+    },
+    []
+  );
+
+  const handleEnterEdit = useCallback((rowId: string, time: number) => {
+    lastHandledActiveRowIdRef.current = rowId;
+    if (scrollContainerRef.current) {
+      savedScrollTopRef.current = scrollContainerRef.current.scrollTop;
+    }
+    const cur = tabReviewSessionMap.get(sessionTabIdRef.current);
+    if (cur) {
+      cur.lastActiveRowId = rowId;
+      cur.scrollTop = savedScrollTopRef.current;
+    }
+    const st = useStore.getState();
+    st.setActiveRow(rowId);
+    st.setPreviewTime(time);
+    st.setWorkspaceViewMode('single');
+  }, []);
+
+  const handleShuffleSub = useCallback((rowId: string) => {
+    void useStore.getState().quickShuffleSubVideos({ rowId, slotKey: null });
+  }, []);
 
   const handleBatchPunctuate = () => {
     const targetIds = selectedRowIds.length > 0 ? selectedRowIds : null;
@@ -995,6 +1351,7 @@ export const TaskReviewGrid: React.FC = () => {
 
   const stageFrameH = cols === 3 ? 250 : cols === 4 ? 216 : 186;
   const isAllSelected = rows.length > 0 && selectedRowIds.length === rows.length;
+  const pageNumbers = useMemo(() => buildPageNumbers(safePage, totalPages), [safePage, totalPages]);
 
   return (
     <div
@@ -1239,6 +1596,96 @@ export const TaskReviewGrid: React.FC = () => {
                 </button>
               ))}
             </div>
+
+            {/* 每页显示数量 + 顶部快捷翻页 */}
+            <select
+              value={pageSize}
+              onChange={(e) => handleChangePageSize(Number(e.target.value) as ReviewPageSize)}
+              title="设置每页展示卡片数量（分页越少越流畅，切换精修后会保留当前页与滚动位置）"
+              style={{
+                height: 24,
+                padding: '0 6px',
+                borderRadius: 5,
+                fontSize: 10.5,
+                fontWeight: 600,
+                background: '#090c1a',
+                border: '1px solid #242b52',
+                color: '#cbd5e1',
+                cursor: 'pointer',
+              }}
+            >
+              <option value={8}>8/页</option>
+              <option value={12}>12/页</option>
+              <option value={16}>16/页</option>
+              <option value={24}>24/页</option>
+              <option value={0}>全部</option>
+            </select>
+
+            {totalPages > 1 && (
+              <div
+                style={{
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 2,
+                  background: '#090c1a',
+                  border: '1px solid #242b52',
+                  borderRadius: 5,
+                  padding: 2,
+                }}
+              >
+                <button
+                  type="button"
+                  onClick={() => goToPage(safePage - 1)}
+                  disabled={safePage <= 0}
+                  className="ghost"
+                  title="上一页 (PageUp)"
+                  style={{
+                    width: 20,
+                    height: 20,
+                    padding: 0,
+                    borderRadius: 3,
+                    color: safePage <= 0 ? '#475569' : '#e2e8f0',
+                    cursor: safePage <= 0 ? 'default' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <ChevronLeft size={12} />
+                </button>
+                <span
+                  style={{
+                    fontSize: 10.5,
+                    fontWeight: 700,
+                    color: '#e2e8f0',
+                    padding: '0 5px',
+                    fontVariantNumeric: 'tabular-nums',
+                  }}
+                >
+                  第 {safePage + 1}/{totalPages} 页
+                </span>
+                <button
+                  type="button"
+                  onClick={() => goToPage(safePage + 1)}
+                  disabled={safePage >= totalPages - 1}
+                  className="ghost"
+                  title="下一页 (PageDown)"
+                  style={{
+                    width: 20,
+                    height: 20,
+                    padding: 0,
+                    borderRadius: 3,
+                    color: safePage >= totalPages - 1 ? '#475569' : '#e2e8f0',
+                    cursor: safePage >= totalPages - 1 ? 'default' : 'pointer',
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    justifyContent: 'center',
+                  }}
+                >
+                  <ChevronRight size={12} />
+                </button>
+              </div>
+            )}
           </div>
         </div>
 
@@ -1271,7 +1718,7 @@ export const TaskReviewGrid: React.FC = () => {
                 textAlign: 'center',
               }}
             >
-              {reviewPinEnd ? '末尾-1s' : formatClock(reviewTime)}
+              {reviewPinEnd ? '末尾-1s' : formatClock(sliderTime)}
             </span>
           </div>
 
@@ -1280,11 +1727,11 @@ export const TaskReviewGrid: React.FC = () => {
             min={0}
             max={maxRowDuration}
             step={0.2}
-            value={reviewPinEnd ? maxRowDuration : Math.min(maxRowDuration, reviewTime)}
-            onChange={(e) => {
-              setReviewPinEnd(false);
-              setReviewTime(Number(e.target.value));
-            }}
+            value={reviewPinEnd ? maxRowDuration : Math.min(maxRowDuration, sliderTime)}
+            onChange={(e) => handleSliderScrub(Number(e.target.value))}
+            onPointerUp={flushSliderScrub}
+            onMouseUp={flushSliderScrub}
+            onKeyUp={flushSliderScrub}
             style={{ flex: 1, minWidth: 120, accentColor: '#38bdf8', cursor: 'pointer' }}
             title="左右拖拽统一时间线，所有任务卡片实时跳转到该秒数画面"
           />
@@ -1298,15 +1745,12 @@ export const TaskReviewGrid: React.FC = () => {
               { label: '20s', val: 20 },
               { label: '35s', val: 35 },
             ].map((chip) => {
-              const active = !reviewPinEnd && Math.abs(reviewTime - chip.val) < 0.15;
+              const active = !reviewPinEnd && Math.abs(sliderTime - chip.val) < 0.15;
               return (
                 <button
                   key={chip.val}
                   type="button"
-                  onClick={() => {
-                    setReviewPinEnd(false);
-                    setReviewTime(chip.val);
-                  }}
+                  onClick={() => commitReviewTimeNow(chip.val)}
                   className="ghost"
                   style={{
                     height: 21,
@@ -1329,7 +1773,13 @@ export const TaskReviewGrid: React.FC = () => {
 
             <button
               type="button"
-              onClick={() => setReviewPinEnd(true)}
+              onClick={() => {
+                if (timelineThrottleTimerRef.current) {
+                  clearTimeout(timelineThrottleTimerRef.current);
+                  timelineThrottleTimerRef.current = null;
+                }
+                setReviewPinEnd(true);
+              }}
               className="ghost"
               style={{
                 height: 21,
@@ -1353,7 +1803,18 @@ export const TaskReviewGrid: React.FC = () => {
       </div>
 
       {/* 卡片网格主体 */}
-      <div style={{ flex: 1, overflowY: 'auto', padding: 14 }}>
+      <div
+        ref={scrollContainerRef}
+        className="review-grid-scroll"
+        onScroll={(e) => {
+          if (!isVisible) return;
+          const st = e.currentTarget.scrollTop;
+          savedScrollTopRef.current = st;
+          const cur = tabReviewSessionMap.get(sessionTabId);
+          if (cur) cur.scrollTop = st;
+        }}
+        style={{ flex: 1, overflowY: 'auto', padding: 14 }}
+      >
         {filteredItems.length === 0 ? (
           <div
             style={{
@@ -1392,56 +1853,145 @@ export const TaskReviewGrid: React.FC = () => {
           </div>
         ) : (
           <div
+            ref={gridWrapperRef}
             style={{
               display: 'grid',
               gridTemplateColumns: `repeat(${cols}, minmax(0, 1fr))`,
               gap: 12,
             }}
           >
-            {filteredItems.map(({ row, origIndex }) => (
-              <ReviewTaskCard
-                key={row.id}
-                row={row}
-                origIndex={origIndex}
-                project={project}
-                presets={presets}
-                probeMap={probeMap}
-                watermarks={watermarks}
-                tabLayout={tabLayout}
-                reviewTime={reviewTime}
-                reviewPinEnd={reviewPinEnd}
-                stageFrameH={stageFrameH}
-                isActive={row.id === activeRowId}
-                isSelected={selectedSet.has(row.id)}
-                onSelect={handleSelectCard}
-                onToggleCheck={(id, sKey, cKey) => toggleRowSelection(id, sKey, cKey)}
-                onEnterEdit={handleEnterEdit}
-                onShuffleSub={(id) => void quickShuffleSubVideos({ rowId: id, slotKey: null })}
-              />
-            ))}
+            {pageItems.map(({ row, origIndex }) => {
+              const cardNear = !needsObserver || observedVisibleIds.has(row.id) || row.id === activeRowId;
+              return (
+                <ReviewTaskCard
+                  key={row.id}
+                  row={row}
+                  origIndex={origIndex}
+                  resolveProjectStub={resolveProjectStub}
+                  presets={presets}
+                  probeMap={probeMap}
+                  watermarks={watermarks}
+                  tabLayout={tabLayout}
+                  tabGridLayout={tabGridLayout}
+                  tabCanvasRatio={tabCanvasRatio}
+                  tabWidth={tabWidth}
+                  tabHeight={tabHeight}
+                  reviewTime={reviewTime}
+                  reviewPinEnd={reviewPinEnd}
+                  stageFrameH={stageFrameH}
+                  isActive={row.id === activeRowId}
+                  isSelected={selectedSet.has(row.id)}
+                  isVisibleAndActive={isVisible}
+                  isNearViewport={cardNear}
+                  onSelect={handleSelectCard}
+                  onToggleCheck={handleToggleCheck}
+                  onEnterEdit={handleEnterEdit}
+                  onShuffleSub={handleShuffleSub}
+                />
+              );
+            })}
           </div>
         )}
       </div>
 
-      {/* 底部轻提示条 */}
+      {/* 底部状态与分页导航栏 */}
       <div
         style={{
-          height: 26,
-          padding: '0 14px',
+          minHeight: 30,
+          padding: '4px 14px',
           background: '#0a0d1c',
           borderTop: '1px solid #171d3d',
           display: 'flex',
           alignItems: 'center',
           justifyContent: 'space-between',
+          gap: 10,
           fontSize: 10.5,
           color: '#64748b',
           flexShrink: 0,
         }}
       >
         <span>
-          显示 {filteredItems.length} / {rows.length} 个任务 · 单击卡片可在右侧实时改参数 · 双击或点「精修」跳转单屏精准微调
+          {filteredItems.length > 0
+            ? `显示第 ${startIndex + 1}–${endIndex} 项 / 共 ${filteredItems.length} 项`
+            : `共 0 / ${rows.length} 项`}{' '}
+          · 静态帧池低耗渲染 · 切换精修再返回会保留页码与滚动位置
         </span>
-        <span>滚出视口的卡片会自动休眠以节省内存</span>
+
+        {totalPages > 1 ? (
+          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 4 }}>
+            <button
+              type="button"
+              onClick={() => goToPage(safePage - 1)}
+              disabled={safePage <= 0}
+              className="ghost"
+              style={{
+                height: 22,
+                padding: '0 8px',
+                borderRadius: 4,
+                fontSize: 10.5,
+                color: safePage <= 0 ? '#475569' : '#cbd5e1',
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                cursor: safePage <= 0 ? 'default' : 'pointer',
+              }}
+            >
+              上一页
+            </button>
+
+            {pageNumbers.map((p, idx) =>
+              p === 'ellipsis' ? (
+                <span key={`el-${idx}`} style={{ padding: '0 3px', color: '#475569' }}>
+                  ...
+                </span>
+              ) : (
+                <button
+                  key={p}
+                  type="button"
+                  onClick={() => goToPage(p)}
+                  className="ghost"
+                  style={{
+                    minWidth: 22,
+                    height: 22,
+                    padding: '0 6px',
+                    borderRadius: 4,
+                    fontSize: 10.5,
+                    fontWeight: p === safePage ? 700 : 500,
+                    color: p === safePage ? '#e0f2fe' : '#94a3b8',
+                    background: p === safePage ? 'rgba(56, 189, 248, 0.22)' : 'rgba(255, 255, 255, 0.04)',
+                    border:
+                      p === safePage
+                        ? '1px solid rgba(56, 189, 248, 0.45)'
+                        : '1px solid rgba(255, 255, 255, 0.08)',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {p + 1}
+                </button>
+              )
+            )}
+
+            <button
+              type="button"
+              onClick={() => goToPage(safePage + 1)}
+              disabled={safePage >= totalPages - 1}
+              className="ghost"
+              style={{
+                height: 22,
+                padding: '0 8px',
+                borderRadius: 4,
+                fontSize: 10.5,
+                color: safePage >= totalPages - 1 ? '#475569' : '#cbd5e1',
+                background: 'rgba(255, 255, 255, 0.04)',
+                border: '1px solid rgba(255, 255, 255, 0.08)',
+                cursor: safePage >= totalPages - 1 ? 'default' : 'pointer',
+              }}
+            >
+              下一页
+            </button>
+          </div>
+        ) : (
+          <span>双击卡片或点「精修」跳转单屏微调</span>
+        )}
       </div>
     </div>
   );

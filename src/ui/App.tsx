@@ -1,4 +1,4 @@
-import React, { Suspense, lazy, useEffect } from 'react';
+import React, { Suspense, lazy, useEffect, useState } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from './store/index.js';
 import * as api from './api/index.js';
@@ -123,6 +123,14 @@ export default function App() {
       multiPasteData: s.multiPasteData,
     }))
   );
+
+  const [hasOpenedReviewGrid, setHasOpenedReviewGrid] = useState(() => workspaceViewMode === 'grid');
+
+  useEffect(() => {
+    if (workspaceViewMode === 'grid') {
+      setHasOpenedReviewGrid(true);
+    }
+  }, [workspaceViewMode]);
 
   useEffect(() => {
     init();
@@ -395,12 +403,21 @@ export default function App() {
           <LeftTaskSidebar />
         </ErrorBoundary>
 
-        <div style={{ flex: 1, height: '100%', overflow: 'hidden', minWidth: 0, background: '#070a12' }}>
-          {workspaceViewMode === 'grid' ? (
-            <ErrorBoundary fallbackTitle="多卡视觉审核视图异常">
-              <TaskReviewGrid />
-            </ErrorBoundary>
-          ) : (
+        <div style={{ flex: 1, height: '100%', overflow: 'hidden', minWidth: 0, background: '#070a12', position: 'relative' }}>
+          {hasOpenedReviewGrid && (
+            <div
+              style={{
+                display: workspaceViewMode === 'grid' ? 'flex' : 'none',
+                width: '100%',
+                height: '100%',
+              }}
+            >
+              <ErrorBoundary fallbackTitle="多卡视觉审核视图异常">
+                <TaskReviewGrid isVisible={workspaceViewMode === 'grid'} />
+              </ErrorBoundary>
+            </div>
+          )}
+          {workspaceViewMode !== 'grid' && (
             <ErrorBoundary fallbackTitle="视频预览工作台异常">
               <PreviewPanel />
             </ErrorBoundary>

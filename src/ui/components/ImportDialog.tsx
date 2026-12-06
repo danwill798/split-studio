@@ -3,11 +3,12 @@ import * as XLSX from 'xlsx';
 import { useStore } from '../store/index.js';
 import { Row } from '../../shared/types.js';
 import { createEmptyRow } from '../../shared/defaults.js';
-import { cleanTitleFromFilename, hasRawFilenameArtifacts } from '../../shared/naming.js';
+import { cleanTitleFromFilename } from '../../shared/naming.js';
+import { loadImportTitleRule } from '../utils/namingPrefs.js';
 import { X, Upload, FileText, Check } from 'lucide-react';
 
 export const ImportDialog: React.FC = () => {
-  const { dialogs, closeDialog, project, activeTabId, setProject, probePaths } = useStore();
+  const { dialogs, closeDialog, project, settings, activeTabId, setProject, probePaths } = useStore();
 
   const [fileName, setFileName] = useState('');
   const [headers, setHeaders] = useState<string[]>([]);
@@ -79,6 +80,7 @@ export const ImportDialog: React.FC = () => {
 
     const importedRows: Row[] = [];
     const mediaPathsToProbe: string[] = [];
+    const importRule = loadImportTitleRule(settings);
 
     for (const r of rowsData) {
       const newRow = createEmptyRow();
@@ -108,18 +110,12 @@ export const ImportDialog: React.FC = () => {
         if (fieldKey.startsWith('text:')) {
           const slot = fieldKey.slice(5);
           if (slot === '__proto__' || slot === 'constructor' || slot === 'prototype') return;
-          newRow.texts[slot] =
-            slot === 'title' && hasRawFilenameArtifacts(cellVal)
-              ? cleanTitleFromFilename(cellVal) || cellVal
-              : cellVal;
+          newRow.texts[slot] = cellVal;
         } else if (fieldKey === 'longVolume' || fieldKey === 'shortVolume' || fieldKey === 'bgmVolume') {
           const num = parseFloat(cellVal);
           if (!isNaN(num)) (newRow as any)[fieldKey] = num;
         } else {
-          (newRow as any)[fieldKey] =
-            fieldKey === 'exportName' && hasRawFilenameArtifacts(cellVal)
-              ? cleanTitleFromFilename(cellVal) || cellVal
-              : cellVal;
+          (newRow as any)[fieldKey] = cellVal;
         }
 
         if (['longVideo', 'shortIntro', 'shortLoop', 'bgm'].includes(fieldKey)) {
@@ -127,11 +123,10 @@ export const ImportDialog: React.FC = () => {
         }
       });
 
-      if (newRow.longVideo) {
-        const cleanTitle = cleanTitleFromFilename(newRow.longVideo);
+      if (newRow.longVideo && !newRow.texts.title && importRule.enabled) {
+        const cleanTitle = cleanTitleFromFilename(newRow.longVideo, importRule);
         if (cleanTitle) {
-          if (!newRow.exportName) newRow.exportName = cleanTitle;
-          if (!newRow.texts.title) newRow.texts.title = cleanTitle;
+          newRow.texts.title = cleanTitle;
         }
       }
 

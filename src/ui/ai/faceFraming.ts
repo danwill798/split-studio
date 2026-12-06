@@ -1,14 +1,18 @@
 import type { FaceDetector } from '@mediapipe/tasks-vision';
 import {
+  buildFaceSearchRois,
   ComputedFaceFraming,
   computeFaceFraming,
   computeOverlaySafeInsets,
+  DEFAULT_FACE_FRAMING_AXES,
   DEFAULT_FACE_Y_RATIO,
   FACE_FRAMING_PRESETS,
   FACE_Y_RATIO_MAX,
   FACE_Y_RATIO_MIN,
   FaceBox,
+  FaceFramingAxes,
   FaceFramingPreset,
+  mapCropBoxToSource,
   medianFaceBox,
   nudgeFaceFraming,
   RectBox,
@@ -16,8 +20,15 @@ import {
 import { isMediaImage, resolveRow } from '../../shared/resolve.js';
 import { Framing, MediaInfo, Preset, Project, Row } from '../../shared/types.js';
 
-export { DEFAULT_FACE_Y_RATIO, FACE_FRAMING_PRESETS, FACE_Y_RATIO_MAX, FACE_Y_RATIO_MIN, nudgeFaceFraming };
-export type { FaceBox, FaceFramingPreset };
+export {
+  DEFAULT_FACE_FRAMING_AXES,
+  DEFAULT_FACE_Y_RATIO,
+  FACE_FRAMING_PRESETS,
+  FACE_Y_RATIO_MAX,
+  FACE_Y_RATIO_MIN,
+  nudgeFaceFraming,
+};
+export type { FaceBox, FaceFramingAxes, FaceFramingPreset };
 
 export interface FaceDetectionResult {
   hasFace: boolean;
@@ -32,11 +43,44 @@ export interface FaceFramingRunOptions {
   targetYRatio?: number;
   /** 是否自动扣除标题卡遮挡区域再计算脸部位置与缩放（默认 true） */
   avoidTitleCard?: boolean;
+  /** 是否调整水平 X 坐标 */
+  adjustX?: boolean;
+  /** 是否调整垂直 Y 坐标 */
+  adjustY?: boolean;
+  /** 是否调整缩放 zoom */
+  adjustZoom?: boolean;
 }
 
 const PRESET_STORAGE_KEY = 'split_studio_face_framing_preset';
 const Y_RATIO_STORAGE_KEY = 'split_studio_face_framing_y_ratio';
 const AVOID_TITLE_STORAGE_KEY = 'split_studio_face_framing_avoid_title';
+const AXES_STORAGE_KEY = 'split_studio_face_framing_axes';
+
+export function getSavedFaceFramingAxes(): FaceFramingAxes {
+  try {
+    const raw = localStorage.getItem(AXES_STORAGE_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      const next: FaceFramingAxes = {
+        adjustX: parsed?.adjustX !== false,
+        adjustY: parsed?.adjustY !== false,
+        adjustZoom: parsed?.adjustZoom !== false,
+      };
+      if (next.adjustX || next.adjustY || next.adjustZoom) return next;
+    }
+  } catch {}
+  return { ...DEFAULT_FACE_FRAMING_AXES };
+}
+
+export function saveFaceFramingAxes(axes: FaceFramingAxes): void {
+  try {
+    const safe: FaceFramingAxes =
+      axes.adjustX || axes.adjustY || axes.adjustZoom
+        ? { adjustX: Boolean(axes.adjustX), adjustY: Boolean(axes.adjustY), adjustZoom: Boolean(axes.adjustZoom) }
+        : { ...DEFAULT_FACE_FRAMING_AXES };
+    localStorage.setItem(AXES_STORAGE_KEY, JSON.stringify(safe));
+  } catch {}
+}
 
 export function getSavedFaceFramingPreset(): FaceFramingPreset {
   try {
@@ -99,13 +143,13 @@ async function getFaceDetector(): Promise<FaceDetector> {
       return await MpFaceDetector.createFromOptions(vision, {
         baseOptions: { modelAssetPath, delegate: 'GPU' },
         runningMode: 'IMAGE',
-        minDetectionConfidence: 0.45,
+        minDetectionConfidence: 0.3,
       });
     } catch {
       return await MpFaceDetector.createFromOptions(vision, {
         baseOptions: { modelAssetPath, delegate: 'CPU' },
         runningMode: 'IMAGE',
-        minDetectionConfidence: 0.45,
+        minDetectionConfidence: 0.3,
       });
     }
   })().catch((err) => {
@@ -143,6 +187,11 @@ function pickBestFaceBox(
   for (const det of detections) {
     const bb = det.boundingBox;
     if (!bb || bb.width <= 4 || bb.height <= 4) continue;
+    const origW = bb.width * scaleBackX;
+    const origH = bb.height * scaleBackY;
+    if (origW < 10 || origH < 10) continue;
+    const aspect = origW / Math.max(1, origH);
+    if (aspect < 0.4 || aspect > 2.2) continue;
     const conf = det.categories?.[0]?.score ?? 0.8;
     const areaScore = Math.sqrt(bb.width * bb.height) * (0.6 + conf);
     if (areaScore > bestScore) {
@@ -150,8 +199,8 @@ function pickBestFaceBox(
       best = {
         x: bb.originX * scaleBackX,
         y: bb.originY * scaleBackY,
-        width: bb.width * scaleBackX,
-        height: bb.height * scaleBackY,
+        width: origW,
+        height: origH,
         score: conf,
       };
     }
@@ -159,23 +208,54 @@ function pickBestFaceBox(
   return best;
 }
 
-function drawScaledToCanvas(
+function drawCropToCanvas(
   source: CanvasImageSource,
-  srcW: number,
-  srcH: number,
-  maxSide = 384
+  crop: RectBox,
+  maxSide = 512
 ): { canvas: HTMLCanvasElement; scaleX: number; scaleY: number } | null {
-  if (srcW <= 0 || srcH <= 0) return null;
-  const ratio = Math.min(1, maxSide / Math.max(srcW, srcH));
-  const w = Math.max(16, Math.round(srcW * ratio));
-  const h = Math.max(16, Math.round(srcH * ratio));
+  if (crop.w <= 0 || crop.h <= 0) return null;
+  const ratio = Math.min(1, maxSide / Math.max(crop.w, crop.h));
+  const w = Math.max(16, Math.round(crop.w * ratio));
+  const h = Math.max(16, Math.round(crop.h * ratio));
   const canvas = document.createElement('canvas');
   canvas.width = w;
   canvas.height = h;
   const ctx = canvas.getContext('2d', { willReadFrequently: false });
   if (!ctx) return null;
-  ctx.drawImage(source, 0, 0, w, h);
-  return { canvas, scaleX: srcW / w, scaleY: srcH / h };
+  ctx.drawImage(source, crop.x, crop.y, crop.w, crop.h, 0, 0, w, h);
+  return { canvas, scaleX: crop.w / w, scaleY: crop.h / h };
+}
+
+/** 整帧优先检测；若漏检（如 9:16 站姿/远景讲台小脸），自动按上半幅/局部 ROI 多尺度放大再检一次并映射回原坐标 */
+function detectFaceInSourceWithFallback(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  detector: FaceDetector
+): FaceBox | null {
+  const fullCrop: RectBox = { x: 0, y: 0, w: srcW, h: srcH };
+  const fullScaled = drawCropToCanvas(source, fullCrop, 512);
+  if (fullScaled) {
+    try {
+      const out = detector.detect(fullScaled.canvas);
+      const best = pickBestFaceBox(out.detections as any, fullScaled.scaleX, fullScaled.scaleY);
+      if (best) return best;
+    } catch {}
+  }
+
+  for (const roi of buildFaceSearchRois(srcW, srcH)) {
+    const scaled = drawCropToCanvas(source, roi, 512);
+    if (!scaled) continue;
+    try {
+      const out = detector.detect(scaled.canvas);
+      const localBest = pickBestFaceBox(out.detections as any, scaled.scaleX, scaled.scaleY);
+      if (localBest) {
+        return mapCropBoxToSource(roi, localBest);
+      }
+    } catch {}
+  }
+
+  return null;
 }
 
 async function detectFaceInImageUrl(
@@ -189,13 +269,7 @@ async function detectFaceInImageUrl(
       const w = img.naturalWidth || 1;
       const h = img.naturalHeight || 1;
       try {
-        const scaled = drawScaledToCanvas(img, w, h);
-        if (!scaled) {
-          resolve({ hasFace: false, srcW: w, srcH: h });
-          return;
-        }
-        const out = detector.detect(scaled.canvas);
-        const best = pickBestFaceBox(out.detections as any, scaled.scaleX, scaled.scaleY);
+        const best = detectFaceInSourceWithFallback(img, w, h, detector);
         resolve(best ? { hasFace: true, box: best, srcW: w, srcH: h } : { hasFace: false, srcW: w, srcH: h });
       } catch {
         resolve({ hasFace: false, srcW: w, srcH: h });
@@ -207,10 +281,20 @@ async function detectFaceInImageUrl(
 }
 
 async function seekVideoFrame(video: HTMLVideoElement, targetSec: number): Promise<boolean> {
+  const waitFrame = () =>
+    new Promise<void>((r) => {
+      if (typeof requestAnimationFrame === 'function') {
+        requestAnimationFrame(() => r());
+      } else {
+        setTimeout(r, 16);
+      }
+    });
+
   if (Math.abs(video.currentTime - targetSec) < 0.04 && video.readyState >= 2) {
+    await waitFrame();
     return true;
   }
-  return new Promise((resolve) => {
+  const sought = await new Promise<boolean>((resolve) => {
     let done = false;
     const finish = (ok: boolean) => {
       if (done) return;
@@ -220,9 +304,9 @@ async function seekVideoFrame(video: HTMLVideoElement, targetSec: number): Promi
       video.removeEventListener('error', onError);
       resolve(ok);
     };
-    const onSeeked = () => finish(true);
+    const onSeeked = () => finish(video.readyState >= 2);
     const onError = () => finish(false);
-    const timer = setTimeout(() => finish(video.readyState >= 2), 2500);
+    const timer = setTimeout(() => finish(video.readyState >= 2), 3200);
     video.addEventListener('seeked', onSeeked);
     video.addEventListener('error', onError);
     try {
@@ -231,6 +315,8 @@ async function seekVideoFrame(video: HTMLVideoElement, targetSec: number): Promi
       finish(false);
     }
   });
+  if (sought) await waitFrame();
+  return sought;
 }
 
 async function detectFaceInVideoUrl(
@@ -275,22 +361,32 @@ async function detectFaceInVideoUrl(
     const segEnd =
       trimEnd && trimEnd > segStart + 0.15 ? Math.min(rawDur - 0.08, trimEnd) : Math.max(segStart + 0.1, rawDur - 0.08);
     const span = Math.max(0.1, segEnd - segStart);
-    const samples =
+    const primarySamples =
       span <= 0.6
         ? [segStart + span * 0.5]
-        : [segStart + span * 0.2, segStart + span * 0.5, segStart + span * 0.8];
+        : [
+            segStart + Math.min(2, span * 0.08),
+            segStart + span * 0.35,
+            segStart + span * 0.72,
+          ];
 
     const boxes: FaceBox[] = [];
-    for (const t of samples) {
+    for (const t of primarySamples) {
       const ok = await seekVideoFrame(video, t);
       if (!ok) continue;
-      const scaled = drawScaledToCanvas(video, srcW, srcH);
-      if (!scaled) continue;
-      try {
-        const out = detector.detect(scaled.canvas);
-        const best = pickBestFaceBox(out.detections as any, scaled.scaleX, scaled.scaleY);
+      const best = detectFaceInSourceWithFallback(video, srcW, srcH, detector);
+      if (best) boxes.push(best);
+    }
+
+    // 兜底补采：若前 3 帧恰好都在低头/过场未检出，再补测 2 个时间点
+    if (boxes.length === 0 && span > 0.8) {
+      const backupSamples = [segStart + Math.min(0.4, span * 0.02), segStart + span * 0.52];
+      for (const t of backupSamples) {
+        const ok = await seekVideoFrame(video, t);
+        if (!ok) continue;
+        const best = detectFaceInSourceWithFallback(video, srcW, srcH, detector);
         if (best) boxes.push(best);
-      } catch {}
+      }
     }
 
     const med = medianFaceBox(boxes);
@@ -322,7 +418,8 @@ export async function detectFaceInMedia(
     ? await detectFaceInImageUrl(url, detector)
     : await detectFaceInVideoUrl(url, detector, options?.trimStart, options?.trimEnd);
 
-  if (res.srcW > 0 && res.srcH > 0) {
+  // 只缓存成功检出人脸的结果；未检出不写死缓存，避免偶发解码超时导致重试永远跳过
+  if (res.hasFace && res.srcW > 0 && res.srcH > 0) {
     mediaFaceCache.set(cacheKey, res);
   }
   return res;
@@ -449,6 +546,10 @@ export async function detectSlotFaceFraming(
   const activePreset = opts.preset || getSavedFaceFramingPreset();
   const targetYRatio = opts.targetYRatio ?? getSavedFaceTargetYRatio();
   const avoidTitleCard = opts.avoidTitleCard ?? getSavedFaceAvoidTitle();
+  const savedAxes = getSavedFaceFramingAxes();
+  const adjustX = opts.adjustX ?? savedAxes.adjustX;
+  const adjustY = opts.adjustY ?? savedAxes.adjustY;
+  const adjustZoom = opts.adjustZoom ?? savedAxes.adjustZoom;
 
   let spec;
   try {
@@ -474,6 +575,14 @@ export async function detectSlotFaceFraming(
     ? computeOverlaySafeInsets({ x: geom.x, y: geom.y, w: geom.w, h: geom.h }, extractTitleOverlayRects(spec))
     : { top: 0, bottom: 0 };
 
+  const currentFraming = row[fields.framing] as Framing | undefined;
+  const defRaw = target === 'long' ? project.defaults?.longFraming : project.defaults?.shortFraming;
+  const defaultFraming = {
+    focusX: defRaw?.focusX ?? 50,
+    focusY: defRaw?.focusY ?? 50,
+    zoom: defRaw?.zoom ?? 1,
+  };
+
   const srcW = det.srcW || geom.fallbackW;
   const srcH = det.srcH || geom.fallbackH;
   const framing = computeFaceFraming(
@@ -485,6 +594,11 @@ export async function detectSlotFaceFraming(
       targetYRatio,
       safeTopPx: insets.top,
       safeBottomPx: insets.bottom,
+      adjustX,
+      adjustY,
+      adjustZoom,
+      currentFraming,
+      defaultFraming,
     }
   );
   return { ok: true, framing, status: 'ok' };

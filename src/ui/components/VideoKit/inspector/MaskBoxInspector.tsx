@@ -217,7 +217,7 @@ export const MaskBoxInspector: React.FC<MaskBoxInspectorProps> = ({
   }) => {
     const nextEnabled = patch.enabled ?? boxGlowEnabled;
     if (!nextEnabled) {
-      onUpdate({ boxShadows: undefined });
+      onUpdate({ boxShadows: undefined, shadow: undefined });
       return;
     }
     const hex = patch.hex ?? boxGlowColor;

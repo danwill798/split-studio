@@ -1,5 +1,7 @@
-import { Row, Layer, TextCardLayer, WaCardLayer } from './types.js';
+import { Row, Layer, Preset, TextCardLayer, WaCardLayer } from './types.js';
 import { cleanTitleFromFilename } from './naming.js';
+import { getRowLayers } from './row-layers.js';
+import { resolveWaContent } from './wa-card.js';
 
 export type FindReplaceTargetField = 'all' | 'invite' | 'title' | 'exportName' | 'media';
 export type FindReplaceTargetRows = 'all' | 'selected';
@@ -62,8 +64,11 @@ export function buildSearchRegex(options: FindReplaceOptions): RegExp | null {
   return new RegExp(finalPattern, flags);
 }
 
+const RICH_TAG_SEGMENT_RE =
+  /(\[\/?(?:color|c|bg|mark|size|icon|b|i|u|s)(?:=[^\]]*)?\]|<\/?c(?:\s+[^>]*)?>)/gi;
+
 /**
- * 在文本中查找并替换所有匹配项
+ * 在文本中查找并替换所有匹配项（跳过 BBCode / HTML 富文本标签本身，仅替换可见文字片段）
  */
 export function replaceInString(
   text: string,
@@ -71,16 +76,84 @@ export function replaceInString(
   replacement: string
 ): { replaced: string; hasMatch: boolean; count: number } {
   if (!text) return { replaced: text, hasMatch: false, count: 0 };
-  let matchCount = 0;
-  // 重置正则 lastIndex
-  regex.lastIndex = 0;
-  const matches = text.match(regex);
-  if (matches) {
-    matchCount = matches.length;
+  if (!/[\[<]/.test(text)) {
+    let matchCount = 0;
+    regex.lastIndex = 0;
+    const matches = text.match(regex);
+    if (matches) matchCount = matches.length;
+    regex.lastIndex = 0;
+    const replaced = text.replace(regex, replacement);
+    return { replaced, hasMatch: matchCount > 0, count: matchCount };
   }
-  regex.lastIndex = 0;
-  const replaced = text.replace(regex, replacement);
-  return { replaced, hasMatch: matchCount > 0, count: matchCount };
+
+  let totalCount = 0;
+  const parts = text.split(RICH_TAG_SEGMENT_RE);
+  const rebuilt = parts
+    .map((part, idx) => {
+      // 奇数下标为标签本身，原样保留不破坏
+      if (idx % 2 === 1 || !part) return part;
+      regex.lastIndex = 0;
+      const matches = part.match(regex);
+      if (matches) totalCount += matches.length;
+      regex.lastIndex = 0;
+      return part.replace(regex, replacement);
+    })
+    .join('');
+
+  return { replaced: rebuilt, hasMatch: totalCount > 0, count: totalCount };
+}
+
+function resolveEffectiveLayersForFind(
+  row: Row,
+  presets?: Preset[],
+  defaultPresetId?: string
+): { layers: Layer[]; fromPreset: boolean } {
+  if (Array.isArray(row.customLayers)) {
+    return { layers: row.customLayers, fromPreset: false };
+  }
+  if (!presets || presets.length === 0) {
+    return { layers: [], fromPreset: false };
+  }
+  const pid = row.presetId || defaultPresetId;
+  const preset = (pid ? presets.find((p) => p.id === pid) : undefined) || presets[0];
+  return {
+    layers: getRowLayers(row, preset?.layers),
+    fromPreset: true,
+  };
+}
+
+function shouldCheckLayerDefaultText(
+  textCard: TextCardLayer | WaCardLayer,
+  row: Row,
+  options: FindReplaceOptions
+): boolean {
+  if (!textCard.defaultText) return false;
+  // 若图层未锁定且行槽位已有显式值：
+  // - 普通 textCard：整段走 row.texts[slot]
+  // - waCard：当 row.texts[slot] 里只有号码行没有文案行时，resolveWaContent 仍显示 defaultText！
+  const slotVal = !textCard.fixedText && textCard.slot ? row.texts?.[textCard.slot] : '';
+  let defaultIsEffective = Boolean(textCard.fixedText) || !slotVal || !String(slotVal).trim();
+  if (!defaultIsEffective && textCard.type === 'waCard' && slotVal) {
+    const resolved = resolveWaContent(textCard, String(slotVal));
+    if (resolved.body === (textCard.defaultText || '').trim()) {
+      defaultIsEffective = true;
+    }
+  }
+  if (!defaultIsEffective) return false;
+
+  const isTitleSlot = textCard.slot === 'title' || (textCard.name || '').includes('标题');
+  const isInviteSlot = textCard.slot === 'invite' || (textCard.name || '').includes('邀约');
+
+  if (options.targetField === 'all') return true;
+  if (options.targetField === 'title') return isTitleSlot;
+  if (options.targetField === 'invite') {
+    // 号码/邀约检索模式下：除标题槽位外，也穿透所有普通文字图层（如「文本图层 4」里写的手机号）
+    if (isInviteSlot) return true;
+    const isPhoneLikeQuery =
+      Boolean(options.fuzzyPhone) && options.query.replace(/[^\d]/g, '').length >= 3;
+    return !isTitleSlot || isPhoneLikeQuery;
+  }
+  return false;
 }
 
 /**
@@ -89,7 +162,9 @@ export function replaceInString(
 export function previewFindMatches(
   rows: Row[],
   options: FindReplaceOptions,
-  selectedRowIds: string[] = []
+  selectedRowIds: string[] = [],
+  presets?: Preset[],
+  defaultPresetId?: string
 ): MatchOccurrence[] {
   const regex = buildSearchRegex(options);
   if (!regex) return [];
@@ -181,11 +256,17 @@ export function previewFindMatches(
       }
     }
 
-    // 5. 穿透检查独立自定义图层 (customLayers) 内置的 WhatsApp 卡片号码与默认文本
-    if (row.customLayers && row.customLayers.length > 0) {
-      row.customLayers.forEach((layer: Layer) => {
+    // 5. 穿透检查图层（支持独立 customLayers 与尚未独立化的模板层）内置的 WA 卡片号码与文本
+    const { layers: effectiveLayers, fromPreset } = resolveEffectiveLayersForFind(
+      row,
+      presets,
+      defaultPresetId
+    );
+    if (effectiveLayers.length > 0) {
+      effectiveLayers.forEach((layer: Layer) => {
         if (layer.type === 'textCard' || layer.type === 'waCard') {
           const textCard = layer as TextCardLayer | WaCardLayer;
+          const presetTag = fromPreset ? ' · 模板层' : '';
 
           // 穿透检查 WA 邀约卡号码 (关键功能点：只换手机号时彻底更新图层内部数据)
           if (
@@ -199,7 +280,7 @@ export function previewFindMatches(
                 rowId: row.id,
                 rowIndex,
                 fieldKey: `layer:${layer.id}:phones`,
-                fieldLabel: `📇 邀约卡号码 [${layer.name || 'WA邀约卡'}]`,
+                fieldLabel: `📇 邀约卡号码 [${layer.name || 'WA邀约卡'}${presetTag}]`,
                 oldValue: layer.phones,
                 newValue: replaced,
                 matchedSnippet: `${layer.phones.replace(/\n/g, ' / ')}  ➔  ${replaced.replace(/\n/g, ' / ')}`,
@@ -207,33 +288,23 @@ export function previewFindMatches(
             }
           }
 
-          // 穿透检查固定文案 defaultText
-          if (textCard.fixedText && textCard.defaultText) {
-            const isInviteSlot = textCard.slot === 'invite' || textCard.name.includes('邀约');
-            const isTitleSlot = textCard.slot === 'title' || textCard.name.includes('标题');
-
-            const shouldCheck =
-              options.targetField === 'all' ||
-              (options.targetField === 'invite' && isInviteSlot) ||
-              (options.targetField === 'title' && isTitleSlot);
-
-            if (shouldCheck) {
-              const { replaced, hasMatch } = replaceInString(
-                textCard.defaultText,
-                regex,
-                options.replacement
-              );
-              if (hasMatch) {
-                results.push({
-                  rowId: row.id,
-                  rowIndex,
-                  fieldKey: `layer:${layer.id}:text`,
-                  fieldLabel: `📇 图层固定文案 [${layer.name || '文本'}]`,
-                  oldValue: textCard.defaultText,
-                  newValue: replaced,
-                  matchedSnippet: `${textCard.defaultText}  ➔  ${replaced}`,
-                });
-              }
+          // 穿透检查固定文案或生效中的 defaultText（含普通文本图层里的手机号）
+          if (shouldCheckLayerDefaultText(textCard, row, options)) {
+            const { replaced, hasMatch } = replaceInString(
+              textCard.defaultText,
+              regex,
+              options.replacement
+            );
+            if (hasMatch) {
+              results.push({
+                rowId: row.id,
+                rowIndex,
+                fieldKey: `layer:${layer.id}:text`,
+                fieldLabel: `📇 图层文案 [${layer.name || '文本'}${presetTag}]`,
+                oldValue: textCard.defaultText,
+                newValue: replaced,
+                matchedSnippet: `${textCard.defaultText}  ➔  ${replaced}`,
+              });
             }
           }
         }
@@ -283,7 +354,9 @@ export function previewFindMatches(
 export function executeFindReplace(
   rows: Row[],
   options: FindReplaceOptions,
-  selectedRowIds: string[] = []
+  selectedRowIds: string[] = [],
+  presets?: Preset[],
+  defaultPresetId?: string
 ): { updatedRows: Row[]; count: number; affectedRows: number } {
   const regex = buildSearchRegex(options);
   if (!regex) return { updatedRows: rows, count: 0, affectedRows: 0 };
@@ -347,10 +420,16 @@ export function executeFindReplace(
       }
     }
 
-    // 5. 穿透替换自定义图层内部的 WhatsApp 卡片号码与固定文本
-    if (newCustomLayers && newCustomLayers.length > 0) {
+    // 5. 穿透替换图层内部的 WA 卡片号码与文本（若命中模板层则自动深拷贝落盘到该行 customLayers，不污染原预设）
+    const { layers: effectiveLayers } = resolveEffectiveLayersForFind(
+      row,
+      presets,
+      defaultPresetId
+    );
+    if (effectiveLayers.length > 0) {
       let layersChanged = false;
-      const mappedLayers = newCustomLayers.map((layer) => {
+      const mappedLayers = effectiveLayers.map((rawLayer) => {
+        const layer = structuredClone(rawLayer);
         if (layer.type !== 'textCard' && layer.type !== 'waCard') return layer;
         const textCard = layer as TextCardLayer | WaCardLayer;
         let layerModified = false;
@@ -370,26 +449,17 @@ export function executeFindReplace(
           }
         }
 
-        // 替换固定文案 defaultText
-        if (textCard.fixedText && updatedDefaultText) {
-          const isInviteSlot = textCard.slot === 'invite' || textCard.name.includes('邀约');
-          const isTitleSlot = textCard.slot === 'title' || textCard.name.includes('标题');
-          const shouldCheck =
-            options.targetField === 'all' ||
-            (options.targetField === 'invite' && isInviteSlot) ||
-            (options.targetField === 'title' && isTitleSlot);
-
-          if (shouldCheck) {
-            const { replaced, count } = replaceInString(
-              updatedDefaultText,
-              regex,
-              options.replacement
-            );
-            if (count > 0) {
-              updatedDefaultText = replaced;
-              totalMatchCount += count;
-              layerModified = true;
-            }
+        // 替换固定文案或生效中的 defaultText（含普通文本图层里的手机号）
+        if (shouldCheckLayerDefaultText(textCard, row, options)) {
+          const { replaced, count } = replaceInString(
+            updatedDefaultText,
+            regex,
+            options.replacement
+          );
+          if (count > 0) {
+            updatedDefaultText = replaced;
+            totalMatchCount += count;
+            layerModified = true;
           }
         }
 

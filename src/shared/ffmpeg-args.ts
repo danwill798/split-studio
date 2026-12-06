@@ -4,6 +4,7 @@ import { isImagePath } from './resolve.js';
 import { getEnhanceFfmpegFilter } from './video-enhance.js';
 import { isVideoMediaPath, isGifMediaPath, isStaticImageMediaPath } from './media-layer.js';
 import { buildStageFfmpegExprs, StageSegmentSpec } from './stage-segments.js';
+import { buildFfmpegLayerAnimSpec } from './layer-anim.js';
 
 import { loopRange, shouldPingPong } from './loop-mode.js';
 export { shouldPingPong, PINGPONG_MAX_SNIPPET_SEC } from './loop-mode.js';
@@ -83,6 +84,59 @@ export interface FfmpegBuildOptions {
   hwDecode?: boolean; // 是否对非透明主/副视频输入启用 CUDA 硬件解码 (-hwaccel cuda)
   /** 是否允许在 h264_nvenc 下启用 -b_ref_mode middle（默认 true；老款 GTX 10 系 Pascal 显卡传 false 自动省略） */
   nvencBRef?: boolean;
+  /** 可选导出体积上限（单位 MB，例如 128 表示确保导出 MP4 严格控制在 128MB 以内） */
+  maxFileSizeMB?: number | null;
+}
+
+export interface FileSizeBitrateCap {
+  applied: boolean;
+  videoTargetKbps: number | null;
+  videoMaxRateKbps: number;
+  videoBufsizeKbps: number;
+  audioKbps: number;
+}
+
+/**
+ * 根据目标时长与体积上限（如 128MB）计算动态视频/音频码率上限。
+ * 预留 6% 容器封装与 VBR 波动安全余量，确保成片严格小于 maxFileSizeMB；
+ * 短视频在默认画质档下本就不会超标时返回 applied=false，不损失画质。
+ */
+export function computeBitrateCapForMaxSizeMB(
+  durationSec: number,
+  maxFileSizeMB: number | null | undefined,
+  defaultMaxRateKbps: number,
+  defaultAudioKbps: number
+): FileSizeBitrateCap | null {
+  if (typeof maxFileSizeMB !== 'number' || !Number.isFinite(maxFileSizeMB) || maxFileSizeMB <= 0) {
+    return null;
+  }
+  const safeDuration = Math.max(1, durationSec);
+  // 预留 6% 封装与波动安全余量（128MB -> 目标约 120.3 MiB / 126.2 MB），严格控制在上限以内
+  const safeBytes = maxFileSizeMB * 1024 * 1024 * 0.94;
+  const totalBudgetKbps = (safeBytes * 8) / (safeDuration * 1000);
+  const audioKbps =
+    totalBudgetKbps < 600
+      ? Math.min(defaultAudioKbps, 96)
+      : totalBudgetKbps < 1200
+      ? Math.min(defaultAudioKbps, 128)
+      : defaultAudioKbps;
+  const videoMaxRateKbps = Math.max(300, Math.floor(totalBudgetKbps - audioKbps));
+  if (videoMaxRateKbps >= defaultMaxRateKbps) {
+    return {
+      applied: false,
+      videoTargetKbps: null,
+      videoMaxRateKbps: defaultMaxRateKbps,
+      videoBufsizeKbps: defaultMaxRateKbps * 2,
+      audioKbps: defaultAudioKbps,
+    };
+  }
+  return {
+    applied: true,
+    videoTargetKbps: Math.max(280, Math.floor(videoMaxRateKbps * 0.92)),
+    videoMaxRateKbps,
+    videoBufsizeKbps: Math.max(600, Math.round(videoMaxRateKbps * 1.5)),
+    audioKbps,
+  };
 }
 
 export function buildFfmpegArgs(
@@ -1540,31 +1594,65 @@ export function buildFfmpegArgs(
     const end = Number(layer.end.toFixed(3));
     const opacity = Number((layer.opacity ?? 1).toFixed(2));
 
-    const hasFadeIn = layer.fadeIn > 0;
-    // 仅当图层在视频中途提前消失 (end < T - 0.05) 时才执行淡出；若一直显示到片尾则无需在最后一刻淡出，从而可直接复用静态尾帧
-    const hasFadeOut = layer.fadeOut > 0 && end < T - 0.05;
+    const isFullFrame = layer.type === 'textCard' || layer.type === 'waCard';
+    let posX = isFullFrame ? 0 : Math.round(layer.x);
+    let posY = isFullFrame ? 0 : Math.round(layer.y);
+    let mediaBoundW = Math.round(layer.w);
+    let mediaBoundH = Math.round(layer.h);
+    if (layer.type === 'media' && layer.rotation && layer.rotation % 360 !== 0 && layer.w > 0 && layer.h > 0) {
+      const w0 = Math.round(layer.w);
+      const h0 = Math.round(layer.h);
+      const rad = ((layer.rotation % 360) * Math.PI) / 180;
+      const cos = Math.abs(Math.cos(rad));
+      const sin = Math.abs(Math.sin(rad));
+      const rotW = w0 * cos + h0 * sin;
+      const rotH = w0 * sin + h0 * cos;
+      mediaBoundW = Math.round(rotW);
+      mediaBoundH = Math.round(rotH);
+      posX = Math.round(layer.x + (layer.w - rotW) / 2);
+      posY = Math.round(layer.y + (layer.h - rotH) / 2);
+    }
+
+    const animSpec = buildFfmpegLayerAnimSpec({
+      layer,
+      start,
+      end,
+      videoDuration: T,
+      canvasW: W,
+      canvasH: H,
+      isFullFrame,
+      posX,
+      posY,
+      origW: isFullFrame ? W : mediaBoundW,
+      origH: isFullFrame ? H : mediaBoundH,
+      centerX: Math.round(layer.x + layer.w / 2),
+      centerY: Math.round(layer.y + layer.h / 2),
+    });
+
+    const hasFadeIn = animSpec.effectiveFadeIn > 0;
+    // 传统 fadeOut 仅在视频中途消失 (end < T - 0.05) 时执行；显式出场动画即使到片尾也会按时长退场
+    const hasFadeOut =
+      animSpec.effectiveFadeOut > 0 && (animSpec.runFadeOutAtVideoEnd || end < T - 0.05);
 
     const fadeFilters: string[] = [];
     if (opacity < 1) {
       fadeFilters.push(`colorchannelmixer=aa=${opacity}`);
     }
     if (hasFadeIn) {
-      const fi = Number(layer.fadeIn.toFixed(3));
+      const fi = Number(animSpec.effectiveFadeIn.toFixed(3));
       fadeFilters.push(`fade=t=in:st=${start}:d=${fi}:alpha=1`);
     }
     if (hasFadeOut) {
-      const fo = Number(layer.fadeOut.toFixed(3));
+      const fo = Number(animSpec.effectiveFadeOut.toFixed(3));
       const fadeStart = Number(Math.max(start, end - fo).toFixed(3));
       fadeFilters.push(`fade=t=out:st=${fadeStart}:d=${fo}:alpha=1`);
     }
 
-    // 优化静态图层流时长：
-    // - 若图层在视频结束前隐藏 (end < T，如仅前 6~8 秒显示的标题卡)，流只需生成到 end 秒即可，无需空跑整条视频；
-    // - 若图层无中途淡出 (!hasFadeOut)，在淡入完成后画面即完全静止，由 overlay 默认 eof_action=repeat 在内存复用尾帧。
+    // 优化静态图层流时长：无中途退场/无动态出场缩放时提前冻结，由 overlay eof_action=repeat 复用尾帧
     const activeDur =
-      hasFadeOut
+      hasFadeOut || animSpec.hasExitAnim
         ? Number(Math.min(T, Math.max(0.1, end)).toFixed(3))
-        : Number(Math.min(T, end, Math.max(0.1, start + Math.max(0, layer.fadeIn) + 0.1)).toFixed(3));
+        : Number(Math.min(T, end, Math.max(0.1, start + Math.max(0, animSpec.effectiveFadeIn) + 0.1)).toFixed(3));
 
     const extraFilters: string[] = [];
     if (layer.type === 'textCard' || layer.type === 'waCard') {
@@ -1603,18 +1691,24 @@ export function buildFfmpegArgs(
       }
     }
     const fadeStr = fadeFilters.length > 0 ? `,${fadeFilters.join(',')}` : '';
+    const animScaleStr = animSpec.scaleFilter ? `,${animSpec.scaleFilter}` : '';
     const preFilters = extraFilters.length > 0 ? `${extraFilters.join(',')},` : '';
-    filterChains.push(`[${inputIdx}:v]${preFilters}format=rgba${fadeStr}${tag}`);
+    filterChains.push(`[${inputIdx}:v]${preFilters}format=rgba${fadeStr}${animScaleStr}${tag}`);
 
-    // 若文字卡开启了磨砂模糊 (backdropBlur)，由于离线透明 PNG 无法直接对底层视频执行 CSS backdrop-filter，
-    // 这里在 FFmpeg 滤镜链中对卡片矩形区域执行实时 crop + boxblur + overlay 磨砂打底
-    if (
-      layer.type === 'textCard' &&
-      layer.boxEnabled !== false &&
-      (layer.bgOpacity ?? 0.85) > 0 &&
-      layer.backdropBlur?.enabled &&
-      (layer.backdropBlur.amount ?? 0) > 0
-    ) {
+    // 若文字卡或邀约卡开启了磨砂模糊 (backdropBlur)，在 FFmpeg 滤镜链中对卡片矩形区域执行实时 crop + boxblur + overlay 磨砂打底
+    const hasBackdropBlur =
+      (layer.type === 'textCard' &&
+        layer.boxEnabled !== false &&
+        (layer.bgOpacity ?? 0.85) > 0 &&
+        layer.backdropBlur?.enabled &&
+        (layer.backdropBlur.amount ?? 0) > 0) ||
+      (layer.type === 'waCard' &&
+        layer.variant !== 'dual-pill' &&
+        layer.boxEnabled !== false &&
+        (layer.bgOpacity ?? 1) > 0 &&
+        layer.backdropBlur?.enabled &&
+        (layer.backdropBlur.amount ?? 0) > 0);
+    if (hasBackdropBlur && layer.backdropBlur) {
       const bx = Math.max(0, Math.min(W - 8, Math.round(layer.x)));
       const by = Math.max(0, Math.min(H - 8, Math.round(layer.y)));
       const bw = Math.max(8, Math.min(W - bx, Math.round(layer.w)));
@@ -1630,24 +1724,8 @@ export function buildFfmpegArgs(
       currentBase = blurBase;
     }
 
-    // 文字卡 PNG 为整帧画布（已在 PNG 内按 x/y 定位），从 0:0 叠加；媒体素材按自身坐标叠加
-    // 强制加入 eof_action=repeat，即使素材流早于底层视频结束，尾帧在内存常驻复用，绝不产生 EOF 竞态
-    const isFullFrame = layer.type === 'textCard' || layer.type === 'waCard';
-    let posX = isFullFrame ? 0 : Math.round(layer.x);
-    let posY = isFullFrame ? 0 : Math.round(layer.y);
-    if (layer.type === 'media' && layer.rotation && layer.rotation % 360 !== 0 && layer.w > 0 && layer.h > 0) {
-      const w0 = Math.round(layer.w);
-      const h0 = Math.round(layer.h);
-      const rad = ((layer.rotation % 360) * Math.PI) / 180;
-      const cos = Math.abs(Math.cos(rad));
-      const sin = Math.abs(Math.sin(rad));
-      const rotW = w0 * cos + h0 * sin;
-      const rotH = w0 * sin + h0 * cos;
-      posX = Math.round(layer.x + (layer.w - rotW) / 2);
-      posY = Math.round(layer.y + (layer.h - rotH) / 2);
-    }
     filterChains.push(
-      `${currentBase}${tag}overlay=x=${posX}:y=${posY}:eof_action=repeat:enable='between(t,${start},${end})'${nextBase}`
+      `${currentBase}${tag}overlay=x=${animSpec.xExpr}:y=${animSpec.yExpr}:eof_action=repeat:enable='between(t,${start},${end})'${nextBase}`
     );
     currentBase = nextBase;
   }
@@ -2010,6 +2088,30 @@ export function buildFfmpegArgs(
     args.push('-threads', String(options.threads));
   }
 
+  const defaultMaxRateKbps = quality === 'ultra' ? 28000 : quality === 'fast' ? 12000 : 18000;
+  const defaultAudioKbps = quality === 'ultra' ? 256 : quality === 'fast' ? 160 : 192;
+  const sizeCap = computeBitrateCapForMaxSizeMB(
+    T,
+    options.maxFileSizeMB,
+    defaultMaxRateKbps,
+    defaultAudioKbps
+  );
+  const maxRateArg = sizeCap?.applied
+    ? `${sizeCap.videoMaxRateKbps}k`
+    : quality === 'ultra'
+    ? '28M'
+    : quality === 'fast'
+    ? '12M'
+    : '18M';
+  const bufSizeArg = sizeCap?.applied
+    ? `${sizeCap.videoBufsizeKbps}k`
+    : quality === 'ultra'
+    ? '56M'
+    : quality === 'fast'
+    ? '24M'
+    : '36M';
+  const nvencBvArg = sizeCap?.applied && sizeCap.videoTargetKbps ? `${sizeCap.videoTargetKbps}k` : '0';
+
   if (encoder === 'h264_nvenc') {
     const allowBRef = options.nvencBRef !== false;
     if (quality === 'ultra') {
@@ -2019,9 +2121,9 @@ export function buildFfmpegArgs(
         '-tune', 'hq',
         '-rc', 'vbr',
         '-cq', '16',
-        '-b:v', '0',
-        '-maxrate', '28M',
-        '-bufsize', '56M',
+        '-b:v', nvencBvArg,
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg,
         '-g', '60',
         '-rc-lookahead', '32',
         '-multipass', 'fullres',
@@ -2039,9 +2141,9 @@ export function buildFfmpegArgs(
         '-tune', 'hq',
         '-rc', 'vbr',
         '-cq', '21',
-        '-b:v', '0',
-        '-maxrate', '12M',
-        '-bufsize', '24M',
+        '-b:v', nvencBvArg,
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg,
         '-g', '60',
         '-rc-lookahead', '16',
         '-multipass', 'qres',
@@ -2058,9 +2160,9 @@ export function buildFfmpegArgs(
         '-tune', 'hq',
         '-rc', 'vbr',
         '-cq', '19',
-        '-b:v', '0',
-        '-maxrate', '18M',
-        '-bufsize', '36M',
+        '-b:v', nvencBvArg,
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg,
         '-g', '60',
         '-rc-lookahead', '24',
         '-multipass', 'qres',
@@ -2074,13 +2176,13 @@ export function buildFfmpegArgs(
     }
   } else if (encoder === 'h264_videotoolbox') {
     const vtQuality = quality === 'ultra' ? '72' : quality === 'fast' ? '58' : '65';
-    const vtMaxrate = quality === 'ultra' ? '28M' : quality === 'fast' ? '12M' : '18M';
-    const vtBufsize = quality === 'ultra' ? '56M' : quality === 'fast' ? '24M' : '36M';
+    const vtBvArgs = sizeCap?.applied && sizeCap.videoTargetKbps ? ['-b:v', `${sizeCap.videoTargetKbps}k`] : [];
     args.push(
       '-c:v', 'h264_videotoolbox',
       '-q:v', vtQuality,
-      '-maxrate', vtMaxrate,
-      '-bufsize', vtBufsize,
+      ...vtBvArgs,
+      '-maxrate', maxRateArg,
+      '-bufsize', bufSizeArg,
       '-g', '60',
       '-profile:v', 'high',
       '-pix_fmt', 'yuv420p'
@@ -2091,8 +2193,8 @@ export function buildFfmpegArgs(
         '-c:v', 'libx264',
         '-preset', 'medium',
         '-crf', '17',
-        '-maxrate', '28M',
-        '-bufsize', '56M',
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg,
         '-g', '60',
         '-keyint_min', '30',
         '-profile:v', 'high',
@@ -2103,8 +2205,8 @@ export function buildFfmpegArgs(
         '-c:v', 'libx264',
         '-preset', 'veryfast',
         '-crf', '21',
-        '-maxrate', '12M',
-        '-bufsize', '24M',
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg,
         '-g', '60',
         '-keyint_min', '30',
         '-profile:v', 'high',
@@ -2115,8 +2217,8 @@ export function buildFfmpegArgs(
         '-c:v', 'libx264',
         '-preset', 'faster',
         '-crf', '19',
-        '-maxrate', '18M',
-        '-bufsize', '36M',
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg,
         '-g', '60',
         '-keyint_min', '30',
         '-profile:v', 'high',
@@ -2125,7 +2227,7 @@ export function buildFfmpegArgs(
     }
   }
 
-  const audioBitrate = quality === 'ultra' ? '256k' : quality === 'fast' ? '160k' : '192k';
+  const audioBitrate = `${sizeCap?.applied ? sizeCap.audioKbps : defaultAudioKbps}k`;
 
   args.push(
     '-c:a', 'aac',

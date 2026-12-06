@@ -19,47 +19,39 @@ import {
   WA_PILL_THEMES,
 } from './wa-card.js';
 
-/** 官方预设库 6 大风格系列（二级树形分类唯一数据源） */
+/** 官方预设库 5 大克制实用风格系列（去花哨渐变、去全员胶囊，二级树形分类唯一数据源） */
 export const BUILTIN_STYLE_GROUPS: PresetStyleGroupMeta[] = [
   {
     id: 'solid-border',
-    label: '经典纯色与边框',
-    shortLabel: '纯色边框',
+    label: '经典纯色与三明治',
+    shortLabel: '纯色三明治',
     icon: '🎨',
     accent: '#38bdf8',
-    description: '高对比纯色稳妥款、双金线通栏与精致渐变描边框',
-  },
-  {
-    id: 'gradient',
-    label: '流光渐变主力',
-    shortLabel: '流光渐变',
-    icon: '🌈',
-    accent: '#fb923c',
-    description: '高饱和多段渐变封面，信息流强抓眼起号主力',
+    description: '高对比纯色封面，搭配三明治通栏、单卡与精致立体胶囊',
   },
   {
     id: 'viral-nobox',
-    label: '爆款无框与羽化',
+    label: '无框大字与柔光羽化',
     shortLabel: '无框羽化',
-    icon: '🔥',
+    icon: '🎬',
     accent: '#f87171',
-    description: '电影暗幕羽化、粗描边无框大字与欧美突发预警角标',
+    description: '暗幕柔光羽化、白雾双向羽化与无框大字，搭配简洁单卡',
   },
   {
     id: 'editorial-luxury',
-    label: '杂志衬线与高奢',
-    shortLabel: '杂志高奢',
-    icon: '👑',
+    label: '书卷衬线与黑金',
+    shortLabel: '书卷黑金',
+    icon: '📖',
     accent: '#fbbf24',
-    description: '纽约客羊皮纸、罗马鎏金黑金、勃艮第丝绒与书卷象牙',
+    description: '暖羊皮纸、奶油象牙、勃艮第酒红与沉稳黑金衬线排版',
   },
   {
     id: 'glass-clean',
-    label: '毛玻璃与清透白卡',
-    shortLabel: '毛玻璃白卡',
+    label: '清透白卡与轻磨砂',
+    shortLabel: '清透白卡',
     icon: '🧊',
     accent: '#7dd3fc',
-    description: 'iOS 液态毛玻璃、不对称切角左饰条与极简清透白卡',
+    description: '极简纯白微边框、左饰条白卡与克制暗底轻磨砂',
   },
   {
     id: 'inline-strip',
@@ -67,7 +59,7 @@ export const BUILTIN_STYLE_GROUPS: PresetStyleGroupMeta[] = [
     shortLabel: '连体条块',
     icon: '✨',
     accent: '#34d399',
-    description: '零外框逐行连体贴纸条，贴近 TikTok / Reels 原生爆款质感',
+    description: '零外框逐行连体贴纸条，贴近 Reels / TikTok 原生高转化质感',
   },
 ];
 
@@ -106,7 +98,6 @@ const P = (
 });
 
 const UNIFIED_FONT_FAMILY = "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif";
-const UNIFIED_SHADOW = { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 };
 
 /** 生成 0~8s 悬浮在主标题上方的固定角标胶囊（fixedText=true，不被批量标题覆盖） */
 function makeEyebrowBadgeLayer(
@@ -159,7 +150,6 @@ function makeEyebrowBadgeLayer(
     sizing: 'hug',
     growFrom: 'center',
     overflow: 'visible',
-    shadow: { color: 'rgba(0, 0, 0, 0.36)', blur: 16, x: 0, y: 6 },
     stroke: options?.stroke,
     font: {
       family: options?.fontFamily ?? "'Barlow Condensed', 'Montserrat', sans-serif",
@@ -254,7 +244,7 @@ function makeStandardTitleLayer(
     slot: 'title',
     defaultText:
       options?.defaultText ||
-      'If a Christian Dies in Sin…\nCan They Still Enter the\nKingdom of Heaven?',
+      'If a Christian Dies in Sin… Can They Still Enter the Kingdom of Heaven?',
     x,
     y: 840,
     w,
@@ -282,7 +272,6 @@ function makeStandardTitleLayer(
     overflow: 'shrink',
     autoShrink: true,
     maxLines: 3,
-    shadow: boxEnabled ? UNIFIED_SHADOW : undefined,
     boxShadows: options?.boxShadows,
     stroke: options?.stroke,
     borderStyle: options?.borderStyle,
@@ -319,7 +308,7 @@ function makeStandardInviteLayer(
   bgColor: string,
   textColor: string,
   options?: {
-    variant?: 'dual-pill' | 'phones-first' | 'text-first' | 'sandwich';
+    variant?: import('./types.js').WaCardVariant;
     pillTheme?: string;
     sizing?: 'auto' | 'fixed' | 'fullWidth';
     w?: number;
@@ -361,7 +350,7 @@ function makeStandardInviteLayer(
   const x = isFullWidth ? 0 : (options?.x ?? Math.round((1080 - w) / 2));
   const shadow = options?.boxShadows?.length
     ? options.boxShadows.map((s) => `${s.x}px ${s.y}px ${s.blur}px ${s.color}`).join(', ')
-    : WA_DEFAULT_SHADOW;
+    : WA_DEFAULT_SHADOW || undefined;
   return makeWaCardLayer(id, {
     name,
     defaultText: resolvedDefaultText,
@@ -402,169 +391,90 @@ function makeStandardInviteLayer(
 
 const RAW_BUILTIN_PRESETS: Preset[] = [
   /* ============================================================================
-   * 0. 经典纯色与边框系列（索引 0 保留用户常用默认无框纯色 orange-default）
+   * 系列一：经典纯色与三明治（零渐变、高实用主力 · 6套）
    * ============================================================================ */
 
-  // 1. 琥珀暖金 · 纯色无框圆角 + 暖金胶囊双号卡（默认首选，0px 无边框纯净纯色）
-  P('orange-default', '琥珀暖金 · 纯色无框圆角 + 暖金胶囊卡', 'solid-border', ['纯色', '无边框', '暖棕', '圆角', '双层胶囊'], [
+  // 1. 琥珀暖金 · 纯色无框圆角 + 暖金立体胶囊（默认首选）
+  P('orange-default', '琥珀暖金 · 纯色圆角 + 暖金立体胶囊', 'solid-border', ['纯色', '无边框', '暖棕', '暖金', '圆角', '双层胶囊'], [
     makeStandardTitleLayer('layer-title', '琥珀棕圆角封面卡', '#B5651D', '#FFFFFF', {
-      defaultText: 'Why Is God Not Answering\nYour Prayers? 5 Things\nYou Need To Check.',
+      defaultText: 'Why Is God Not Answering Your Prayers? 5 Things You Need To Check.',
     }),
-    makeStandardInviteLayer('layer-invite', '暖金双层胶囊邀约卡', '#FFFDF7', '#431407', {
+    makeStandardInviteLayer('layer-invite', '暖金立体胶囊邀约卡', '#FFFDF7', '#431407', {
       variant: 'dual-pill',
       pillTheme: 'amber-gold',
       phoneColor: '#FFFFFF',
     }),
   ]),
 
-  // 2. 珊瑚砖红 · 纯色无框圆角 + 珊瑚胶囊双号卡（0px 无边框纯色）
-  P('coral-red-qa', '珊瑚砖红 · 纯色无框圆角 + 珊瑚胶囊卡', 'solid-border', ['纯色', '无边框', '珊瑚红', '圆角', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-coral', '珊瑚红纯色无框封面卡', '#C94A29', '#FFFFFF', {
-      defaultText: 'Never Ignore This Warning\nWhen Praying for Your\nFamily Today!',
+  // 2. 琥珀暖棕 · 纯色圆角 + 暖棕三明治通栏（非胶囊高转化主力）
+  P('amber-sandwich-clean', '琥珀暖棕 · 纯色圆角 + 暖棕三明治通栏', 'solid-border', ['纯色', '无边框', '暖棕', '通栏', '三明治'], [
+    makeStandardTitleLayer('layer-title-amber-sand', '琥珀棕纯色封面卡', '#B5651D', '#FFFFFF', {
+      defaultText: 'When You Need God’s Help, Keep These Seven Passages Close to Your Heart.',
     }),
-    makeStandardInviteLayer('layer-invite-coral', '珊瑚橘双层胶囊邀约卡', '#FFF7F5', '#7C2D12', {
-      variant: 'dual-pill',
-      pillTheme: 'vivid-coral',
-      phoneColor: '#FFFFFF',
-    }),
-  ]),
-
-  // 3. 亮黄黑字 · 纯色无框圆角 + 亮黄黑金胶囊卡（0px 无边框高对比纯色）
-  P('bright-yellow-black-hook', '亮黄黑字 · 纯色无框圆角 + 亮黄黑金胶囊', 'solid-border', ['纯色', '无边框', '亮黄', '圆角', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-yellow-black', '亮金黄纯色无框封面卡', '#FACC15', '#09090B', {
-      fontSize: 48,
-      fontWeight: 900,
-      defaultText: 'WAIT! Read This Short\nMessage Before You Give\nUp on Your Prayer!',
-    }),
-    makeStandardInviteLayer('layer-invite-yellow-black', '亮黄黑金双层胶囊邀约卡', '#09090B', '#F8FAFC', {
-      variant: 'dual-pill',
-      pillTheme: 'vivid-yellow-dark',
-      phoneColor: '#09090B',
+    makeStandardInviteLayer('layer-invite-amber-sand', '暖棕纯色三明治横幅', '#8A4614', '#FFFDF7', {
+      variant: 'sandwich',
+      sizing: 'fullWidth',
+      w: 1080,
+      x: 0,
+      radius: 0,
+      phoneColor: '#FDE68A',
+      phoneLayout: 'horizontal',
+      phoneInlineGap: 32,
+      iconStyle: 'none',
+      showDivider: false,
+      showChevrons: false,
+      padX: 24,
+      padY: 18,
+      sectionGap: 8,
+      defaultText: 'Message us on WhatsApp at\nto join our FREE online Bible study.',
     }),
   ]),
 
-  /* ============================================================================
-   * 系列一：流光渐变主力（高饱和多段渐变 · 5套）
-   * ============================================================================ */
-
-  // 4. 炽焰暖阳 · 琥珀珊瑚流光渐变 + 炽焰胶囊双号卡
-  P('sunset-coral-gradient', '炽焰暖阳 · 琥珀珊瑚渐变 + 炽焰胶囊卡', 'gradient', ['渐变', '暖色', '边框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-sunset-coral', '炽焰暖阳流光封面卡', '#EA580C', '#FFFFFF', {
-      bgGradient: { type: 'linear', angle: 135, colors: ['#C2410C', '#EA580C', '#F59E0B'] },
-      stroke: { color: 'rgba(254, 243, 199, 0.5)', width: 2 },
-      fontShadows: [{ x: 0, y: 3, blur: 8, color: 'rgba(67, 20, 7, 0.45)' }],
-      defaultText: 'Before the Rapture Happens,\nOnly 2 Warnings Remain for\nEvery Believer Today!',
+  // 3. 珊瑚砖红 · 纯色圆角 + 砖红三明治通栏（非胶囊）
+  P('coral-red-qa', '珊瑚砖红 · 纯色圆角 + 砖红三明治通栏', 'solid-border', ['纯色', '无边框', '砖红', '通栏', '三明治'], [
+    makeStandardTitleLayer('layer-title-coral', '珊瑚砖红纯色封面卡', '#B93824', '#FFFFFF', {
+      defaultText: 'Never Ignore This Warning When Praying for Your Family Today!',
     }),
-    makeStandardInviteLayer('layer-invite-sunset-coral', '炽焰橙金双层胶囊邀约卡', '#FFFBF5', '#7C2D12', {
-      variant: 'dual-pill',
-      pillTheme: 'sunset-flame',
-      phoneColor: '#FFFFFF',
+    makeStandardInviteLayer('layer-invite-coral', '砖红纯色三明治横幅', '#992A1B', '#FFFFFF', {
+      variant: 'sandwich',
+      sizing: 'fullWidth',
+      w: 1080,
+      x: 0,
+      radius: 0,
+      phoneColor: '#FDE047',
+      phoneLayout: 'horizontal',
+      phoneInlineGap: 32,
+      iconStyle: 'none',
+      showDivider: false,
+      showChevrons: false,
+      padX: 24,
+      padY: 18,
+      sectionGap: 8,
+      defaultText: 'Message us on WhatsApp at\nto join our FREE online Bible study.',
     }),
   ]),
 
-  // 2. 极光宝蓝 · 深蓝天青流光渐变 + 宝蓝胶囊双号卡
-  P('royal-blue-qa', '极光宝蓝 · 流光渐变 + 宝蓝胶囊卡', 'gradient', ['渐变', '蓝色', '边框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title', '极光宝蓝流光封面卡', '#2563EB', '#FFFFFF', {
-      bgGradient: { type: 'linear', angle: 135, colors: ['#1E3A8A', '#2563EB', '#06B6D4'] },
-      stroke: { color: 'rgba(186, 230, 253, 0.48)', width: 2 },
-      fontShadows: [{ x: 0, y: 3, blur: 8, color: 'rgba(15, 23, 42, 0.45)' }],
-      defaultText: 'If a Christian Dies in Sin…\nCan They Still Enter the\nKingdom of Heaven?',
+  // 4. 深海宝蓝 · 纯色圆角 + 宝蓝立体胶囊（去流光渐变，回归纯色）
+  P('royal-blue-qa', '深海宝蓝 · 纯色圆角 + 宝蓝立体胶囊', 'solid-border', ['纯色', '蓝色', '圆角', '双层胶囊'], [
+    makeStandardTitleLayer('layer-title', '深海宝蓝纯色封面卡', '#1D4ED8', '#FFFFFF', {
+      defaultText: 'If a Christian Dies in Sin… Can They Still Enter the Kingdom of Heaven?',
     }),
-    makeStandardInviteLayer('layer-invite', '极光天蓝双层胶囊邀约卡', '#F0F9FF', '#0C4A6E', {
+    makeStandardInviteLayer('layer-invite', '深海宝蓝立体胶囊卡', '#FFFFFF', '#0F172A', {
       variant: 'dual-pill',
       pillTheme: 'royal-blue',
       phoneColor: '#FFFFFF',
     }),
   ]),
 
-  // 3. 翡翠极光 · 森绿薄荷青渐变 + 翠绿胶囊双号卡
-  P('emerald-forest-qa', '翡翠极光 · 森绿青渐变 + 翠绿胶囊卡', 'gradient', ['渐变', '绿色', '边框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-emerald', '翡翠极光渐变封面卡', '#059669', '#FFFFFF', {
-      bgGradient: { type: 'linear', angle: 135, colors: ['#064E3B', '#059669', '#14B8A6'] },
-      stroke: { color: 'rgba(167, 243, 208, 0.48)', width: 2 },
-      fontShadows: [{ x: 0, y: 3, blur: 8, color: 'rgba(6, 78, 59, 0.48)' }],
-      defaultText: '5 Powerful Bible Verses to\nRead Every Morning for\nGod’s Strength and Peace',
-    }),
-    makeStandardInviteLayer('layer-invite-emerald', '翡翠极光双层胶囊邀约卡', '#ECFDF5', '#065F46', {
-      variant: 'dual-pill',
-      pillTheme: 'emerald-green',
-      phoneColor: '#FFFFFF',
-    }),
-  ]),
-
-  // 4. 暮光紫霓 · 紫粉流光渐变 + 紫魅胶囊双号卡
-  P('amethyst-purple-qa', '暮光紫霓 · 紫粉流光渐变 + 紫魅胶囊卡', 'gradient', ['渐变', '紫色', '边框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-amethyst', '暮光紫粉流光封面卡', '#7C3AED', '#FFFFFF', {
-      bgGradient: { type: 'linear', angle: 135, colors: ['#3B0764', '#7C3AED', '#DB2777'] },
-      stroke: { color: 'rgba(245, 208, 254, 0.5)', width: 2 },
-      fontShadows: [{ x: 0, y: 3, blur: 8, color: 'rgba(59, 7, 100, 0.5)' }],
-      defaultText: 'Three Biblical Truths Your\nPastor Rarely Talks About\nDuring Sunday Service',
-    }),
-    makeStandardInviteLayer('layer-invite-amethyst', '紫魅双层胶囊邀约卡', '#FDF4FF', '#581C87', {
-      variant: 'dual-pill',
-      pillTheme: 'amethyst-purple',
-      phoneColor: '#FFFFFF',
-    }),
-  ]),
-
-  // 5. 玫瑰暮光 · 粉金晚霞渐变 + 粉魅双层胶囊卡
-  P('sunset-rose-gold', '玫瑰暮光 · 粉金晚霞渐变 + 粉魅胶囊卡', 'gradient', ['渐变', '粉色', '暖色', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-rose-gold', '玫瑰暮光晚霞渐变封面', '#BE185D', '#FFFFFF', {
-      bgGradient: { type: 'linear', angle: 130, colors: ['#831843', '#DB2777', '#F97316'] },
-      stroke: { color: 'rgba(254, 215, 170, 0.52)', width: 2 },
-      fontFamily: "'DM Sans', 'Montserrat', sans-serif",
-      fontShadows: [{ x: 0, y: 3, blur: 8, color: 'rgba(80, 7, 36, 0.46)' }],
-      defaultText: 'God Heard Every Tear You\nCried in Silence—Here Is\nHis Promise for You',
-    }),
-    makeStandardInviteLayer('layer-invite-rose-gold', '玫粉双层胶囊邀约卡', '#FFF5F7', '#881337', {
-      variant: 'dual-pill',
-      pillTheme: 'hot-pink',
-      phoneColor: '#FFFFFF',
-      fontFamily: "'DM Sans', 'Montserrat', sans-serif",
-    }),
-  ]),
-
-  /* ============================================================================
-   * 系列二：经典纯色与边框（高对比稳妥款 · 5套）
-   * ============================================================================ */
-
-  // 6. 经典正红 · 纯色白字白边 + 绯红胶囊卡
-  P('classic-crimson-solid', '经典正红 · 纯色白边 + 绯红胶囊卡', 'solid-border', ['纯色', '红色', '边框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-crimson-solid', '经典正红纯色白边封面', '#B91C1C', '#FFFFFF', {
-      stroke: { color: 'rgba(255, 255, 255, 0.82)', width: 3 },
-      fontShadows: [{ x: 0, y: 2, blur: 6, color: 'rgba(69, 10, 10, 0.42)' }],
-      defaultText: 'Never Ignore These 3 Signs\nWhen God Is Trying to\nProtect Your Family',
-    }),
-    makeStandardInviteLayer('layer-invite-crimson-solid', '绯红双层胶囊邀约卡', '#FFF5F6', '#881337', {
-      variant: 'dual-pill',
-      pillTheme: 'crimson-red',
-      phoneColor: '#FFFFFF',
-    }),
-  ]),
-
-  // 7. 皇家深蓝 · 纯色金框 + 电光宝蓝胶囊卡
-  P('classic-royal-solid', '皇家深蓝 · 纯色金框 + 宝蓝胶囊卡', 'solid-border', ['纯色', '蓝色', '边框', '金框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-royal-solid', '皇家深蓝纯色金框封面', '#162C5A', '#FFFFFF', {
-      stroke: { color: '#F59E0B', width: 3 },
-      defaultText: 'Why Did Jesus Say These\nExact Words Before Going\nto the Cross?',
-    }),
-    makeStandardInviteLayer('layer-invite-royal-solid', '电光宝蓝双层胶囊邀约卡', '#F8FAFF', '#0B25A8', {
-      variant: 'dual-pill',
-      pillTheme: 'electric-cobalt',
-      phoneColor: '#FFFFFF',
-    }),
-  ]),
-
-  // 8. 圣殿午夜 · 上下双金线通栏 + 藏青金号上文下号卡
-  P('navy-gold-text-first', '圣殿午夜 · 上下金线通栏 + 藏青金号卡', 'solid-border', ['纯色', '边框', '金线', '通栏', '上文下号'], [
-    makeStandardTitleLayer('layer-title-navy-banner', '圣殿午夜双金线通栏封面', '#0F3460', '#FEF3C7', {
+  // 5. 圣殿藏青 · 上下金线通栏 + 藏青金号上文下号单卡（纯色去渐变）
+  P('navy-gold-text-first', '圣殿藏青 · 上下金线通栏 + 藏青金号单卡', 'solid-border', ['纯色', '边框', '金线', '通栏', '单卡', '上文下号'], [
+    makeStandardTitleLayer('layer-title-navy-banner', '圣殿藏青金线通栏封面', '#0F2952', '#FEF3C7', {
       fullWidth: true,
-      bgGradient: { type: 'linear', angle: 90, colors: ['#081C3A', '#0F3460', '#081C3A'] },
-      stroke: { color: '#F59E0B', width: 4 },
+      stroke: { color: '#D97706', width: 3 },
       borderSides: 'top-bottom',
-      defaultText: 'When God Truly Chooses You,\nThese Three Unmistakable\nThings Will Happen',
+      defaultText: 'When God Truly Chooses You, These Three Unmistakable Things Will Happen',
     }),
-    makeStandardInviteLayer('layer-invite-navy-text-first', '藏青金号上文下号卡', '#0C234B', '#FFFFFF', {
+    makeStandardInviteLayer('layer-invite-navy-text-first', '藏青金号上文下号单卡', '#0C234B', '#FFFFFF', {
       variant: 'text-first',
       sizing: 'fixed',
       w: 960,
@@ -573,18 +483,17 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       phoneColor: '#FACC15',
       chevronColor: '#FACC15',
       cardBorderWidth: 2,
-      cardBorderColor: 'rgba(245, 158, 11, 0.45)',
+      cardBorderColor: 'rgba(217, 119, 6, 0.5)',
     }),
   ]),
 
-  // 9. 深海通栏 · 宝蓝流光横幅 + 三明治并排双号横幅
-  P('sandwich-navy-banner', '深海通栏 · 宝蓝流光横幅 + 横排双号条', 'solid-border', ['渐变', '边框', '通栏', '横排', '三明治'], [
-    makeStandardTitleLayer('layer-title-sandwich-banner', '宝蓝流光通栏封面卡', '#1D4ED8', '#FFFFFF', {
+  // 6. 深海通栏 · 纯色藏青横幅 + 藏青三明治双号横幅（纯色去渐变）
+  P('sandwich-navy-banner', '深海藏青 · 纯色通栏 + 横排双号三明治', 'solid-border', ['纯色', '通栏', '横排', '三明治'], [
+    makeStandardTitleLayer('layer-title-sandwich-banner', '深海藏青纯色通栏封面', '#163266', '#FFFFFF', {
       fullWidth: true,
-      bgGradient: { type: 'linear', angle: 90, colors: ['#1E3A8A', '#2563EB', '#0284C7'] },
-      stroke: { color: 'rgba(186, 230, 253, 0.45)', width: 3 },
+      stroke: { color: 'rgba(255, 255, 255, 0.25)', width: 2 },
       borderSides: 'top-bottom',
-      defaultText: 'The One Bible Verse Almost\nEveryone Misinterprets—\nWhat Jesus Actually Meant',
+      defaultText: 'The One Bible Verse Almost Everyone Misinterprets—What Jesus Actually Meant',
     }),
     makeStandardInviteLayer('layer-invite-sandwich', '藏青三明治横排双号横幅', '#082142', '#FFFFFF', {
       variant: 'sandwich',
@@ -605,46 +514,27 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
     }),
   ]),
 
-  // 10. 流光霓虹框 · 暗夜渐变边 + 极光宝蓝卡（默认关闭边框外发光，按需开启）
-  P('neon-frame-dark-focus', '流光霓虹框 · 暗夜渐变边 + 极光宝蓝卡', 'solid-border', ['深色', '边框', '渐变边', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-neon-focus', '暗夜渐变边框封面卡', '#0A0E1E', '#FFFFFF', {
-      bgOpacity: 0.92,
-      radius: 18,
-      stroke: { color: '#38BDF8', width: 4 },
-      borderGradient: { type: 'linear', angle: 135, colors: ['#38BDF8', '#818CF8', '#F472B6'] },
-      borderGlow: false,
-      defaultText: 'Never Do These Five Things\nIf You Truly Want to See\nGod Work in Your Life',
-    }),
-    makeStandardInviteLayer('layer-invite-neon-focus', '暗夜极光双层胶囊卡', '#0F172A', '#E2E8F0', {
-      variant: 'dual-pill',
-      pillTheme: 'royal-blue',
-      phoneColor: '#FFFFFF',
-      cardBorderWidth: 2,
-      cardBorderColor: 'rgba(56, 189, 248, 0.55)',
-    }),
-  ]),
-
   /* ============================================================================
-   * 系列三：爆款无框与电影羽化（高点击短视频视觉 · 4套）
+   * 系列二：无框大字与柔光羽化（通透不遮脸 · 全非胶囊 · 4套）
    * ============================================================================ */
 
-  // 11. 电影羽化 · 暗幕柔光衬线 + 曜石鎏金胶囊卡
-  P('cinema-feather-band', '电影羽化 · 暗幕柔光衬线 + 曜石鎏金胶囊卡', 'viral-nobox', ['羽化', '深色', '衬线', '通栏', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-cinema-feather', '电影暗幕羽化衬线封面', '#050814', '#F8FAFC', {
+  // 7. 电影暗幕羽化 · 衬线标题 + 暗夜金号单卡
+  P('cinema-feather-band', '电影暗幕 · 柔光羽化衬线 + 暗夜金号单卡', 'viral-nobox', ['羽化', '深色', '衬线', '通栏', '单卡'], [
+    makeStandardTitleLayer('layer-title-cinema-feather', '电影暗幕羽化衬线封面', '#0B0F19', '#F8FAFC', {
       fullWidth: true,
       bgOpacity: 0.88,
-      padTop: 50,
-      padBottom: 50,
+      padTop: 46,
+      padBottom: 46,
       feather: { enabled: true, dir: 'top-bottom', start: 54, end: 100 },
       deco: {
         enabled: true,
         position: 'top',
-        style: 'gradient',
+        style: 'solid',
         align: 'center',
         color: '#CA8A04',
-        color2: '#FEF08A',
+        color2: '#CA8A04',
         thickness: 3,
-        length: 180,
+        length: 160,
         gap: 16,
         opacity: 0.9,
       },
@@ -652,20 +542,22 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       fontSize: 50,
       fontWeight: 700,
       lineHeight: 1.3,
-      fontShadows: [{ x: 0, y: 4, blur: 16, color: 'rgba(0, 0, 0, 0.9)' }],
-      defaultText: 'When God Is Working Silently\nin Your Life, [color=#FDE047]You Will See\nThese 4 Clear Signs[/color]',
+      defaultText: 'When God Is Working Silently in Your Life, [color=#FDE047]You Will See These 4 Clear Signs[/color]',
     }),
-    makeStandardInviteLayer('layer-invite-cinema-feather', '曜石鎏金衬线双层胶囊卡', '#0F172A', '#FEF3C7', {
-      variant: 'dual-pill',
-      pillTheme: 'obsidian-gold',
+    makeStandardInviteLayer('layer-invite-cinema-feather', '暗夜金号上文下号单卡', '#111622', '#F8FAFC', {
+      variant: 'text-first',
       fontFamily: "'Playfair Display', 'Noto Serif', serif",
       phoneColor: '#FDE047',
+      iconStyle: 'whatsapp-clean',
+      radius: 14,
+      cardBorderWidth: 1.5,
+      cardBorderColor: 'rgba(202, 138, 4, 0.45)',
     }),
   ]),
 
-  // 12. 爆款描边金词 · 无框强冲击 + 亮黄黑金胶囊卡
-  P('viral-outline-gold', '爆款描边金词 · 无框强冲击 + 亮黄黑金胶囊', 'viral-nobox', ['无框', '描边', '爆款', '顶标', '双层胶囊'], [
-    makeEyebrowBadgeLayer('layer-eyebrow-viral', '悬浮红底顶标', "DON'T SKIP THIS", '#DC2626', '#FFFFFF'),
+  // 8. 醒目描边大字 · 无框金词 + 炭黑黄号单卡
+  P('viral-outline-gold', '醒目描边大字 · 无框金词 + 炭黑黄号单卡', 'viral-nobox', ['无框', '描边', '顶标', '单卡'], [
+    makeEyebrowBadgeLayer('layer-eyebrow-viral', '红底顶标', "DON'T SKIP THIS", '#B91C1C', '#FFFFFF'),
     makeStandardTitleLayer('layer-title-viral-outline', '无框粗描边金词主标题', '#000000', '#FFFFFF', {
       boxEnabled: false,
       bgOpacity: 0,
@@ -676,93 +568,43 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       fontLetterSpacing: 1,
       fontTransform: 'uppercase',
       fontStroke: { color: '#000000', width: 9 },
-      fontShadows: [
-        { x: 0, y: 8, blur: 20, color: 'rgba(0, 0, 0, 0.92)' },
-        { x: 0, y: 3, blur: 6, color: 'rgba(0, 0, 0, 0.95)' },
-      ],
-      defaultText: 'If a Christian Dies in Sin…\nCan They Still Enter\n[color=#FACC15]the Kingdom of Heaven?[/color]',
+      defaultText: 'If a Christian Dies in Sin… Can They Still Enter [color=#FACC15]the Kingdom of Heaven?[/color]',
     }),
-    makeStandardInviteLayer('layer-invite-viral-outline', '亮黄黑金双层胶囊邀约卡', '#09090B', '#F8FAFC', {
-      variant: 'dual-pill',
-      pillTheme: 'vivid-yellow-dark',
-      phoneColor: '#09090B',
-    }),
-  ]),
-
-  // 13. 欧美预警红标 · 炭黑左杠 + 绯红胶囊卡（新增）
-  P('breaking-alert-news', '欧美预警红标 · 炭黑左杠 + 绯红胶囊卡', 'viral-nobox', ['预警', '顶标', '左饰条', '深色', '双层胶囊'], [
-    makeEyebrowBadgeLayer('layer-eyebrow-breaking', '突发预警红标', '● URGENT WARNING', '#DC2626', '#FFFFFF', {
-      bgGradient: { type: 'linear', angle: 90, colors: ['#B91C1C', '#EF4444'] },
-      radius: 8,
-      align: 'left',
-      x: 50,
-      w: 440,
-      anchorOffsetY: -186,
-      fontFamily: "'Oswald', 'Montserrat', sans-serif",
-      fontSize: 26,
-    }),
-    makeStandardTitleLayer('layer-title-breaking', '炭黑红边预警封面卡', '#0C0F18', '#FFFFFF', {
-      bgOpacity: 0.94,
-      radius: 16,
-      radii: [4, 18, 18, 18],
-      padLeft: 78,
-      padRight: 44,
-      deco: {
-        enabled: true,
-        position: 'left',
-        style: 'solid',
-        align: 'center',
-        color: '#EF4444',
-        color2: '#DC2626',
-        thickness: 14,
-        length: 0,
-        gap: 24,
-        opacity: 1,
-      },
-      fontFamily: "'Oswald', 'Barlow Condensed', sans-serif",
-      fontSize: 50,
-      fontWeight: 700,
-      lineHeight: 1.22,
-      fontLetterSpacing: 0.6,
-      fontAlign: 'left',
-      fontTransform: 'uppercase',
-      defaultText: 'Before the Rapture Happens,\n[color=#FDE047]Only 2 Warnings[/color] Remain for\nEvery Believer Today!',
-    }),
-    makeStandardInviteLayer('layer-invite-breaking', '绯红双层胶囊邀约卡', '#FFF5F6', '#881337', {
-      variant: 'dual-pill',
-      pillTheme: 'crimson-red',
-      phoneColor: '#FFFFFF',
+    makeStandardInviteLayer('layer-invite-viral-outline', '炭黑黄号上号单卡', '#111318', '#F8FAFC', {
+      variant: 'phones-first',
+      phoneColor: '#FACC15',
+      iconStyle: 'whatsapp-clean',
+      radius: 14,
+      cardBorderWidth: 2,
+      cardBorderColor: '#FACC15',
     }),
   ]),
 
-  // 14. 极简无框大字 · 纯净重投影 + 暗夜极简卡（新增）
-  P('minimal-shadow-nobox', '极简无框大字 · 纯净重投影 + 暗夜极简卡', 'viral-nobox', ['无框', '极简', '重投影', '单卡'], [
-    makeStandardTitleLayer('layer-title-minimal-nobox', '极简无框重投影主标题', '#000000', '#FFFFFF', {
+  // 9. 极简无框大字 · 纯净无框 + 暗夜极简单卡
+  P('minimal-shadow-nobox', '极简无框大字 · 纯净无框 + 暗夜极简单卡', 'viral-nobox', ['无框', '极简', '单卡'], [
+    makeStandardTitleLayer('layer-title-minimal-nobox', '极简无框主标题', '#000000', '#FFFFFF', {
       boxEnabled: false,
       bgOpacity: 0,
       fontFamily: "'Bricolage Grotesque', 'DM Sans', sans-serif",
       fontSize: 52,
       fontWeight: 800,
       lineHeight: 1.24,
-      fontShadows: [
-        { x: 0, y: 6, blur: 22, color: 'rgba(0, 0, 0, 0.92)' },
-        { x: 0, y: 2, blur: 8, color: 'rgba(0, 0, 0, 0.95)' },
-      ],
-      defaultText: 'When You Pray With All Your\nHeart, [color=#FDE68A]God Always Moves[/color]\nBehind the Scenes',
+      defaultText: 'When You Pray With All Your Heart, [color=#FDE68A]God Always Moves[/color] Behind the Scenes',
     }),
-    makeStandardInviteLayer('layer-invite-minimal-nobox', '极简暗夜微边上号卡', '#0F172A', '#F8FAFC', {
+    makeStandardInviteLayer('layer-invite-minimal-nobox', '极简暗夜微边上号单卡', '#0F172A', '#F8FAFC', {
       variant: 'phones-first',
       fontFamily: "'DM Sans', 'Inter', sans-serif",
       phoneColor: '#FFFFFF',
       chevronColor: '#38BDF8',
-      radius: 18,
+      iconStyle: 'whatsapp-clean',
+      radius: 16,
       cardBorderWidth: 1.5,
       cardBorderColor: 'rgba(255, 255, 255, 0.25)',
     }),
   ]),
 
-  // 15. 白雾柔光横带 · 左右双向羽化 + 宝蓝胶囊卡（欧美多格爆款同款白底左右淡出羽化）
-  P('white-mist-bilateral-feather', '白雾柔光横带 · 左右双向羽化 + 宝蓝胶囊卡', 'viral-nobox', ['羽化', '左右羽化', '亮底', '通栏', '双层胶囊'], [
+  // 10. 白雾柔光横带 · 左右双向羽化 + 白底红号三明治
+  P('white-mist-bilateral-feather', '白雾柔光横带 · 左右羽化 + 白底红号三明治', 'viral-nobox', ['羽化', '左右羽化', '亮底', '通栏', '三明治'], [
     makeStandardTitleLayer('layer-title-white-mist-feather', '白雾左右双向羽化横带', '#FFFFFF', '#0D24B8', {
       fullWidth: true,
       bgOpacity: 0.94,
@@ -775,28 +617,38 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       fontSize: 48,
       fontWeight: 400,
       lineHeight: 1.26,
-      fontShadows: [{ x: 0, y: 2, blur: 6, color: 'rgba(255, 255, 255, 0.85)' }],
-      defaultText: 'Can Christians Really Drink\nAlcohol? The Bible Clarifies\n3 Essential Truths!',
+      defaultText: 'Can Christians Really Drink Alcohol? The Bible Clarifies 3 Essential Truths!',
     }),
-    makeStandardInviteLayer('layer-invite-white-mist-feather', '亮钴宝蓝白底双层胶囊卡', '#F8FAFF', '#0B25A8', {
-      variant: 'dual-pill',
-      pillTheme: 'electric-cobalt',
-      phoneColor: '#FFFFFF',
+    makeStandardInviteLayer('layer-invite-white-mist-feather', '白底红号三明治通栏', '#FFFFFF', '#1E3A8A', {
+      variant: 'sandwich',
+      sizing: 'fullWidth',
+      w: 1080,
+      x: 0,
+      radius: 0,
+      phoneColor: '#DC2626',
+      phoneLayout: 'horizontal',
+      phoneInlineGap: 32,
+      iconStyle: 'none',
+      showDivider: false,
+      showChevrons: false,
+      padX: 24,
+      padY: 18,
+      sectionGap: 8,
+      defaultText: 'Message us on WhatsApp at\nto join our FREE online Bible study.',
     }),
   ]),
 
   /* ============================================================================
-   * 系列四：杂志衬线与高奢圣殿（高级编辑质感 · 4套）
+   * 系列三：书卷衬线与黑金（沉稳典雅、零渐变 · 4套）
    * ============================================================================ */
 
-  // 15. 暖羊皮纸 · 纽约客杂志衬线 + 香槟鎏金胶囊卡
-  P('parchment-ny-editorial', '暖羊皮纸 · 纽约客杂志衬线 + 香槟金胶囊', 'editorial-luxury', ['杂志', '衬线', '亮底', '边框', '双层胶囊'], [
+  // 11. 暖羊皮纸 · 杂志衬线 + 暖棕上文下号单卡
+  P('parchment-ny-editorial', '暖羊皮纸 · 杂志衬线 + 暖棕上文下号单卡', 'editorial-luxury', ['杂志', '衬线', '亮底', '边框', '单卡'], [
     makeStandardTitleLayer('layer-title-parchment', '暖羊皮纸杂志衬线封面', '#FAF6EE', '#1F1812', {
-      bgGradient: { type: 'linear', angle: 160, colors: ['#FCF9F2', '#F3EAD8'] },
       radius: 14,
       padTop: 34,
       padBottom: 38,
-      stroke: { color: 'rgba(154, 107, 50, 0.42)', width: 2 },
+      stroke: { color: 'rgba(154, 107, 50, 0.38)', width: 2 },
       deco: {
         enabled: true,
         position: 'bottom',
@@ -813,21 +665,23 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       fontSize: 48,
       fontWeight: 400,
       lineHeight: 1.28,
-      defaultText: '5 Powerful Bible Verses to\nRead Every Morning for\n[color=#9A3412]God’s Strength & Peace[/color]',
+      defaultText: '5 Powerful Bible Verses to Read Every Morning for [color=#9A3412]God’s Strength & Peace[/color]',
     }),
-    makeStandardInviteLayer('layer-invite-parchment', '香槟鎏金衬线双层胶囊卡', '#FFFDF7', '#292524', {
-      variant: 'dual-pill',
-      pillTheme: 'champagne-gold',
+    makeStandardInviteLayer('layer-invite-parchment', '暖纸深棕上文下号单卡', '#FAF6EE', '#2C221E', {
+      variant: 'text-first',
       fontFamily: "'Lora', 'DM Serif Display', serif",
-      phoneColor: '#FFFFFF',
+      phoneColor: '#9A3412',
+      iconStyle: 'whatsapp-clean',
+      radius: 14,
+      cardBorderWidth: 1.5,
+      cardBorderColor: '#DFD3BE',
     }),
   ]),
 
-  // 16. 圣殿黑金 · 罗马鎏金渐变字 + 曜石黑金衬线胶囊卡
-  P('obsidian-gold-vip', '圣殿黑金 · 罗马鎏金字 + 黑金衬线胶囊', 'editorial-luxury', ['黑金', '衬线', '边框', '金属字', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-obsidian', '圣殿黑金罗马鎏金封面卡', '#0B0E17', '#FDE047', {
-      bgGradient: { type: 'linear', angle: 155, colors: ['#0B0E17', '#171D30', '#0B0E17'] },
-      stroke: { color: 'rgba(234, 179, 8, 0.72)', width: 3 },
+  // 12. 圣殿黑金 · 纯黑金线衬线 + 黑金立体胶囊
+  P('obsidian-gold-vip', '圣殿黑金 · 纯黑金线衬线 + 黑金立体胶囊', 'editorial-luxury', ['黑金', '衬线', '边框', '双层胶囊'], [
+    makeStandardTitleLayer('layer-title-obsidian', '圣殿黑金衬线封面卡', '#0E1118', '#FDE047', {
+      stroke: { color: 'rgba(212, 163, 89, 0.75)', width: 3 },
       borderSides: 'top-bottom',
       radius: 10,
       fontFamily: "'Cinzel', 'Playfair Display', serif",
@@ -836,10 +690,9 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       lineHeight: 1.32,
       fontLetterSpacing: 1.2,
       fontTransform: 'uppercase',
-      fontGradient: { type: 'linear', angle: 180, colors: ['#FEF9C3', '#FDE047', '#CA8A04'] },
-      defaultText: 'There Is a Prayer That Is\nPrayed Only Once a Year—\nAnd Today Is That Day',
+      defaultText: 'There Is a Prayer That Is Prayed Only Once a Year—And Today Is That Day',
     }),
-    makeStandardInviteLayer('layer-invite-obsidian', '曜石黑金衬线双层胶囊卡', '#0F172A', '#FEF3C7', {
+    makeStandardInviteLayer('layer-invite-obsidian', '曜石黑金立体胶囊卡', '#0F172A', '#FEF3C7', {
       variant: 'dual-pill',
       pillTheme: 'obsidian-gold',
       fontFamily: "'Playfair Display', 'Cinzel', serif",
@@ -847,123 +700,110 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
     }),
   ]),
 
-  // 17. 勃艮第丝绒 · 复古香槟缝线 + 勃艮第鎏金胶囊卡
-  P('wine-champagne-gold', '勃艮第丝绒 · 香槟内缝线 + 勃艮第金胶囊', 'editorial-luxury', ['丝绒', '缝线', '衬线', '边框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-wine-gold', '勃艮第丝绒香槟缝线封面卡', '#5B0D22', '#FDF6E9', {
-      bgGradient: { type: 'linear', angle: 135, colors: ['#3B0714', '#6B1028', '#450A19'] },
-      stroke: { color: 'rgba(253, 230, 138, 0.48)', width: 2 },
+  // 13. 勃艮第酒红 · 复古内缝线 + 酒红金号单卡
+  P('wine-champagne-gold', '勃艮第酒红 · 内缝线衬线 + 酒红金号单卡', 'editorial-luxury', ['纯色', '缝线', '衬线', '边框', '单卡'], [
+    makeStandardTitleLayer('layer-title-wine-gold', '勃艮第酒红缝线封面卡', '#5B0D22', '#FDF6E9', {
+      stroke: { color: 'rgba(253, 230, 138, 0.45)', width: 2 },
       stitchBorder: true,
-      stitchBorderColor: 'rgba(253, 230, 138, 0.65)',
+      stitchBorderColor: 'rgba(253, 230, 138, 0.6)',
       fontFamily: "'Lora', 'Playfair Display', serif",
       fontSize: 46,
       fontWeight: 700,
       lineHeight: 1.3,
-      defaultText: 'When You Need God’s Help,\nKeep These [color=#FDE047]7 Promises[/color]\nClose to Your Heart',
+      defaultText: 'When You Need God’s Help, Keep These [color=#FDE047]7 Promises[/color] Close to Your Heart',
     }),
-    makeStandardInviteLayer('layer-invite-wine-gold', '勃艮第鎏金双层胶囊卡', '#4C0519', '#FDF6E9', {
-      variant: 'dual-pill',
-      pillTheme: 'burgundy-gold',
+    makeStandardInviteLayer('layer-invite-wine-gold', '酒红金号上文下号单卡', '#4C0519', '#FDF6E9', {
+      variant: 'text-first',
       fontFamily: "'Lora', 'Playfair Display', serif",
       phoneColor: '#FDE047',
+      iconStyle: 'whatsapp-clean',
+      radius: 14,
+      cardBorderWidth: 1.5,
+      cardBorderColor: 'rgba(253, 230, 138, 0.45)',
     }),
   ]),
 
-  // 18. 奶油象牙 · 书卷金线封面 + 香槟鎏金衬线胶囊卡
-  P('ivory-espresso-editorial', '奶油象牙 · 书卷金线封面 + 香槟金胶囊', 'editorial-luxury', ['亮底', '衬线', '装饰线', '书卷', '双层胶囊'], [
+  // 14. 奶油象牙 · 书卷金线封面 + 象牙暖咖上号单卡
+  P('ivory-espresso-editorial', '奶油象牙 · 书卷金线封面 + 暖咖上号单卡', 'editorial-luxury', ['纯色', '亮底', '衬线', '装饰线', '单卡'], [
     makeStandardTitleLayer('layer-title-ivory-espresso', '奶油象牙金线书卷封面卡', '#FFFBEB', '#292524', {
-      bgGradient: { type: 'linear', angle: 180, colors: ['#FFFDF7', '#FEF3C7'] },
       stroke: { color: 'rgba(217, 119, 6, 0.35)', width: 2 },
       deco: {
         enabled: true,
         position: 'bottom',
-        style: 'gradient',
+        style: 'solid',
         align: 'center',
-        color: '#F59E0B',
+        color: '#B45309',
         color2: '#B45309',
-        thickness: 5,
-        length: 260,
+        thickness: 4,
+        length: 220,
         gap: 14,
-        opacity: 0.9,
+        opacity: 0.85,
       },
       fontFamily: "'Playfair Display', 'Noto Serif', serif",
       fontSize: 46,
       fontWeight: 700,
-      defaultText: '3 Quiet Morning Habits That\nInvite God’s Peace and Grace\nDirectly Into Your Home',
+      defaultText: '3 Quiet Morning Habits That Invite God’s Peace and Grace Directly Into Your Home',
     }),
-    makeStandardInviteLayer('layer-invite-ivory-espresso', '香槟鎏金衬线双层胶囊卡', '#FFFDF7', '#292524', {
-      variant: 'dual-pill',
-      pillTheme: 'champagne-gold',
+    makeStandardInviteLayer('layer-invite-ivory-espresso', '象牙暖咖上号单卡', '#FFFDF7', '#292524', {
+      variant: 'phones-first',
       fontFamily: "'Playfair Display', 'Noto Serif', serif",
-      phoneColor: '#FFFFFF',
+      phoneColor: '#9A3412',
+      iconStyle: 'whatsapp-clean',
+      radius: 14,
+      cardBorderWidth: 1.5,
+      cardBorderColor: '#E5D5BA',
     }),
   ]),
 
   /* ============================================================================
-   * 系列五：毛玻璃与清透白卡（现代清爽极简 · 5套）
+   * 系列四：清透白卡与轻磨砂（克制清爽、极简耐看 · 4套）
    * ============================================================================ */
 
-  // 19. 暗夜液态毛玻璃 · iOS 极简 + 鲜翠清透胶囊卡
-  P('frosted-glass-modern', '暗夜液态毛玻璃 · iOS 极简 + 鲜翠清透胶囊', 'glass-clean', ['毛玻璃', '暗底', '极简', '边框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-frosted', '暗夜液态毛玻璃封面卡', '#0F172A', '#FFFFFF', {
-      bgOpacity: 0.54,
-      radius: 22,
-      backdropBlur: { enabled: true, amount: 20 },
-      stroke: { color: 'rgba(255, 255, 255, 0.38)', width: 2 },
+  // 15. 暗夜轻磨砂 · 极简白字 + 暗炭绿标上号单卡
+  P('frosted-glass-modern', '暗夜轻磨砂 · 极简白字 + 暗炭绿标单卡', 'glass-clean', ['毛玻璃', '暗底', '极简', '边框', '单卡'], [
+    makeStandardTitleLayer('layer-title-frosted', '暗夜轻磨砂封面卡', '#0F172A', '#FFFFFF', {
+      bgOpacity: 0.62,
+      radius: 18,
+      backdropBlur: { enabled: true, amount: 16 },
+      stroke: { color: 'rgba(255, 255, 255, 0.28)', width: 1.5 },
       fontFamily: "'Bricolage Grotesque', 'Inter', sans-serif",
-      fontShadows: [{ x: 0, y: 3, blur: 10, color: 'rgba(0, 0, 0, 0.55)' }],
-      defaultText: 'Why Has God Not Answered\nYour Prayers Yet? [color=#7DD3FC]4 Signs[/color]\nYou Should Never Miss',
+      defaultText: 'Why Has God Not Answered Your Prayers Yet? [color=#7DD3FC]4 Signs[/color] You Should Never Miss',
     }),
-    makeStandardInviteLayer('layer-invite-frosted', '鲜翠清透双层胶囊邀约卡', '#FFFFFF', '#0F172A', {
-      variant: 'dual-pill',
-      pillTheme: 'fresh-whatsapp',
-      phoneColor: '#FFFFFF',
+    makeStandardInviteLayer('layer-invite-frosted', '暗炭绿标上号单卡', '#111827', '#F8FAFC', {
+      variant: 'phones-first',
+      phoneColor: '#4ADE80',
+      iconStyle: 'whatsapp-clean',
+      radius: 16,
+      cardBorderWidth: 1.5,
+      cardBorderColor: 'rgba(255, 255, 255, 0.18)',
       fontFamily: "'Inter', 'DM Sans', sans-serif",
     }),
   ]),
 
-  // 20. 奶霜毛玻璃 · 柔光珍珠白 + 冰川天青胶囊卡
-  P('pearl-frosted-glass', '奶霜毛玻璃 · 柔光珍珠白 + 冰川天青胶囊', 'glass-clean', ['毛玻璃', '亮底', '极简', '边框', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-pearl-glass', '奶霜毛玻璃珍珠白封面', '#F8FAFC', '#0F172A', {
-      bgOpacity: 0.84,
-      radius: 24,
-      backdropBlur: { enabled: true, amount: 18 },
-      stroke: { color: 'rgba(255, 255, 255, 0.92)', width: 2.5 },
-      fontFamily: "'DM Sans', 'Inter', sans-serif",
-      defaultText: 'One Morning Habit That\nBrings [color=#1D4ED8]Instant Peace[/color] to\nEvery Troubled Heart',
-    }),
-    makeStandardInviteLayer('layer-invite-pearl-glass', '冰川天青双层胶囊邀约卡', '#ECFEFF', '#155E75', {
-      variant: 'dual-pill',
-      pillTheme: 'cyan-teal',
-      phoneColor: '#FFFFFF',
-      fontFamily: "'DM Sans', 'Inter', sans-serif",
-    }),
-  ]),
-
-  // 21. 清透切角白卡 · 渐变左饰条杂志风 + 白底宝蓝胶囊卡
-  P('ice-blue-navy-clean', '清透切角白卡 · 渐变左饰条 + 宝蓝胶囊卡', 'glass-clean', ['亮底', '左饰条', '切角', '极简', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-ice-blue', '清透切角白卡左饰条封面', '#EFF6FF', '#0F2557', {
-      bgGradient: { type: 'linear', angle: 135, colors: ['#FFFFFF', '#EFF6FF'] },
-      radii: [8, 28, 28, 8],
-      stroke: { color: '#BFDBFE', width: 2 },
+  // 16. 清透左饰条白卡 · 纯白左杠 + 纯白宝蓝胶囊（去渐变）
+  P('ice-blue-navy-clean', '清透左饰条白卡 · 纯白左杠 + 纯白宝蓝胶囊', 'glass-clean', ['纯色', '亮底', '左饰条', '极简', '双层胶囊'], [
+    makeStandardTitleLayer('layer-title-ice-blue', '清透白卡左饰条封面', '#FFFFFF', '#0F2557', {
+      radii: [8, 20, 20, 8],
+      stroke: { color: '#CBD5E1', width: 1.5 },
       fontFamily: "'DM Sans', 'Montserrat', sans-serif",
       fontAlign: 'left',
-      padLeft: 82,
+      padLeft: 80,
       padRight: 44,
       deco: {
         enabled: true,
         position: 'left',
-        style: 'gradient',
+        style: 'solid',
         align: 'center',
-        color: '#2563EB',
-        color2: '#06B6D4',
+        color: '#1D4ED8',
+        color2: '#1D4ED8',
         thickness: 12,
         length: 0,
         gap: 24,
         opacity: 1,
       },
-      defaultText: 'Stop Praying While Lying in\nBed: [color=#0284C7]Three Important Reasons[/color]\nEvery Christian Should Know',
+      defaultText: 'Stop Praying While Lying in Bed: [color=#1D4ED8]Three Important Reasons[/color] Every Christian Should Know',
     }),
-    makeStandardInviteLayer('layer-invite-ice-blue', '纯白宝蓝双层胶囊邀约卡', '#FFFFFF', '#0B256E', {
+    makeStandardInviteLayer('layer-invite-ice-blue', '纯白宝蓝立体胶囊卡', '#FFFFFF', '#0B256E', {
       variant: 'dual-pill',
       pillTheme: 'white-royal',
       phoneColor: '#1D4ED8',
@@ -971,57 +811,53 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
     }),
   ]),
 
-  // 22. 圣光白卡 · 暖金光晕白底（专用可选光晕款）
-  P('white-navy-amber-glow', '圣光白卡 · 暖金光晕白底 + 暖金上号卡', 'glass-clean', ['亮底', '光晕', '单卡'], [
-    makeStandardTitleLayer('layer-title-white-glow', '纯白底暖金背光封面卡', '#FFFFFF', '#0B257A', {
+  // 17. 圣光白卡 · 纯白暖金边 + 暖金上号单卡
+  P('white-navy-amber-glow', '圣光白卡 · 纯白暖金边 + 暖金上号单卡', 'glass-clean', ['纯色', '亮底', '边框', '单卡'], [
+    makeStandardTitleLayer('layer-title-white-glow', '纯白底暖金边封面卡', '#FFFFFF', '#0B257A', {
       radius: 14,
       w: 940,
       fontSize: 44,
+      stroke: { color: '#D97706', width: 2 },
       defaultText:
-        'The 3 Things the Devil Fears Most\nHearing You Say at Home—The\n3rd One Has the Most Power!',
-      boxShadows: [
-        { x: 0, y: 0, blur: 24, color: 'rgba(249, 115, 22, 0.92)' },
-        { x: 0, y: 6, blur: 48, color: 'rgba(234, 88, 12, 0.68)' },
-      ],
+        'The 3 Things the Devil Fears Most Hearing You Say at Home—The 3rd One Has the Most Power!',
     }),
-    makeStandardInviteLayer('layer-invite-white-glow', '纯白底暖金背光上号卡', '#FFFFFF', '#0B257A', {
+    makeStandardInviteLayer('layer-invite-white-glow', '纯白底暖金边上号单卡', '#FFFFFF', '#0B257A', {
       variant: 'phones-first',
       phoneColor: '#0B257A',
+      iconStyle: 'whatsapp-clean',
       radius: 14,
-      boxShadows: [
-        { x: 0, y: 0, blur: 22, color: 'rgba(249, 115, 22, 0.92)' },
-        { x: 0, y: 4, blur: 46, color: 'rgba(234, 88, 12, 0.72)' },
-      ],
+      cardBorderWidth: 2,
+      cardBorderColor: '#D97706',
     }),
   ]),
 
-  // 23. 极简冷灰白卡 · 细框无压迫 + 极简绿标卡（新增）
-  P('minimal-slate-white', '极简冷灰白卡 · 细框无压迫 + 极简绿标卡', 'glass-clean', ['纯色', '亮底', '边框', '极简', '单卡'], [
+  // 18. 极简冷灰白卡 · 细框纯白 + 极简绿标单卡
+  P('minimal-slate-white', '极简冷灰白卡 · 细框纯白 + 绿标上号单卡', 'glass-clean', ['纯色', '亮底', '边框', '极简', '单卡'], [
     makeStandardTitleLayer('layer-title-minimal-white', '极简冷灰细框纯白封面', '#FFFFFF', '#0F172A', {
-      radius: 18,
-      stroke: { color: '#CBD5E1', width: 2 },
+      radius: 16,
+      stroke: { color: '#CBD5E1', width: 1.5 },
       fontFamily: "'Inter', 'DM Sans', sans-serif",
       fontSize: 45,
-      defaultText: 'The Simple Evening Prayer\nThat Brings Calm and Deep\nPeace Before You Sleep',
+      defaultText: 'The Simple Evening Prayer That Brings Calm and Deep Peace Before You Sleep',
     }),
-    makeStandardInviteLayer('layer-invite-minimal-white', '极简白底绿标上号卡', '#FFFFFF', '#334155', {
+    makeStandardInviteLayer('layer-invite-minimal-white', '极简白底绿标上号单卡', '#FFFFFF', '#334155', {
       variant: 'phones-first',
       fontFamily: "'Inter', 'DM Sans', sans-serif",
       phoneColor: '#0F172A',
-      chevronColor: '#10B981',
+      chevronColor: '#16A34A',
       iconStyle: 'whatsapp-clean',
-      radius: 18,
+      radius: 16,
       cardBorderWidth: 1.5,
       cardBorderColor: '#CBD5E1',
     }),
   ]),
 
   /* ============================================================================
-   * 系列六：Ins 原生连体条块（自然流高转化 · 5套）
+   * 系列五：Ins 原生连体条块（自然流高转化 · 4套）
    * ============================================================================ */
 
-  // 24. Ins 连体纯白条 · 红词划重点 + 鲜红白底胶囊卡
-  P('inline-white-black-editorial', 'Ins 连体纯白条 · 红词重点 + 鲜红白底胶囊', 'inline-strip', ['连体', '无框', '亮底', 'Ins', '双层胶囊'], [
+  // 19. Ins 连体纯白条 · 红词重点 + 砖红立体胶囊
+  P('inline-white-black-editorial', 'Ins 连体纯白条 · 红词重点 + 砖红立体胶囊', 'inline-strip', ['连体', '无框', '亮底', 'Ins', '双层胶囊'], [
     makeStandardTitleLayer('layer-title-inline-white', 'Ins 连体纯白红词封面', '#FFFFFF', '#111827', {
       boxEnabled: false,
       bgOpacity: 0,
@@ -1029,7 +865,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       fontFamily: "'Bricolage Grotesque', 'DM Sans', sans-serif",
       fontSize: 46,
       fontWeight: 800,
-      defaultText: '3 Unmistakable Signs God\nIs [color=#DC2626]Shifting Your Season[/color]\nRight Now',
+      defaultText: '3 Unmistakable Signs God Is [color=#DC2626]Shifting Your Season[/color] Right Now',
       textBg: {
         mode: 'inline-joined',
         color: '#FFFFFF',
@@ -1041,7 +877,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
         padBottom: 11,
       },
     }),
-    makeStandardInviteLayer('layer-invite-inline-white', '鲜红白底双层胶囊邀约卡', '#FFF5F6', '#1E293B', {
+    makeStandardInviteLayer('layer-invite-inline-white', '砖红立体双层胶囊卡', '#FFFFFF', '#1E293B', {
       variant: 'dual-pill',
       pillTheme: 'crimson-red',
       phoneColor: '#FFFFFF',
@@ -1049,43 +885,8 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
     }),
   ]),
 
-  // 25. 黑黄高能连体条 · 顶标视觉炸弹 + 亮黄黑金胶囊卡
-  P('inline-yellow-black-impact', '黑黄高能连体条 · 顶标炸弹 + 亮黄黑金胶囊', 'inline-strip', ['连体', '无框', '黄色', '顶标', '双层胶囊'], [
-    makeEyebrowBadgeLayer('layer-eyebrow-yellow', '黑底亮黄顶标', 'READ THIS CAREFULLY', '#09090B', '#FDE047', {
-      stroke: { color: '#FDE047', width: 2 },
-      radius: 8,
-      anchorOffsetY: -196,
-      fontSize: 25,
-    }),
-    makeStandardTitleLayer('layer-title-inline-yellow', '高能亮黄连体条块封面', '#FDE047', '#09090B', {
-      boxEnabled: false,
-      bgOpacity: 0,
-      lineHeight: 1.44,
-      fontFamily: "'Archivo Black', 'Montserrat', sans-serif",
-      fontSize: 42,
-      fontWeight: 400,
-      fontTransform: 'uppercase',
-      defaultText: 'Stop Ignoring This Short\nPrayer Before Going to\nSleep Tonight!',
-      textBg: {
-        mode: 'inline-joined',
-        color: '#FDE047',
-        opacity: 1,
-        radius: 14,
-        padX: 28,
-        padY: 11,
-        padTop: 11,
-        padBottom: 11,
-      },
-    }),
-    makeStandardInviteLayer('layer-invite-inline-yellow', '亮黄黑金双层胶囊邀约卡', '#09090B', '#F8FAFC', {
-      variant: 'dual-pill',
-      pillTheme: 'vivid-yellow-dark',
-      phoneColor: '#09090B',
-    }),
-  ]),
-
-  // 26. 莫兰迪松针绿 · 奶油治愈连体条 + 翡翠青碧胶囊卡
-  P('sage-organic-inline', '莫兰迪松针绿 · 奶油治愈连体条 + 翡翠胶囊', 'inline-strip', ['连体', '无框', '绿色', '衬线', '双层胶囊'], [
+  // 20. 松针森绿连体条 · 奶油字 + 墨绿上文下号单卡（非胶囊）
+  P('sage-organic-inline', '松针森绿连体条 · 奶油字 + 墨绿单卡', 'inline-strip', ['连体', '无框', '绿色', '衬线', '单卡'], [
     makeStandardTitleLayer('layer-title-sage-inline', '松针森绿奶油连体封面', '#1B3B34', '#F7F3E8', {
       boxEnabled: false,
       bgOpacity: 0,
@@ -1093,7 +894,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       fontFamily: "'Young Serif', 'Lora', serif",
       fontSize: 45,
       fontWeight: 400,
-      defaultText: 'God Never Leaves You\nWalking [color=#FDE68A]Through the Storm[/color]\nAll By Yourself',
+      defaultText: 'God Never Leaves You Walking [color=#FDE68A]Through the Storm[/color] All By Yourself',
       textBg: {
         mode: 'inline-joined',
         color: '#1B3B34',
@@ -1105,16 +906,19 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
         padBottom: 11,
       },
     }),
-    makeStandardInviteLayer('layer-invite-sage-inline', '翡翠青碧双层胶囊邀约卡', '#ECFDF5', '#065F46', {
-      variant: 'dual-pill',
-      pillTheme: 'emerald-green',
-      phoneColor: '#FFFFFF',
+    makeStandardInviteLayer('layer-invite-sage-inline', '森绿上文下号单卡', '#163B30', '#F7F3E8', {
+      variant: 'text-first',
+      phoneColor: '#FDE68A',
+      iconStyle: 'whatsapp-clean',
+      radius: 14,
+      cardBorderWidth: 1.5,
+      cardBorderColor: 'rgba(253, 230, 138, 0.35)',
       fontFamily: "'Lora', 'DM Sans', serif",
     }),
   ]),
 
-  // 27. 极黑鎏金连体条 · 暗夜吸睛 + 曜石黑金胶囊卡
-  P('obsidian-gold-inline', '极黑鎏金连体条 · 暗夜吸睛 + 黑金胶囊', 'inline-strip', ['连体', '无框', '黑金', '深色', '双层胶囊'], [
+  // 21. 极黑鎏金连体条 · 暗夜吸睛 + 黑金立体胶囊
+  P('obsidian-gold-inline', '极黑鎏金连体条 · 暗夜吸睛 + 黑金立体胶囊', 'inline-strip', ['连体', '无框', '黑金', '深色', '双层胶囊'], [
     makeStandardTitleLayer('layer-title-obsidian-inline', '极黑鎏金连体条封面', '#090D16', '#FFFFFF', {
       boxEnabled: false,
       bgOpacity: 0,
@@ -1122,7 +926,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       fontFamily: "'DM Sans', 'Montserrat', sans-serif",
       fontSize: 46,
       fontWeight: 800,
-      defaultText: 'When God Closes One Door,\nHe Is Preparing [color=#FDE047]Something\nFar Greater[/color] Ahead',
+      defaultText: 'When God Closes One Door, He Is Preparing [color=#FDE047]Something Far Greater[/color] Ahead',
       textBg: {
         mode: 'inline-joined',
         color: '#090D16',
@@ -1134,7 +938,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
         padBottom: 11,
       },
     }),
-    makeStandardInviteLayer('layer-invite-obsidian-inline', '曜石黑金双层胶囊邀约卡', '#0F172A', '#F8FAFC', {
+    makeStandardInviteLayer('layer-invite-obsidian-inline', '曜石黑金立体胶囊卡', '#0F172A', '#F8FAFC', {
       variant: 'dual-pill',
       pillTheme: 'obsidian-gold',
       fontFamily: "'DM Sans', 'Montserrat', sans-serif",
@@ -1142,8 +946,8 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
     }),
   ]),
 
-  // 28. 暖奶油咖字连体条 · 温柔书卷 + 香槟鎏金胶囊
-  P('butter-cream-inline', '暖奶油咖字连体条 · 温柔书卷 + 香槟金胶囊', 'inline-strip', ['连体', '无框', '暖色', '衬线', '双层胶囊'], [
+  // 22. 暖奶油咖字连体条 · 书卷暖棕三明治通栏（非胶囊）
+  P('butter-cream-inline', '暖奶油咖字连体条 · 书卷暖棕三明治', 'inline-strip', ['连体', '无框', '暖色', '衬线', '三明治'], [
     makeStandardTitleLayer('layer-title-cream-inline', '暖奶油咖字连体封面', '#FAF3E3', '#292524', {
       boxEnabled: false,
       bgOpacity: 0,
@@ -1151,7 +955,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
       fontFamily: "'Lora', 'Playfair Display', serif",
       fontSize: 45,
       fontWeight: 700,
-      defaultText: 'Read This Verse Slowly\nWhenever [color=#9A3412]Your Heart Feels[/color]\nHeavy and Tired',
+      defaultText: 'Read This Verse Slowly Whenever [color=#9A3412]Your Heart Feels[/color] Heavy and Tired',
       textBg: {
         mode: 'inline-joined',
         color: '#FAF3E3',
@@ -1163,11 +967,23 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
         padBottom: 11,
       },
     }),
-    makeStandardInviteLayer('layer-invite-cream-inline', '香槟鎏金衬线双层胶囊卡', '#FFFDF7', '#292524', {
-      variant: 'dual-pill',
-      pillTheme: 'champagne-gold',
-      phoneColor: '#FFFFFF',
+    makeStandardInviteLayer('layer-invite-cream-inline', '奶油暖棕三明治通栏', '#FAF3E3', '#292524', {
+      variant: 'sandwich',
+      sizing: 'fullWidth',
+      w: 1080,
+      x: 0,
+      radius: 0,
+      phoneColor: '#9A3412',
+      phoneLayout: 'horizontal',
+      phoneInlineGap: 32,
+      iconStyle: 'none',
+      showDivider: false,
+      showChevrons: false,
+      padX: 24,
+      padY: 18,
+      sectionGap: 8,
       fontFamily: "'Lora', 'DM Sans', serif",
+      defaultText: 'Message us on WhatsApp at\nto join our FREE online Bible study.',
     }),
   ]),
 ];

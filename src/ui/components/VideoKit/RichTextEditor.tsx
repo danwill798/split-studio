@@ -4,6 +4,7 @@ import { INLINE_ICON_SVGS, InlineIconId } from '../../../shared/inline-icons.js'
 import { ensureQuestionPunctuation } from '../../../shared/naming.js';
 import {
   applyStyleToRange,
+  extractDarkInlineColor,
   extractStyle,
   mergeRuns,
   parseRuns,
@@ -20,7 +21,23 @@ export interface RichTextEditorProps {
   placeholder?: string;
   minRows?: number;
   showQuestionPunctuation?: boolean;
+  /** 外部基础文字颜色，用于自动判断深色字是否需要浅色编辑画布 */
+  defaultTextColor?: string;
+  /** 编辑画布明暗模式（默认 'auto' 自动检测深色字切换浅底） */
+  canvasTone?: 'auto' | 'dark' | 'light';
   style?: React.CSSProperties;
+}
+
+/** 判断颜色是否为深色（亮度 < 95），深色字体在暗黑编辑框中需要浅底反衬 */
+function isDarkColorHex(hex: string | undefined): boolean {
+  const s = (hex || '').trim();
+  const m = /^#([0-9a-f]{3}|[0-9a-f]{6})$/i.exec(s);
+  if (!m) return false;
+  const full = m[1].length === 3 ? m[1].split('').map((c) => c + c).join('') : m[1];
+  const r = parseInt(full.slice(0, 2), 16);
+  const g = parseInt(full.slice(2, 4), 16);
+  const b = parseInt(full.slice(4, 6), 16);
+  return 0.299 * r + 0.587 * g + 0.114 * b < 95;
 }
 
 /** 根据背景颜色自动选取高对比度前景字色 */
@@ -39,7 +56,7 @@ function findWordRangeAtCursor(text: string, pos: number): { start: number; end:
   const len = text.length;
   if (len === 0) return null;
   const p = Math.max(0, Math.min(len, pos));
-  const isWordChar = (ch: string) => /[\w\u4e00-\u9fa5']/i.test(ch);
+  const isWordChar = (ch: string) => /[\w\u4e00-\u9fa5'+-]/i.test(ch);
 
   let probe = p;
   if (probe === len || !isWordChar(text[probe])) {
@@ -451,6 +468,8 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   placeholder,
   minRows = 3,
   showQuestionPunctuation = false,
+  defaultTextColor,
+  canvasTone = 'auto',
   style,
 }) => {
   const editorRef = useRef<HTMLDivElement | null>(null);
@@ -470,6 +489,14 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
   const [toolbarTip, setToolbarTip] = useState<string | null>(null);
   const [justFixed, setJustFixed] = useState(false);
   const [selRange, setSelRange] = useState<{ start: number; end: number }>({ start: 0, end: 0 });
+  const [toneOverride, setToneOverride] = useState<'auto' | 'dark' | 'light'>(canvasTone);
+
+  const hasDarkText = useMemo(
+    () => extractDarkInlineColor(value) || isDarkColorHex(defaultTextColor),
+    [value, defaultTextColor]
+  );
+  const useLightCanvas =
+    toneOverride === 'light' || (toneOverride === 'auto' && hasDarkText);
 
   const parsedRuns = useMemo(() => parseRuns(value || ''), [value]);
 
@@ -733,50 +760,113 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
           I
         </IxButton>
 
-        <input
-          type="color"
-          className="ix-color"
-          value={textColor}
-          title="选中文字颜色"
-          style={{ width: 22, height: 22 }}
-          onMouseDown={() => {
-            const range = resolveTargetRange();
-            activeColorRangeRef.current = range;
-            if (!range) flashTip('先在文字里选中要调整的部分');
-          }}
-          onChange={(e) => {
-            const hex = e.target.value;
-            setTextColor(hex);
-            if (activeColorRangeRef.current) {
-              applyRangePatch({ color: hex }, activeColorRangeRef.current, false);
-            }
-          }}
-        />
-
-        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+        <div style={{ display: 'inline-flex', alignItems: 'center', borderRadius: 4, border: '1px solid var(--ix-line)', overflow: 'hidden', height: 22 }}>
+          <button
+            type="button"
+            onMouseDown={(e) => {
+              e.preventDefault();
+              const range = resolveTargetRange();
+              if (!range) {
+                flashTip('先在文字里选中要调整的部分');
+                return;
+              }
+              applyRangePatch({ color: textColor }, range, true);
+            }}
+            title={`一键应用当前字体颜色 (${textColor})`}
+            style={{
+              width: 18,
+              height: 22,
+              border: 'none',
+              background: 'rgba(255,255,255,0.04)',
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              padding: 0,
+            }}
+          >
+            <span style={{ width: 12, height: 12, borderRadius: 2, background: textColor, border: '1px solid rgba(255,255,255,0.35)' }} />
+          </button>
           <input
             type="color"
             className="ix-color"
-            value={markBgColor}
-            title="选中文字底色高亮"
-            style={{ width: 22, height: 22 }}
+            value={textColor}
+            title="选择其他字体颜色"
+            style={{ width: 18, height: 22, border: 'none', borderLeft: '1px solid var(--ix-line)', borderRadius: 0 }}
             onMouseDown={() => {
               const range = resolveTargetRange();
               activeColorRangeRef.current = range;
               if (!range) flashTip('先在文字里选中要调整的部分');
             }}
             onChange={(e) => {
-              const bg = e.target.value;
-              setMarkBgColor(bg);
+              const hex = e.target.value;
+              setTextColor(hex);
               if (activeColorRangeRef.current) {
-                applyRangePatch(
-                  { markBg: bg, markFg: contrastFg(bg), bg: undefined },
-                  activeColorRangeRef.current,
-                  false
-                );
+                applyRangePatch({ color: hex }, activeColorRangeRef.current, false);
               }
             }}
           />
+        </div>
+
+        <div style={{ display: 'inline-flex', alignItems: 'center', gap: 2 }}>
+          <div style={{ display: 'inline-flex', alignItems: 'center', borderRadius: 4, border: '1px solid var(--ix-line)', overflow: 'hidden', height: 22 }}>
+            <button
+              type="button"
+              onMouseDown={(e) => {
+                e.preventDefault();
+                const range = resolveTargetRange();
+                if (!range) {
+                  flashTip('先在文字里选中要调整的部分');
+                  return;
+                }
+                applyRangePatch(
+                  { markBg: markBgColor, markFg: contrastFg(markBgColor), bg: undefined },
+                  range,
+                  true
+                );
+              }}
+              title={`一键应用底色高亮 (${markBgColor})`}
+              style={{
+                width: 18,
+                height: 22,
+                border: 'none',
+                background: 'rgba(255,255,255,0.04)',
+                cursor: 'pointer',
+                display: 'inline-flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                padding: 0,
+                fontSize: 10,
+                fontWeight: 800,
+                color: contrastFg(markBgColor),
+              }}
+            >
+              <span style={{ padding: '0 2px', borderRadius: 2, background: markBgColor, lineHeight: '14px' }}>A</span>
+            </button>
+            <input
+              type="color"
+              className="ix-color"
+              value={markBgColor}
+              title="选择其他高亮底色"
+              style={{ width: 18, height: 22, border: 'none', borderLeft: '1px solid var(--ix-line)', borderRadius: 0 }}
+              onMouseDown={() => {
+                const range = resolveTargetRange();
+                activeColorRangeRef.current = range;
+                if (!range) flashTip('先在文字里选中要调整的部分');
+              }}
+              onChange={(e) => {
+                const bg = e.target.value;
+                setMarkBgColor(bg);
+                if (activeColorRangeRef.current) {
+                  applyRangePatch(
+                    { markBg: bg, markFg: contrastFg(bg), bg: undefined },
+                    activeColorRangeRef.current,
+                    false
+                  );
+                }
+              }}
+            />
+          </div>
           <IxButton
             onMouseDown={(e) => {
               e.preventDefault();
@@ -844,6 +934,17 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
         >
           清除
         </IxButton>
+
+        <IxButton
+          onMouseDown={(e) => {
+            e.preventDefault();
+            setToneOverride(useLightCanvas ? 'dark' : 'light');
+          }}
+          title="切换编辑框底色（方便看清黑色或白色文字）"
+          style={{ height: 22, padding: '0 6px', fontSize: 10, marginLeft: 'auto' }}
+        >
+          {useLightCanvas ? '🌙 深底' : '☀ 浅底'}
+        </IxButton>
       </div>
 
       {/* 所见即所得富文本编辑区 */}
@@ -855,7 +956,7 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
               top: 6,
               left: 8,
               right: 8,
-              color: 'var(--ix-tx3)',
+              color: useLightCanvas ? '#64748b' : 'var(--ix-tx3)',
               fontSize: 12,
               lineHeight: '20px',
               pointerEvents: 'none',
@@ -920,6 +1021,48 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             e.preventDefault();
             const plain = e.clipboardData.getData('text/plain');
             if (!plain) return;
+            const hasRichTag =
+              /\[\/?(?:color|c|bg|mark|size|icon|b|i|u|s)(?:=[^\]]*)?\]|<\/?c(?:\s+[^>]*)?>/i.test(
+                plain
+              );
+            if (hasRichTag) {
+              const selRangeLive = readCurrentSelection() ?? lastSelectionRef.current;
+              const startOffset = selRangeLive.start;
+              const endOffset = selRangeLive.end;
+              const fullPlain = runsPlainText(parsedRuns);
+              const beforeRuns = parsedRuns.length > 0 ? parseRuns(serializeRuns(applyStyleToRange(parsedRuns, 0, fullPlain.length, {}))) : [];
+              // 通过拼接纯文本起止位置重建 runs：先取 [0, startOffset) 与 [endOffset, len)
+              const takeRange = (runsList: RichRun[], from: number, to: number): RichRun[] => {
+                if (from >= to) return [];
+                const acc: RichRun[] = [];
+                let p = 0;
+                for (const r of runsList) {
+                  const len = r.icon ? 1 : r.text.length;
+                  const rEnd = p + len;
+                  if (rEnd > from && p < to) {
+                    if (r.icon) {
+                      acc.push({ text: '', icon: r.icon });
+                    } else {
+                      const s0 = Math.max(0, from - p);
+                      const e0 = Math.min(len, to - p);
+                      if (e0 > s0) acc.push({ ...r, text: r.text.slice(s0, e0) });
+                    }
+                  }
+                  p = rEnd;
+                }
+                return acc;
+              };
+              const leftRuns = takeRange(beforeRuns.length ? parsedRuns : parsedRuns, 0, startOffset);
+              const pastedRuns = parseRuns(plain);
+              const rightRuns = takeRange(parsedRuns, endOffset, fullPlain.length);
+              const mergedNext = mergeRuns([...leftRuns, ...pastedRuns, ...rightRuns]);
+              const nextBbcode = serializeRuns(mergedNext);
+              const newCursor = startOffset + runsPlainText(pastedRuns).length;
+              pendingSelectionRef.current = { start: newCursor, end: newCursor };
+              lastSyncedValueRef.current = '';
+              onChange(nextBbcode);
+              return;
+            }
             const ok = document.execCommand('insertText', false, plain);
             if (!ok) {
               const sel = window.getSelection();
@@ -944,7 +1087,19 @@ export const RichTextEditor: React.FC<RichTextEditorProps> = ({
             minHeight,
             maxHeight: 220,
             lineHeight: '20px',
-            borderColor: isFocused ? 'var(--ix-ac)' : undefined,
+            background: useLightCanvas ? '#f1f5f9' : undefined,
+            color: useLightCanvas
+              ? defaultTextColor && isDarkColorHex(defaultTextColor)
+                ? defaultTextColor
+                : '#0f172a'
+              : defaultTextColor && !isDarkColorHex(defaultTextColor)
+              ? defaultTextColor
+              : undefined,
+            borderColor: isFocused
+              ? 'var(--ix-ac)'
+              : useLightCanvas
+              ? '#cbd5e1'
+              : undefined,
             ...style,
           }}
         />

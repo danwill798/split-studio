@@ -1,6 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useStore } from '../../store/index.js';
 import { cleanTitleFromFilename } from '../../../shared/naming.js';
+import { loadImportTitleRule } from '../../utils/namingPrefs.js';
 import {
   X,
   Check,
@@ -77,25 +78,35 @@ export const TextExpandModal: React.FC = () => {
     }, 10);
   };
 
-  // 英文首字母大写转换 (Title Case)
+  const RICH_TAG_TOKEN_RE =
+    /(\[\/?(?:b|i|u|s|color(?:=[^\]]+)?|c(?:=[^\]]+)?|size(?:=[^\]]+)?|bg(?:=[^\]]+)?|mark(?:=[^\]]+)?)\]|<\/?(?:b|i|u|s|c|color|mark|span|font|bg)(?:\s+[^>]*)?>)/gi;
+
+  // 英文首字母大写转换 (Title Case)，跳过 BBCode / HTML 富文本标签
   const handleTitleCase = () => {
-    const transformed = val.replace(/\w\S*/g, (txt) => {
-      return txt.charAt(0).toUpperCase() + txt.substr(1).toLowerCase();
-    });
+    const transformed = val
+      .split(RICH_TAG_TOKEN_RE)
+      .map((seg, idx) =>
+        idx % 2 === 1
+          ? seg
+          : seg.replace(/\w\S*/g, (txt) => txt.charAt(0).toUpperCase() + txt.slice(1).toLowerCase())
+      )
+      .join('');
     setVal(transformed);
   };
 
-  // 大小写切换
+  // 大小写切换（仅转换可见文本，保留富文本标签原样）
   const handleToggleCase = () => {
-    if (val === val.toUpperCase()) {
-      setVal(val.toLowerCase());
-    } else {
-      setVal(val.toUpperCase());
-    }
+    const plain = val.replace(RICH_TAG_TOKEN_RE, '');
+    const toLower = plain.length > 0 && plain === plain.toUpperCase();
+    const transformed = val
+      .split(RICH_TAG_TOKEN_RE)
+      .map((seg, idx) => (idx % 2 === 1 ? seg : toLower ? seg.toLowerCase() : seg.toUpperCase()))
+      .join('');
+    setVal(transformed);
   };
 
   const lineCount = val ? val.split(/\r?\n/).length : 0;
-  const charCount = val.length;
+  const charCount = val.replace(RICH_TAG_TOKEN_RE, '').length;
 
   return (
     <div
@@ -208,7 +219,8 @@ export const TextExpandModal: React.FC = () => {
               <button
                 type="button"
                 onClick={() => {
-                  const clean = cleanTitleFromFilename(activeRow.longVideo) || activeRow.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
+                  const rule = loadImportTitleRule(useStore.getState().settings);
+                  const clean = cleanTitleFromFilename(activeRow.longVideo, rule) || activeRow.longVideo.split(/[\\/]/).pop()?.replace(/\.[^.]+$/, '') || '';
                   if (clean) setVal(clean);
                 }}
                 className="ghost"

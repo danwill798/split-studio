@@ -17,6 +17,12 @@ import {
 } from '../layer-editor/quickTransform.js';
 import { computeSplitAnchorOffset, detectSplitAnchorBias } from '../../../shared/layout.js';
 import {
+  buildGroupCenterPositionPatches,
+  buildGroupSplitAlignPatches,
+  getGroupBounds,
+} from '../../../shared/layer-groups.js';
+import type { Layer } from '../../../shared/types.js';
+import {
   WA_PILL_THEMES,
   WA_CARD_THEMES,
   WA_VARIANT_LABELS,
@@ -28,7 +34,14 @@ import {
   buildWaAbsoluteScalePatch,
   buildWaFullWidthPatch,
 } from '../../../shared/wa-card.js';
+import { parsePhoneLines, reversePhoneLines } from '../../../shared/phone-groups.js';
 import { isVideoMediaPath } from '../../../shared/media-layer.js';
+import { hasInlineColorTags, stripInlineColorTags } from '../../../shared/rich-runs.js';
+import {
+  DEFAULT_ENTER_ANIM_DUR,
+  DEFAULT_EXIT_ANIM_DUR,
+  LAYER_ANIM_OPTIONS,
+} from '../../../shared/layer-anim.js';
 import { VIRAL_SOLID_THEMES } from '../VideoKit/inspector/TextContentInspector.js';
 
 /* ─────────────────────────────────────────────────────────────
@@ -270,7 +283,10 @@ export interface QuickLayerHudProps {
   canvasH?: number;
   /** 当前任务分界线的实际像素位置 */
   splitPx: number;
+  /** 若当前图层属于分组，传入同组已解析成员（长度 >= 2 时支持整组对齐中缝/定位） */
+  groupMembers?: Layer[];
   onPatch: (patch: Record<string, any>) => void;
+  onBatchPatch?: (patches: Record<string, Record<string, any>>) => void;
   onDelete: () => void;
   onDuplicate?: () => void;
   onPickMedia?: () => void;
@@ -301,7 +317,9 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
   canvasW = CANVAS_W,
   canvasH = CANVAS_H,
   splitPx,
+  groupMembers,
   onPatch,
+  onBatchPatch,
   onDelete,
   onDuplicate,
   onPickMedia,
@@ -321,6 +339,7 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
   const ch = canvasH || CANVAS_H;
 
   const [lockRatio, setLockRatio] = useState(true);
+  const [groupAlignMode, setGroupAlignMode] = useState(true);
   const [showAdvanced, setShowAdvanced] = useState<boolean>(() => {
     try {
       return localStorage.getItem('quick_hud_advanced') === 'true';
@@ -342,10 +361,22 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
   if (baseRef.current.id !== layer.id) baseRef.current = { id: layer.id, w: layer.w || 1 };
   const scalePct = isWa ? getWaScalePct(layer) : Math.round(((layer.w || 1) / baseRef.current.w) * 100);
 
-  const { cx, cy } = getCenterPos(layer, cw, ch);
-  const anchored = isSplitAnchoredLayer(layer);
-  const offset = Math.round(layer.anchorOffsetY ?? 0);
-  const bias: 'above' | 'center' | 'below' = layer.anchorBias || detectSplitAnchorBias(offset);
+  const hasGroup = Boolean(groupMembers && groupMembers.length >= 2 && onBatchPatch);
+  const useGroupAlign = hasGroup && groupAlignMode;
+  const groupBounds = useGroupAlign && groupMembers ? getGroupBounds(groupMembers) : null;
+
+  const singleCenter = getCenterPos(layer, cw, ch);
+  const cx = groupBounds ? Math.round(groupBounds.x + groupBounds.w / 2 - cw / 2) : singleCenter.cx;
+  const cy = groupBounds ? Math.round(groupBounds.y + groupBounds.h / 2 - ch / 2) : singleCenter.cy;
+  const anchored = useGroupAlign && groupMembers
+    ? groupMembers.every((m) => isSplitAnchoredLayer(m))
+    : isSplitAnchoredLayer(layer);
+  const offset = groupBounds
+    ? Math.round(groupBounds.y + groupBounds.h / 2 - splitPx)
+    : Math.round(layer.anchorOffsetY ?? 0);
+  const bias: 'above' | 'center' | 'below' = useGroupAlign
+    ? detectSplitAnchorBias(offset)
+    : layer.anchorBias || detectSplitAnchorBias(offset);
 
   const font = layer.font || {};
   const fontSize = Math.round(font.size ?? DEFAULT_FONT_SIZE);
@@ -394,8 +425,55 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
     onPatch(buildScalePatch(layer, target / curPct, splitPx));
   };
 
-  const setBias = (b: 'above' | 'center' | 'below') =>
+  const setBias = (b: 'above' | 'center' | 'below') => {
+    if (useGroupAlign && groupMembers && onBatchPatch) {
+      onBatchPatch(buildGroupSplitAlignPatches(groupMembers, b, { splitPx }));
+      return;
+    }
     onPatch({ anchor: 'split', anchorBias: b, anchorOffsetY: computeSplitAnchorOffset(b, layer.h || 0, 0) });
+  };
+
+  const applySplitOffset = (v: number) => {
+    if (useGroupAlign && groupMembers && onBatchPatch) {
+      onBatchPatch(buildGroupSplitAlignPatches(groupMembers, 'offset', { splitPx, offsetY: v }));
+      return;
+    }
+    onPatch({ anchor: 'split', anchorBias: detectSplitAnchorBias(v), anchorOffsetY: v });
+  };
+
+  const detachSplitAnchor = () => {
+    if (useGroupAlign && groupMembers && onBatchPatch) {
+      onBatchPatch(buildGroupSplitAlignPatches(groupMembers, 'canvas', { splitPx }));
+      return;
+    }
+    onPatch({ anchor: 'canvas', anchorOffsetY: undefined });
+  };
+
+  const applyCenterX = (v: number) => {
+    if (useGroupAlign && groupMembers && onBatchPatch) {
+      onBatchPatch(buildGroupCenterPositionPatches(groupMembers, { cx: v }, { canvasW: cw, canvasH: ch, splitPx }));
+      return;
+    }
+    onPatch(buildCenterXPatch(layer, v, cw));
+  };
+
+  const applyCenterY = (v: number) => {
+    if (useGroupAlign && groupMembers && onBatchPatch) {
+      onBatchPatch(buildGroupCenterPositionPatches(groupMembers, { cy: v }, { canvasW: cw, canvasH: ch, splitPx }));
+      return;
+    }
+    onPatch(buildCenterYPatch(layer, v, splitPx, ch));
+  };
+
+  const applyResetPosition = () => {
+    if (useGroupAlign && groupMembers && onBatchPatch) {
+      onBatchPatch(
+        buildGroupCenterPositionPatches(groupMembers, { cx: 0, cy: 0 }, { canvasW: cw, canvasH: ch, splitPx })
+      );
+      return;
+    }
+    onPatch(buildResetPositionPatch(layer, cw, ch));
+  };
 
   const stop = {
     onClick: (e: React.MouseEvent) => e.stopPropagation(),
@@ -589,24 +667,93 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
         </div>
       )}
 
+      {/* 分组整体对齐模式开关（仅当前图层处于分组中时显示） */}
+      {hasGroup && groupMembers && (
+        <div
+          style={{
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'space-between',
+            gap: 6,
+            padding: '3px 6px',
+            borderRadius: 5,
+            background: useGroupAlign ? 'rgba(245, 158, 11, 0.14)' : 'rgba(148, 163, 184, 0.08)',
+            border: useGroupAlign
+              ? '1px solid rgba(245, 158, 11, 0.42)'
+              : '1px solid rgba(148, 163, 184, 0.22)',
+            fontSize: 9.5,
+          }}
+        >
+          <span style={{ color: useGroupAlign ? '#fcd34d' : '#94a3b8', fontWeight: 700, whiteSpace: 'nowrap' }}>
+            📦 {useGroupAlign ? `整组对齐 (${groupMembers.length}层联动)` : `仅调当前层`}
+          </span>
+          <div style={{ display: 'inline-flex', gap: 3 }}>
+            <MiniBtn
+              active={useGroupAlign}
+              color="#f59e0b"
+              onClick={() => setGroupAlignMode(true)}
+              title="位置与中缝按钮作为整体联动同组全部图层，保持组内间距不变"
+              style={{ height: 18, padding: '0 6px', fontSize: 9.5 }}
+            >
+              整组
+            </MiniBtn>
+            <MiniBtn
+              active={!useGroupAlign}
+              color="#38bdf8"
+              onClick={() => setGroupAlignMode(false)}
+              title="只微调当前这一层的位置与中缝，不带动同组其他层"
+              style={{ height: 18, padding: '0 6px', fontSize: 9.5 }}
+            >
+              单层
+            </MiniBtn>
+          </div>
+        </div>
+      )}
+
       {/* 位置（画面中心原点坐标） */}
-      <Row label="位置" title="以画面正中心为原点 (0,0)：X 向右为正，Y 向下为正（与右侧面板一致）">
+      <Row
+        label="位置"
+        title={
+          useGroupAlign
+            ? '整组模式：移动整个组合的中心位置，组内各层相对间距不变'
+            : '以画面正中心为原点 (0,0)：X 向右为正，Y 向下为正（与右侧面板一致）'
+        }
+      >
         <Axis k="X" />
-        <NumField value={cx} width={44} onChange={(v) => onPatch(buildCenterXPatch(layer, v, cw))} />
+        <NumField value={cx} width={44} onChange={applyCenterX} />
         <Axis k="Y" />
-        <NumField value={cy} width={44} onChange={(v) => onPatch(buildCenterYPatch(layer, v, splitPx, ch))} />
-        <MiniBtn onClick={() => onPatch(buildCenterXPatch(layer, 0, cw))} title="水平居中 (X=0)">⇔</MiniBtn>
-        <MiniBtn onClick={() => onPatch(buildResetPositionPatch(layer, cw, ch))} title="重置位置：回到画面正中心 (0,0)">↺</MiniBtn>
+        <NumField value={cy} width={44} onChange={applyCenterY} />
+        <MiniBtn onClick={() => applyCenterX(0)} title={useGroupAlign ? '整组水平居中 (X=0)' : '水平居中 (X=0)'}>⇔</MiniBtn>
+        <MiniBtn onClick={applyResetPosition} title={useGroupAlign ? '整组重置到画面正中心 (0,0)' : '重置位置：回到画面正中心 (0,0)'}>↺</MiniBtn>
       </Row>
 
       {/* 中缝联动 */}
-      <Row label="中缝" title="跟随分界线：分屏比例变化时，图层自动随中缝移动">
+      <Row
+        label="中缝"
+        title={
+          useGroupAlign
+            ? '整组对齐分界线：将整个组合作为一个整体贴中缝上方 / 居中 / 下方，保持组内间距不变'
+            : '跟随分界线：分屏比例变化时，图层自动随中缝移动'
+        }
+      >
         {(['above', 'center', 'below'] as const).map((b) => (
           <MiniBtn
             key={b}
             onClick={() => setBias(b)}
             active={anchored && bias === b}
-            title={b === 'above' ? '偏上：底边贴紧中缝上方' : b === 'center' ? '居中：中心对齐中缝' : '偏下：顶边贴紧中缝下方'}
+            title={
+              useGroupAlign
+                ? b === 'above'
+                  ? '整组偏上：整组底边贴紧中缝上方'
+                  : b === 'center'
+                  ? '整组居中：整组中心正对分界线中缝'
+                  : '整组偏下：整组顶边贴紧中缝下方'
+                : b === 'above'
+                ? '偏上：底边贴紧中缝上方'
+                : b === 'center'
+                ? '居中：中心对齐中缝'
+                : '偏下：顶边贴紧中缝下方'
+            }
           >
             {b === 'above' ? '▲' : b === 'center' ? '■' : '▼'}
           </MiniBtn>
@@ -617,15 +764,18 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
               value={offset}
               width={38}
               accent="#38bdf8"
-              title="中缝微调偏移：负值向上，正值向下"
-              onChange={(v) => onPatch({ anchor: 'split', anchorBias: detectSplitAnchorBias(v), anchorOffsetY: v })}
+              title={useGroupAlign ? '整组相对中缝的偏移：负值向上，正值向下' : '中缝微调偏移：负值向上，正值向下'}
+              onChange={applySplitOffset}
             />
-            <MiniBtn onClick={() => onPatch({ anchor: 'canvas', anchorOffsetY: undefined })} title="取消跟随分界线，改为画布固定坐标">
+            <MiniBtn
+              onClick={detachSplitAnchor}
+              title={useGroupAlign ? '取消整组跟随分界线，改为画布固定坐标' : '取消跟随分界线，改为画布固定坐标'}
+            >
               ✕
             </MiniBtn>
           </>
         ) : (
-          <MiniBtn onClick={() => setBias('center')} title="点击开启跟随分屏中缝线">
+          <MiniBtn onClick={() => setBias('center')} title={useGroupAlign ? '整组开启跟随分屏中缝线并居中' : '点击开启跟随分屏中缝线'}>
             ⚓开启跟随
           </MiniBtn>
         )}
@@ -689,15 +839,15 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
       {/* WA 邀约卡专属：版式 / 配色 / 图标 / 字号 / 文案 / 尺寸模式 */}
       {isWa && (
         <>
-          <Row label="版式" title="切换邀约卡版式（保留号码、文案和位置）">
-            {(['dual-pill', 'phones-first', 'text-first', 'sandwich'] as const).map((v) => (
+          <Row label="版式" title="切换邀约卡版式（自由版式保留全部样式并解锁无底框/羽化/对齐）">
+            {(['dual-pill', 'phones-first', 'text-first', 'sandwich', 'free'] as const).map((v) => (
               <MiniBtn
                 key={v}
                 active={layer.variant === v}
-                onClick={() => onPatch(buildWaVariantPatch(layer, v))}
+                onClick={() => onPatch(buildWaVariantPatch(layer, v, cw))}
                 title={WA_VARIANT_LABELS[v]}
               >
-                {v === 'dual-pill' ? '胶囊' : v === 'phones-first' ? '上号' : v === 'text-first' ? '上文' : '三明治'}
+                {v === 'dual-pill' ? '胶囊' : v === 'phones-first' ? '上号' : v === 'text-first' ? '上文' : v === 'sandwich' ? '三明治' : '自由'}
               </MiniBtn>
             ))}
             <MiniBtn
@@ -737,6 +887,7 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
                   })
                 : WA_CARD_THEMES.slice(0, 8).map((c) => {
                     const isAct =
+                      layer.boxEnabled !== false &&
                       (layer.cardBg || '').toUpperCase() === c.bg.toUpperCase() &&
                       (layer.phoneColor || '').toUpperCase() === c.phone.toUpperCase();
                     return (
@@ -761,11 +912,45 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
                 type="color"
                 value={layer.variant === 'dual-pill' ? layer.pillColor || '#059669' : layer.cardBg || '#FFFFFF'}
                 onChange={(e) =>
-                  onPatch(layer.variant === 'dual-pill' ? { pillColor: e.target.value } : { cardBg: e.target.value })
+                  onPatch(
+                    layer.variant === 'dual-pill'
+                      ? { pillColor: e.target.value }
+                      : { boxEnabled: true, bgGradient: null, cardBg: e.target.value }
+                  )
                 }
                 style={{ width: 17, height: 17, border: 'none', cursor: 'pointer', padding: 0, background: 'transparent' }}
                 title="自定义卡片/胶囊底色"
               />
+              {layer.variant !== 'dual-pill' && (
+                <>
+                  <MiniBtn
+                    active={layer.boxEnabled === false}
+                    onClick={() => onPatch({ boxEnabled: layer.boxEnabled === false ? true : false })}
+                    title="开关背景底板（关闭 = 纯文字号码无底框）"
+                  >
+                    无底
+                  </MiniBtn>
+                  <MiniBtn
+                    active={Boolean(layer.boxEnabled !== false && layer.feather?.enabled)}
+                    onClick={() => {
+                      const on = !(layer.boxEnabled !== false && layer.feather?.enabled);
+                      onPatch(
+                        on
+                          ? {
+                              boxEnabled: true,
+                              feather: { enabled: true, dir: 'left-right', start: 55, end: 100 },
+                              cardBorderWidth: 0,
+                              cardShadow: undefined,
+                            }
+                          : { feather: { ...(layer.feather || { dir: 'left-right' }), enabled: false } }
+                      );
+                    }}
+                    title="开启/关闭背景左右透明渐隐羽化"
+                  >
+                    渐隐
+                  </MiniBtn>
+                </>
+              )}
             </div>
           </Row>
           <Row label="号色" title="单独修改号码文字颜色">
@@ -776,7 +961,14 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
                   <button
                     key={hex}
                     type="button"
-                    onClick={() => onPatch({ phoneColor: hex })}
+                    onClick={() =>
+                      onPatch({
+                        phoneColor: hex,
+                        ...(hasInlineColorTags(layer.phones)
+                          ? { phones: stripInlineColorTags(layer.phones) }
+                          : {}),
+                      })
+                    }
                     style={{
                       width: 14,
                       height: 14,
@@ -793,7 +985,14 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
               <input
                 type="color"
                 value={/^#[0-9a-f]{6}$/i.test(layer.phoneColor || '') ? layer.phoneColor : '#FACC15'}
-                onChange={(e) => onPatch({ phoneColor: e.target.value })}
+                onChange={(e) =>
+                  onPatch({
+                    phoneColor: e.target.value,
+                    ...(hasInlineColorTags(layer.phones)
+                      ? { phones: stripInlineColorTags(layer.phones) }
+                      : {}),
+                  })
+                }
                 style={{ width: 17, height: 17, border: 'none', cursor: 'pointer', padding: 0, background: 'transparent' }}
                 title="自定义号码颜色"
               />
@@ -808,7 +1007,14 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
                     <button
                       key={hex}
                       type="button"
-                      onClick={() => onPatch({ textColor: hex })}
+                      onClick={() =>
+                        onPatch({
+                          textColor: hex,
+                          ...(hasInlineColorTags(layer.defaultText)
+                            ? { defaultText: stripInlineColorTags(layer.defaultText) }
+                            : {}),
+                        })
+                      }
                       style={{
                         width: 14,
                         height: 14,
@@ -825,7 +1031,14 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
                 <input
                   type="color"
                   value={/^#[0-9a-f]{6}$/i.test(layer.textColor || '') ? layer.textColor : '#FFFFFF'}
-                  onChange={(e) => onPatch({ textColor: e.target.value })}
+                  onChange={(e) =>
+                    onPatch({
+                      textColor: e.target.value,
+                      ...(hasInlineColorTags(layer.defaultText)
+                        ? { defaultText: stripInlineColorTags(layer.defaultText) }
+                        : {}),
+                    })
+                  }
                   style={{ width: 17, height: 17, border: 'none', cursor: 'pointer', padding: 0, background: 'transparent' }}
                   title="自定义文案颜色"
                 />
@@ -836,18 +1049,28 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
             <MiniBtn onClick={() => onPatch({ phoneSize: Math.max(12, layer.phoneSize - 2) })} title="号码字号 −2">A−</MiniBtn>
             <NumField value={layer.phoneSize} width={38} min={12} max={200} onChange={(v) => onPatch({ phoneSize: v })} />
             <MiniBtn onClick={() => onPatch({ phoneSize: layer.phoneSize + 2 })} title="号码字号 +2">A+</MiniBtn>
-            {layer.variant !== 'dual-pill' && (
+            {(() => {
+              const effHoriz =
+                (layer.phoneLayout ?? (layer.variant === 'sandwich' ? 'horizontal' : 'vertical')) ===
+                'horizontal';
+              return (
+                <MiniBtn
+                  active={effHoriz}
+                  onClick={() =>
+                    onPatch({ phoneLayout: effHoriz ? 'vertical' : 'horizontal' })
+                  }
+                  title="切换号码排列：竖排（上下两行） / 横排（左右并排）"
+                >
+                  {effHoriz ? '⇄横排' : '⇅竖排'}
+                </MiniBtn>
+              );
+            })()}
+            {parsePhoneLines(layer.phones).length >= 2 && (
               <MiniBtn
-                active={layer.phoneLayout === 'horizontal' || layer.variant === 'sandwich'}
-                onClick={() =>
-                  onPatch({
-                    phoneLayout:
-                      layer.phoneLayout === 'horizontal' || layer.variant === 'sandwich' ? 'vertical' : 'horizontal',
-                  })
-                }
-                title="切换号码排列：竖排（单列） / 横排（并排）"
+                onClick={() => onPatch({ phones: reversePhoneLines(layer.phones) })}
+                title="上下对调双号显示顺序"
               >
-                {layer.phoneLayout === 'horizontal' || layer.variant === 'sandwich' ? '⇄横排' : '⇅竖排'}
+                ⇅换位
               </MiniBtn>
             )}
           </Row>
@@ -870,7 +1093,7 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
           <Row label="尺寸" title="通栏平铺：左右贴满屏幕边界；自适应：随内容自动伸缩；定宽：锁定宽度">
             <MiniBtn
               active={layer.sizing === 'fullWidth'}
-              onClick={() => onPatch(buildWaFullWidthPatch(layer))}
+              onClick={() => onPatch(buildWaFullWidthPatch(layer, cw))}
               title="一键通栏：左右平铺铺满整个画面，两侧无缝贴边"
             >
               ↔ 铺满
@@ -1254,11 +1477,75 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
           marginTop: 1,
         }}
       >
-        {showAdvanced ? '收起微调 ▴' : '旋转 / 淡入淡出 ▾'}
+        {showAdvanced ? '收起微调 ▴' : '动效 / 旋转 ▾'}
       </button>
 
       {showAdvanced && (
         <>
+          <Row label="动效" title="入场与出场动画（默认无动画）">
+            <select
+              value={layer.enterAnim || 'none'}
+              onChange={(e) =>
+                onPatch({
+                  enterAnim: e.target.value,
+                  ...(e.target.value !== 'none' && layer.enterAnimDur === undefined
+                    ? { enterAnimDur: DEFAULT_ENTER_ANIM_DUR }
+                    : {}),
+                })
+              }
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 22,
+                padding: '0 4px',
+                lineHeight: '20px',
+                boxSizing: 'border-box',
+                fontSize: 10.5,
+                background: '#0f172a',
+                color: '#e2e8f0',
+                border: '1px solid rgba(148,163,184,0.28)',
+                borderRadius: 4,
+              }}
+              title="入场动画"
+            >
+              {LAYER_ANIM_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  入:{o.enterLabel}
+                </option>
+              ))}
+            </select>
+            <select
+              value={layer.exitAnim || 'none'}
+              onChange={(e) =>
+                onPatch({
+                  exitAnim: e.target.value,
+                  ...(e.target.value !== 'none' && layer.exitAnimDur === undefined
+                    ? { exitAnimDur: DEFAULT_EXIT_ANIM_DUR }
+                    : {}),
+                })
+              }
+              style={{
+                flex: 1,
+                minWidth: 0,
+                height: 22,
+                padding: '0 4px',
+                lineHeight: '20px',
+                boxSizing: 'border-box',
+                fontSize: 10.5,
+                background: '#0f172a',
+                color: '#e2e8f0',
+                border: '1px solid rgba(148,163,184,0.28)',
+                borderRadius: 4,
+              }}
+              title="出场动画"
+            >
+              {LAYER_ANIM_OPTIONS.map((o) => (
+                <option key={o.value} value={o.value}>
+                  出:{o.exitLabel}
+                </option>
+              ))}
+            </select>
+          </Row>
           <Row label="旋转">
             <NumField value={rotationDeg} width={44} min={-180} max={180} onChange={(v) => onPatch({ rotation: v })} />
             <span style={{ color: '#64748b', fontSize: 9.5 }}>°</span>

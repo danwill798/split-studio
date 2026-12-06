@@ -264,7 +264,7 @@ export const PresetEditor: React.FC = () => {
                     <label style={{ display: 'block', fontSize: 12, marginBottom: 4 }}>背景色:</label>
                     <input
                       type="color"
-                      value={selectedLayer.bgColor.startsWith('#') ? selectedLayer.bgColor : '#B5651D'}
+                      value={(selectedLayer.bgColor || '').startsWith('#') ? selectedLayer.bgColor : '#B5651D'}
                       onChange={(e) => handleUpdateLayer({ bgColor: e.target.value })}
                       style={{ width: '100%', height: 32, padding: 0 }}
                     />

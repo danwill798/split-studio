@@ -4,6 +4,7 @@ import fs from 'fs';
 import path from 'path';
 import os from 'os';
 import { isUnsafePathInput } from '../security.js';
+import { groupLooseFilesByDir } from '../../shared/media-pool.js';
 
 function isSafeSingleEntryName(name: unknown): name is string {
   if (typeof name !== 'string') return false;
@@ -91,6 +92,10 @@ const EXCLUDABLE_MEDIA_EXTS = new Set([
   '.heif',
 ]);
 
+/**
+ * 将指定媒体文件物理移动到当前目录下的排除子目录（默认「已排除」），
+ * 支持同名防覆盖自动递增序号，以及跨驱动器 EXDEV 回退。
+ */
 export function excludeFileOnDisk(
   filePath: string,
   excludeDirName = '已排除'
@@ -113,14 +118,13 @@ export function excludeFileOnDisk(
   if (!fs.existsSync(resolved)) {
     throw new Error(`文件不存在: ${resolved}`);
   }
-  const stat = fs.statSync(resolved);
-  if (!stat.isFile()) {
-    throw new Error(`目标路径不是文件: ${resolved}`);
+  const stat = fs.lstatSync(resolved);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(`目标路径不是普通文件或为符号链接: ${resolved}`);
   }
 
   const parentDir = path.dirname(resolved);
-  const safeDirName =
-    (excludeDirName || '已排除').trim().replace(/[\\/:*?"<>|]/g, '_') || '已排除';
+  const safeDirName = (excludeDirName || '已排除').trim().replace(/[\\/:*?"<>|]/g, '_') || '已排除';
   const targetDir = path.join(parentDir, safeDirName);
 
   if (!fs.existsSync(targetDir)) {
@@ -157,6 +161,7 @@ export function excludeFileOnDisk(
   };
 }
 
+/** 递归收集某个文件夹下的全部匹配文件 */
 function collectFilesRecursive(
   dirPath: string,
   allowedExts: Set<string> | null,
@@ -199,20 +204,36 @@ function collectFilesRecursive(
   return files;
 }
 
+/** 文件类型 → Windows 对话框过滤器（固定映射，不拼接用户输入，避免脚本注入） */
 const FILE_FILTERS: Record<string, string> = {
   video: '视频文件|*.mp4;*.mov;*.mkv;*.webm;*.avi;*.m4v|所有文件|*.*',
   audio: '音频文件|*.mp3;*.wav;*.aac;*.m4a;*.flac;*.ogg|所有文件|*.*',
   image: '图片文件|*.png;*.jpg;*.jpeg;*.webp|所有文件|*.*',
-  media:
-    '媒体文件|*.mp4;*.mov;*.mkv;*.webm;*.mp3;*.wav;*.aac;*.m4a;*.png;*.jpg;*.jpeg;*.webp|所有文件|*.*',
+  media: '媒体文件|*.mp4;*.mov;*.mkv;*.webm;*.mp3;*.wav;*.aac;*.m4a;*.png;*.jpg;*.jpeg;*.webp|所有文件|*.*',
   table: '表格文件|*.xlsx;*.xls;*.csv;*.tsv|所有文件|*.*',
 };
+
+/**
+ * 运行一段 PowerShell 并按行返回输出。
+ * 关键：先把 PowerShell 的输出编码设为 UTF-8，否则中文 Windows 默认用 GBK 输出，
+ * Node 按 UTF-8 解码会把中文路径变成乱码。
+ */
+function resolveWindowsBin(relSegments: string[], fallback: string): string {
+  if (process.platform !== 'win32') return fallback;
+  const sysRoot = process.env.SystemRoot || 'C:\\Windows';
+  const full = path.join(sysRoot, ...relSegments);
+  return fs.existsSync(full) ? full : fallback;
+}
 
 function runPowerShellLines(script: string, timeoutMs = 0): Promise<string[]> {
   if (process.platform !== 'win32') return Promise.resolve([]);
   return new Promise((resolve) => {
+    const psExe = resolveWindowsBin(
+      ['System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'],
+      'powershell.exe'
+    );
     const fullScript = `[Console]::OutputEncoding = [System.Text.Encoding]::UTF8\n${script}`;
-    const proc = spawn('powershell.exe', ['-NoProfile', '-STA', '-Command', fullScript], {
+    const proc = spawn(psExe, ['-NoProfile', '-STA', '-Command', fullScript], {
       windowsHide: true,
     });
     const chunks: Buffer[] = [];
@@ -246,6 +267,7 @@ function runPowerShellLines(script: string, timeoutMs = 0): Promise<string[]> {
   });
 }
 
+/** 用一个置顶的隐藏窗体作为对话框的父窗口，保证对话框弹在浏览器前面 */
 const OWNER_FORM = `
 Add-Type -AssemblyName System.Windows.Forms
 $owner = New-Object System.Windows.Forms.Form -Property @{ TopMost = $true; ShowInTaskbar = $false }
@@ -363,15 +385,25 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     }
   );
 
-  fastify.post<{ Body: { paths: string[]; exts?: string[]; recursive?: boolean } }>(
+  /**
+   * 批量扫描一组绝对路径（支持多个文件夹、含子文件夹的父目录、或零散文件混排）
+   * 返回每个文件夹的详情及展平后的总文件列表
+   */
+  fastify.post<{ Body: { paths: string[]; exts?: string[]; recursive?: boolean; filesOnly?: boolean } }>(
     '/api/fs/scan-paths',
     async (req) => {
       const rawPaths = Array.isArray(req.body?.paths) ? req.body.paths : [];
       const exts = req.body?.exts || DEFAULT_MEDIA_EXTS;
       const recursive = req.body?.recursive !== false;
+      const filesOnly = req.body?.filesOnly === true;
       const allowedExts = new Set(exts.map((e) => e.toLowerCase()));
 
-      const folders: Array<{ folderPath: string; folderName: string; files: string[] }> = [];
+      const folders: Array<{
+        folderPath: string;
+        folderName: string;
+        files: string[];
+        sourceType: 'folder' | 'files';
+      }> = [];
       const mountedDirs: string[] = [];
       const looseFiles: string[] = [];
       const allFilesSet = new Set<string>();
@@ -385,6 +417,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
         try {
           const st = fs.statSync(resolved);
           if (st.isDirectory()) {
+            if (filesOnly) continue;
             const files = recursive
               ? collectFilesRecursive(resolved, allowedExts, 5, 0)
               : fs
@@ -398,6 +431,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
               folderPath: resolved,
               folderName: path.basename(resolved) || resolved,
               files,
+              sourceType: 'folder',
             });
             for (const f of files) allFilesSet.add(f);
           } else if (st.isFile()) {
@@ -414,12 +448,15 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
 
       if (looseFiles.length > 0) {
         looseFiles.sort(naturalSort);
-        const parentDir = path.dirname(looseFiles[0]);
-        folders.push({
-          folderPath: parentDir,
-          folderName: `${path.basename(parentDir)} (选定${looseFiles.length}个)`,
-          files: looseFiles,
-        });
+        const looseGroups = groupLooseFilesByDir(looseFiles);
+        for (const g of looseGroups) {
+          folders.push({
+            folderPath: g.folderPath,
+            folderName: g.folderName,
+            files: g.files,
+            sourceType: 'files',
+          });
+        }
       }
 
       return {
@@ -431,6 +468,12 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     }
   );
 
+  /**
+   * 针对浏览器（Chrome / Edge）直接拖入文件夹或文件时的本地真实路径反查接口：
+   * 浏览器通过 webkitGetAsEntry 提取出被拖入文件夹名与内部样本文件的 { subPath, name, size }，
+   * 后端在本地磁盘（优先从当前打开的资源管理器窗口、项目已知素材目录、桌面/下载及各盘符）
+   * 极速 BFS 定位真实目录并返回完整媒体路径列表，无需上传文件字节！
+   */
   fastify.post<{
     Body: {
       folders?: Array<{
@@ -454,6 +497,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       : DEFAULT_MEDIA_EXTS;
     const allowedExts = new Set((exts.length > 0 ? exts : DEFAULT_MEDIA_EXTS).map((e) => e.toLowerCase()));
 
+    // 1. 收集高优候选根目录（打开的 Explorer 窗口 + 项目已有素材目录及其父级 + 常用用户目录 + 各盘符）
     const candidateRoots: string[] = [];
     const seenRoots = new Set<string>();
     const addRoot = (p: string) => {
@@ -469,37 +513,34 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       } catch {}
     };
 
-    if (process.platform === 'win32') {
-      try {
-        const explorerPaths = await runPowerShellLines(
-          `(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { try { $_.Document.Folder.Self.Path } catch {} }`,
-          500
-        );
-        for (const ep of explorerPaths) {
-          addRoot(ep);
-        }
-      } catch {}
-    }
+    // 1a. 获取当前打开的 Windows Explorer 窗口路径（耗时约 50~150ms，设 500ms 超时兜底）
+    try {
+      const explorerPaths = await runPowerShellLines(
+        `(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { try { $_.Document.Folder.Self.Path } catch {} }`,
+        500
+      );
+      for (const ep of explorerPaths) {
+        addRoot(ep);
+      }
+    } catch {}
 
+    // 1b. 项目已有媒体路径的父目录、祖父目录
     for (const h of hintDirs) {
       if (!h || isUnsafePathInput(h)) continue;
       try {
         const resolved = path.resolve(h);
         if (isUnsafePathInput(resolved)) continue;
         const st = fs.existsSync(resolved) ? fs.statSync(resolved) : null;
-        const dir = st
-          ? st.isDirectory()
-            ? resolved
-            : path.dirname(resolved)
-          : path.dirname(resolved);
+        const dir = st ? (st.isDirectory() ? resolved : path.dirname(resolved)) : path.dirname(resolved);
         addRoot(dir);
         addRoot(path.dirname(dir));
         addRoot(path.dirname(path.dirname(dir)));
       } catch {}
     }
 
+    // 1c. 用户常用目录与盘符根目录
     const home = os.homedir();
-    for (const sub of ['Desktop', 'Downloads', 'Videos', 'Movies', 'Documents']) {
+    for (const sub of ['Desktop', 'Downloads', 'Videos', 'Documents']) {
       addRoot(path.join(home, sub));
     }
     if (process.platform === 'win32') {
@@ -511,6 +552,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       addRoot(home);
     }
 
+    // 校验某个目录是否匹配拖入的 folder 描述
     const verifyFolderMatch = (
       dirPath: string,
       folderSpec: { name: string; samples: Array<{ subPath: string; name: string; size: number }> }
@@ -543,6 +585,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     const resolvedFolderPaths: Array<string | null> = new Array(reqFolders.length).fill(null);
     const resolvedFilePaths: Array<string | null> = new Array(reqFiles.length).fill(null);
 
+    // 先快速检查每个 candidateRoot 下是否直接存在目标文件夹或目标文件（0秒命中）
     for (const root of candidateRoots) {
       for (let i = 0; i < reqFolders.length; i++) {
         if (resolvedFolderPaths[i]) continue;
@@ -570,6 +613,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     const needMore = () =>
       resolvedFolderPaths.some((p) => !p) || resolvedFilePaths.some((p) => !p);
 
+    // 2. 若还有未命中的文件夹/文件，执行广度优先搜索 (BFS)，最多向下搜索 5 层（限时 3000ms）
     if (needMore()) {
       const deadline = Date.now() + 3000;
       const visitedDirs = new Set<string>();
@@ -587,6 +631,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
           if (visitedDirs.has(normKey)) continue;
           visitedDirs.add(normKey);
 
+          // 检查松散文件是否在此目录
           if (resolvedFilePaths.some((p) => !p)) {
             for (let j = 0; j < reqFiles.length; j++) {
               if (resolvedFilePaths[j]) continue;
@@ -616,6 +661,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
 
             const subDir = path.join(dir, e.name);
 
+            // 检查是否匹配待查找的文件夹
             for (let i = 0; i < reqFolders.length; i++) {
               if (!resolvedFolderPaths[i] && lowerName === reqFolders[i].name.toLowerCase()) {
                 if (verifyFolderMatch(subDir, reqFolders[i])) {
@@ -632,7 +678,13 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       }
     }
 
-    const folders: Array<{ folderPath: string; folderName: string; files: string[] }> = [];
+    // 3. 汇总结果并递归读取命中文件夹内的全部媒体文件
+    const folders: Array<{
+      folderPath: string;
+      folderName: string;
+      files: string[];
+      sourceType: 'folder' | 'files';
+    }> = [];
     const mountedDirs: string[] = [];
     const allFilesSet = new Set<string>();
 
@@ -644,6 +696,7 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
         folderPath,
         folderName: path.basename(folderPath) || folderPath,
         files,
+        sourceType: 'folder',
       });
       for (const f of files) allFilesSet.add(f);
     }
@@ -654,12 +707,15 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     if (validLooseFiles.length > 0) {
       validLooseFiles.sort(naturalSort);
       for (const f of validLooseFiles) allFilesSet.add(f);
-      const parentDir = path.dirname(validLooseFiles[0]);
-      folders.push({
-        folderPath: parentDir,
-        folderName: `${path.basename(parentDir)} (选定${validLooseFiles.length}个)`,
-        files: validLooseFiles,
-      });
+      const looseGroups = groupLooseFilesByDir(validLooseFiles);
+      for (const g of looseGroups) {
+        folders.push({
+          folderPath: g.folderPath,
+          folderName: g.folderName,
+          files: g.files,
+          sourceType: 'files',
+        });
+      }
     }
 
     return {
@@ -670,12 +726,10 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     };
   });
 
+  /** 原生"选择文件"对话框（默认方式）。multiple=true 可一次多选，返回顺序按文件名自然排序 */
   fastify.post<{ Body: { kind?: string; multiple?: boolean; title?: string } }>(
     '/api/fs/pick-files',
     async (req) => {
-      if (process.platform !== 'win32') {
-        return { paths: [] };
-      }
       const kind = req.body?.kind && FILE_FILTERS[req.body.kind] ? req.body.kind : 'media';
       const multiple = req.body?.multiple !== false;
       const title = multiple ? '选择文件（可按住 Ctrl / Shift 多选）' : '选择文件';
@@ -695,10 +749,8 @@ $owner.Dispose()
     }
   );
 
+  /** 原生"选择文件夹"对话框（只在需要整个文件夹时使用） */
   fastify.post('/api/fs/pick-folder', async () => {
-    if (process.platform !== 'win32') {
-      return { path: null };
-    }
     const lines = await runPowerShellLines(`${OWNER_FORM}
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
 $dlg.Description = '选择文件夹（若选总目录将自动递归读取子文件夹）'
@@ -712,6 +764,7 @@ $owner.Dispose()
     return { path: picked && fs.existsSync(picked) ? picked : null };
   });
 
+  /** 在资源管理器中打开指定文件夹 */
   fastify.post<{ Body: { path: string } }>('/api/fs/open-folder', async (req, reply) => {
     const check = validateOpenFolderPath(req.body?.path);
     if (!check.ok) {
@@ -720,9 +773,9 @@ $owner.Dispose()
     try {
       const cmd =
         process.platform === 'win32'
-          ? 'explorer.exe'
+          ? resolveWindowsBin(['explorer.exe'], 'explorer.exe')
           : process.platform === 'darwin'
-          ? 'open'
+          ? '/usr/bin/open'
           : 'xdg-open';
       spawn(cmd, [check.resolved], { detached: true, stdio: 'ignore' });
       return { ok: true };
@@ -731,6 +784,7 @@ $owner.Dispose()
     }
   });
 
+  /** 批量检查路径是否存在（素材失效检测）：返回不存在的路径（UNC 路径不发起 SMB 探测，直接视为失效） */
   fastify.post<{ Body: { paths?: string[] } }>('/api/fs/exists', async (req) => {
     const paths = Array.isArray(req.body?.paths) ? req.body.paths.slice(0, 50000) : [];
     const missing: string[] = [];
@@ -752,6 +806,10 @@ $owner.Dispose()
     return { missing };
   });
 
+  /**
+   * 素材重新关联：在用户挂载的新文件夹里，按文件名 / 文件夹名查找候选位置。
+   * 只返回被请求名称的命中结果（不回传整盘清单），限时限深，避免卡死。
+   */
   fastify.post<{ Body: { roots?: string[]; names?: string[]; dirNames?: string[] } }>(
     '/api/fs/relink-search',
     async (req) => {
@@ -826,6 +884,7 @@ $owner.Dispose()
     }
   );
 
+  /** 将不合格的文件物理移动到当前目录下的排除子目录（默认「已排除」），防止后续再次随机抽中 */
   fastify.post<{ Body: { filePath: string; excludeDirName?: string } }>(
     '/api/fs/exclude-file',
     async (req, reply) => {

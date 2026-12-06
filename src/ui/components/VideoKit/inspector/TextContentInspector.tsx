@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { nanoid } from 'nanoid';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { TextCardLayer, TextShadowSpec } from '../../../../shared/types.js';
 import { ALL_FONTS } from '../../../../shared/fonts.js';
@@ -99,7 +100,31 @@ export const TextContentInspector: React.FC<TextContentInspectorProps> = ({
   const currentTextVal =
     rowSlotText && rowSlotText.trim() !== '' ? rowSlotText : textLayer.defaultText || '';
 
+  // 兼容已存在的旧复制图层：检测本行是否有多个未固定文字层共用了同一个槽位（如 title）
+  const rowCustomLayers = Array.isArray(activeRow?.customLayers) ? activeRow.customLayers : [];
+  const sameSlotNonFixed = !textLayer.fixedText
+    ? rowCustomLayers.filter(
+        (l: any) => l?.type === 'textCard' && !l.fixedText && (l.slot || 'title') === slotKey
+      )
+    : [];
+  const hasSharedSlotConflict = sameSlotNonFixed.length >= 2;
+  const isSecondarySharedSlot =
+    hasSharedSlotConflict && sameSlotNonFixed[0]?.id !== textLayer.id;
+
+  const detachCurrentLayerText = (nextText = currentTextVal) => {
+    onUpdate({
+      fixedText: true,
+      slot: `text_${nanoid(6)}`,
+      defaultText: nextText,
+    });
+  };
+
   const updateTextContent = (nextText: string) => {
+    // 若当前层是旧版复制产生的同槽位副层，编辑文案/富文本样式时自动解绑为独立文案，防止误改原图层
+    if (isSecondarySharedSlot) {
+      detachCurrentLayerText(nextText);
+      return;
+    }
     if (!textLayer.fixedText && activeRow) {
       updateRow(activeRow.id, {
         texts: { ...(activeRow.texts || { title: '', invite: '' }), [slotKey]: nextText },
@@ -118,18 +143,50 @@ export const TextContentInspector: React.FC<TextContentInspectorProps> = ({
   return (
     <>
       <IxSection id="lyr-text" title="文字" summary={summary} defaultOpen={true}>
+        {hasSharedSlotConflict && (
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '5px 8px',
+              borderRadius: 6,
+              background: 'rgba(245, 158, 11, 0.12)',
+              border: '1px solid rgba(245, 158, 11, 0.35)',
+              fontSize: 10.5,
+              color: '#fde68a',
+            }}
+          >
+            <span>检测到本行有多个文字层共用「{slotKey}」槽位</span>
+            <IxButton
+              onClick={() => detachCurrentLayerText(currentTextVal)}
+              style={{ height: 20, padding: '0 6px', fontSize: 10 }}
+              title="将当前图层解绑为独立文字层，与原图层互不干扰"
+            >
+              独立此层
+            </IxButton>
+          </div>
+        )}
         <RichTextEditor
           value={currentTextVal}
           onChange={updateTextContent}
           placeholder="输入文字内容，选中文字可点上方工具栏加粗、调色或加底色..."
           minRows={3}
+          defaultTextColor={font.color}
           showQuestionPunctuation
         />
 
-        <IxRow label="固定文字" title="开启后批量表格不会覆盖此图层的文字">
+        <IxRow label="固定文字" title="开启后本图层文案独立保存，批量表格不会覆盖，也不与其他图层联动">
           <IxSwitch
             checked={Boolean(textLayer.fixedText)}
-            onChange={(fixedText) => onUpdate({ fixedText })}
+            onChange={(fixedText) =>
+              onUpdate(
+                fixedText
+                  ? { fixedText: true, defaultText: currentTextVal }
+                  : { fixedText: false }
+              )
+            }
           />
         </IxRow>
 
@@ -386,9 +443,9 @@ export const TextFxInspector: React.FC<TextSubInspectorProps> = ({ textLayer, on
   const shadows: TextShadowSpec[] =
     font.shadows && font.shadows.length > 0
       ? font.shadows
-      : font.shadow
+      : font.shadow && ((font.shadow.blur ?? 0) > 0 || (font.shadow.x ?? 0) !== 0 || (font.shadow.y ?? 0) !== 0)
       ? [font.shadow]
-      : [{ color: '#000000', blur: 0, x: 0, y: 0 }];
+      : [];
 
   const activeShadowCount = shadows.filter(
     (s) => (s.blur ?? 0) > 0 || (s.x ?? 0) !== 0 || (s.y ?? 0) !== 0
@@ -401,8 +458,8 @@ export const TextFxInspector: React.FC<TextSubInspectorProps> = ({ textLayer, on
     onUpdate({
       font: {
         ...font,
-        shadow: nextList[0],
-        shadows: anyActive ? nextList : [],
+        shadow: anyActive ? nextList[0] : undefined,
+        shadows: nextList.length > 0 ? nextList : [],
       },
     });
   };
@@ -413,12 +470,13 @@ export const TextFxInspector: React.FC<TextSubInspectorProps> = ({ textLayer, on
   };
 
   const addShadowLayer = () => {
-    commitShadows([...shadows, { color: '#000000', blur: 8, x: 0, y: 2 }]);
+    // 默认 0 偏移，由用户按需手调偏移量
+    commitShadows([...shadows, { color: '#000000', blur: 8, x: 0, y: 0 }]);
   };
 
   const removeShadowAt = (idx: number) => {
     const next = shadows.filter((_, i) => i !== idx);
-    commitShadows(next.length > 0 ? next : [{ color: '#000000', blur: 0, x: 0, y: 0 }]);
+    commitShadows(next);
   };
 
   const summaryParts: string[] = [];
@@ -466,18 +524,22 @@ export const TextFxInspector: React.FC<TextSubInspectorProps> = ({ textLayer, on
       >
         文字阴影
       </IxSubLabel>
-      {shadows.map((sh, idx) => (
-        <div
-          key={idx}
-          style={{
-            display: 'flex',
-            flexDirection: 'column',
-            gap: 4,
-            paddingTop: idx > 0 ? 6 : 0,
-            borderTop: idx > 0 ? '1px dashed var(--ix-line)' : undefined,
-          }}
-        >
-          {shadows.length > 1 && (
+      {shadows.length === 0 ? (
+        <div style={{ fontSize: 11, color: 'var(--ix-tx3)', padding: '2px 0' }}>
+          默认关闭（无阴影与偏移），有需要时点击右侧「添加阴影」开启
+        </div>
+      ) : (
+        shadows.map((sh, idx) => (
+          <div
+            key={idx}
+            style={{
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 4,
+              paddingTop: idx > 0 ? 6 : 0,
+              borderTop: idx > 0 ? '1px dashed var(--ix-line)' : undefined,
+            }}
+          >
             <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
               <span style={{ fontSize: 11, color: 'var(--ix-tx3)' }}>阴影 #{idx + 1}</span>
               <IxButton
@@ -485,53 +547,53 @@ export const TextFxInspector: React.FC<TextSubInspectorProps> = ({ textLayer, on
                 className="is-danger"
                 onClick={() => removeShadowAt(idx)}
                 style={{ width: 20, height: 20 }}
-                title="删除此阴影层"
+                title="移除此阴影"
               >
                 <Trash2 size={11} />
               </IxButton>
             </div>
-          )}
-          <IxRow
-            label="阴影颜色"
-            onReset={() => updateShadowAt(idx, { color: '#000000' })}
-          >
-            <IxColor
-              value={sh.color || '#000000'}
-              onChange={(color) => updateShadowAt(idx, { color })}
+            <IxRow
+              label="阴影颜色"
+              onReset={() => updateShadowAt(idx, { color: '#000000' })}
+            >
+              <IxColor
+                value={sh.color || '#000000'}
+                onChange={(color) => updateShadowAt(idx, { color })}
+              />
+            </IxRow>
+            <IxSlider
+              label="阴影模糊"
+              value={sh.blur ?? 0}
+              min={0}
+              max={50}
+              step={1}
+              defaultValue={0}
+              unit="px"
+              onChange={(blur) => updateShadowAt(idx, { blur })}
             />
-          </IxRow>
-          <IxSlider
-            label="阴影模糊"
-            value={sh.blur ?? 0}
-            min={0}
-            max={50}
-            step={1}
-            defaultValue={0}
-            unit="px"
-            onChange={(blur) => updateShadowAt(idx, { blur })}
-          />
-          <IxSlider
-            label="阴影偏移 X"
-            value={sh.x ?? 0}
-            min={-20}
-            max={20}
-            step={1}
-            defaultValue={0}
-            unit="px"
-            onChange={(x) => updateShadowAt(idx, { x })}
-          />
-          <IxSlider
-            label="阴影偏移 Y"
-            value={sh.y ?? 0}
-            min={-20}
-            max={20}
-            step={1}
-            defaultValue={0}
-            unit="px"
-            onChange={(y) => updateShadowAt(idx, { y })}
-          />
-        </div>
-      ))}
+            <IxSlider
+              label="阴影偏移 X"
+              value={sh.x ?? 0}
+              min={-20}
+              max={20}
+              step={1}
+              defaultValue={0}
+              unit="px"
+              onChange={(x) => updateShadowAt(idx, { x })}
+            />
+            <IxSlider
+              label="阴影偏移 Y"
+              value={sh.y ?? 0}
+              min={-20}
+              max={20}
+              step={1}
+              defaultValue={0}
+              unit="px"
+              onChange={(y) => updateShadowAt(idx, { y })}
+            />
+          </div>
+        ))
+      )}
     </IxSection>
   );
 };

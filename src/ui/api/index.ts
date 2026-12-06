@@ -1,6 +1,17 @@
-import { Project, Preset, MediaInfo, LayerGroupTemplate, GridPreset } from '../../shared/types.js';
-import type { ExportNameSource } from '../../shared/naming.js';
+import { Project, Preset, MediaInfo, LayerGroupTemplate, GridPreset, PhoneGroupPreset } from '../../shared/types.js';
+import type {
+  ExportNameSource,
+  ExportDateFormat,
+  FilenameIllegalCharMode,
+  ExportSubfolderMode,
+  ImportTitleRule,
+} from '../../shared/naming.js';
 import type { TextStyleTemplate } from '../../shared/templates.js';
+import type {
+  HistoryReleaseEntry,
+  ResolvedReleaseInfo,
+  UpdateChannel,
+} from '../../shared/version.js';
 
 const API_BASE = '';
 
@@ -15,8 +26,18 @@ export interface AppSettings {
   includeIndex?: boolean;
   indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot';
   exportNameSource?: ExportNameSource;
+  exportCustomTemplate?: string;
+  exportStartIndex?: number;
   exportNamePrefix?: string;
+  exportNameSuffix?: string;
   exportIncludeLayoutTag?: boolean;
+  exportDateFormat?: ExportDateFormat;
+  exportScheduleStartDate?: string;
+  exportSchedulePerDay?: number;
+  exportMaxTitleLength?: number;
+  exportIllegalCharMode?: FilenameIllegalCharMode;
+  exportSubfolderMode?: ExportSubfolderMode;
+  importTitleRule?: ImportTitleRule;
   /** 服务端自动探测到的本机显卡 NVENC 能力（只读） */
   hardware?: {
     probed: boolean;
@@ -29,8 +50,41 @@ export interface AppSettings {
   assetLibraryFiles?: string[];
   /** 是否开启本地 MCP 外部 AI 控制接口（默认关闭） */
   mcpEnabled?: boolean;
+  /** 自定义 MCP 服务注册名（默认 split-studio；多软件或多副本并行时可改名防配置键冲突） */
+  mcpServerName?: string;
+  /** 更新通道：stable=正式版 | beta=测试版 */
+  updateChannel?: UpdateChannel;
   outputDir: string;
   mediaRoots: string[];
+}
+
+export interface McpStatusInfo {
+  enabled: boolean;
+  appId: string;
+  instanceId: string;
+  serverName: string;
+  rootDir: string;
+  host: string;
+  port: number;
+  pid: number;
+  startedAt: string | null;
+  httpEndpoint: string;
+  stdioCommand: string;
+  stdioArgs: string[];
+  server: { name: string; version: string };
+  protocolVersion: string;
+  toolsCount: number;
+  tools: Array<{ name: string; description: string }>;
+}
+
+export interface McpTestResult {
+  ok: boolean;
+  latencyMs: number;
+  toolsCount: number;
+  instanceId?: string;
+  rootDir?: string;
+  port?: number;
+  error?: string;
 }
 
 export interface CheckSettingsResult {
@@ -70,6 +124,100 @@ export async function checkSettings(): Promise<CheckSettingsResult> {
   const res = await fetch(`${API_BASE}/api/settings/check`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
+}
+
+export async function fetchMcpStatus(): Promise<McpStatusInfo> {
+  const res = await fetch(`${API_BASE}/mcp/status`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function testMcpConnection(): Promise<McpTestResult> {
+  const t0 = performance.now();
+  try {
+    const status = await fetchMcpStatus();
+    if (!status.enabled) {
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - t0),
+        toolsCount: status.toolsCount || 0,
+        instanceId: status.instanceId,
+        rootDir: status.rootDir,
+        port: status.port,
+        error: 'MCP 开关在后端尚未启用（请先开启并保存设置）',
+      };
+    }
+
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+    };
+    if (status.instanceId) {
+      headers['X-Split-Studio-Instance'] = status.instanceId;
+    }
+
+    const initRes = await fetch(`${API_BASE}/mcp`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: { protocolVersion: status.protocolVersion || '2025-03-26' },
+      }),
+    });
+    const initJson = await initRes.json().catch(() => null);
+    if (!initRes.ok || initJson?.error) {
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - t0),
+        toolsCount: 0,
+        instanceId: status.instanceId,
+        rootDir: status.rootDir,
+        port: status.port,
+        error: initJson?.error?.message || `initialize 失败 (HTTP ${initRes.status})`,
+      };
+    }
+
+    const listRes = await fetch(`${API_BASE}/mcp`, {
+      method: 'POST',
+      headers,
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 2,
+        method: 'tools/list',
+        params: {},
+      }),
+    });
+    const listJson = await listRes.json().catch(() => null);
+    if (!listRes.ok || listJson?.error) {
+      return {
+        ok: false,
+        latencyMs: Math.round(performance.now() - t0),
+        toolsCount: 0,
+        instanceId: status.instanceId,
+        rootDir: status.rootDir,
+        port: status.port,
+        error: listJson?.error?.message || `tools/list 失败 (HTTP ${listRes.status})`,
+      };
+    }
+
+    const tools = Array.isArray(listJson?.result?.tools) ? listJson.result.tools : [];
+    return {
+      ok: true,
+      latencyMs: Math.max(1, Math.round(performance.now() - t0)),
+      toolsCount: tools.length,
+      instanceId: status.instanceId,
+      rootDir: status.rootDir,
+      port: status.port,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      latencyMs: Math.round(performance.now() - t0),
+      toolsCount: 0,
+      error: (err as Error).message || '连接失败',
+    };
+  }
 }
 
 export async function fetchProjects(): Promise<Array<{ id: string; name: string; tabCount: number; rowCount: number; updatedAt: string }>> {
@@ -200,6 +348,41 @@ export async function saveGridPreset(id: string, preset: GridPreset): Promise<Gr
 
 export async function deleteGridPreset(id: string): Promise<void> {
   const res = await fetch(`${API_BASE}/api/grid-presets/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+export async function fetchPhoneGroups(): Promise<PhoneGroupPreset[]> {
+  const res = await fetch(`${API_BASE}/api/phone-groups`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.phoneGroups || [];
+}
+
+export async function savePhoneGroup(id: string, group: PhoneGroupPreset): Promise<PhoneGroupPreset> {
+  const res = await fetch(`${API_BASE}/api/phone-groups/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(group),
+  });
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.error || `HTTP ${res.status}`);
+  }
+  const json = await res.json();
+  return json.phoneGroup || group;
+}
+
+export async function deletePhoneGroup(id: string): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/phone-groups/${encodeURIComponent(id)}`, { method: 'DELETE' });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+}
+
+export async function reorderPhoneGroups(orderedIds: string[]): Promise<void> {
+  const res = await fetch(`${API_BASE}/api/phone-groups/reorder`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ orderedIds }),
+  });
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
 }
 
@@ -371,6 +554,7 @@ export interface ScannedFolderGroup {
   folderPath: string;
   folderName: string;
   files: string[];
+  sourceType?: 'folder' | 'files';
 }
 
 export interface ScannedMediaResult {
@@ -386,13 +570,14 @@ export interface ScannedMediaResult {
 export async function scanPaths(
   paths: string[],
   exts?: string[],
-  recursive = true
+  recursive = true,
+  filesOnly = false
 ): Promise<ScannedMediaResult> {
   if (!paths || paths.length === 0) return { folders: [], allFiles: [], mountedDirs: [], looseFiles: [] };
   const res = await fetch(`${API_BASE}/api/fs/scan-paths`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ paths, exts, recursive }),
+    body: JSON.stringify({ paths, exts, recursive, filesOnly }),
   });
   if (!res.ok) return { folders: [], allFiles: [], mountedDirs: [], looseFiles: [] };
   const json = await res.json();
@@ -474,19 +659,26 @@ export async function extractDroppedMedia(
     size: f.size,
   }));
 
-  // 1. Electron 环境已直接拿到真实本地路径
+  const entriesStrictlyFiles =
+    entries.length > 0 && entries.every((entry) => Boolean(entry.isFile) && !entry.isDirectory);
+
+  // 1. Electron 环境已直接拿到真实本地路径（若拖入项全部为文件，强制 filesOnly=true，绝不意外展开目录）
   if (directPaths.length > 0) {
-    return scanPaths(directPaths, options.exts, true);
+    return scanPaths(directPaths, options.exts, !entriesStrictlyFiles, entriesStrictlyFiles);
   }
 
   // 2. 检查是否拖入了文本形式的路径（如 D:\素材\文件夹1）
+  //    注意：若浏览器已识别到拖拽的是纯文件列表，绝不让第三方文件管理器附带的父目录 text/plain 误触发整夹扫描！
   if (droppedText.trim()) {
     const candidateLines = droppedText
       .split(/\r?\n/)
       .map((l) => l.trim().replace(/^["']|["']$/g, ''))
       .filter((l) => /^[a-zA-Z]:[\\/]/.test(l) || l.startsWith('\\\\'));
-    if (candidateLines.length > 0) {
-      const res = await scanPaths(candidateLines, options.exts, true);
+    const canTrustDroppedText =
+      candidateLines.length > 0 &&
+      (!entriesStrictlyFiles || candidateLines.length === entries.length);
+    if (canTrustDroppedText) {
+      const res = await scanPaths(candidateLines, options.exts, !entriesStrictlyFiles, entriesStrictlyFiles);
       if (res.allFiles.length > 0 || res.folders.length > 0) {
         return res;
       }
@@ -603,11 +795,21 @@ export async function startRenderQueue(params: {
   outputDir?: string;
   includeIndex?: boolean;
   indexFormat?: 'pad3' | 'pad2' | 'num' | 'dot' | 'none';
+  startIndex?: number;
   nameSource?: ExportNameSource;
+  customTemplate?: string;
   customPrefix?: string;
+  customSuffix?: string;
   includeLayoutTag?: boolean;
+  dateFormat?: ExportDateFormat;
+  scheduleStartDate?: string;
+  schedulePerDay?: number;
+  maxTitleLength?: number;
+  illegalCharMode?: FilenameIllegalCharMode;
+  subfolderMode?: ExportSubfolderMode;
   performanceMode?: 'silent' | 'full';
   videoQuality?: 'ultra' | 'high' | 'fast';
+  maxFileSizeMB?: number | null;
   autoDateFolder?: boolean;
 }): Promise<void> {
   const res = await fetch(`${API_BASE}/api/render`, {
@@ -632,11 +834,43 @@ export async function getNextDateFolder(baseDir?: string): Promise<{ dirPath: st
   }
 }
 
-export async function cancelRenderQueue(rowId?: string): Promise<void> {
+export async function cancelRenderQueue(jobId?: string): Promise<void> {
   await fetch(`${API_BASE}/api/render/cancel`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ rowId }),
+    body: JSON.stringify({ jobId, rowId: jobId }),
+  });
+}
+
+export async function removeQueueItem(jobId: string): Promise<void> {
+  await fetch(`${API_BASE}/api/render/remove`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId }),
+  });
+}
+
+export async function prioritizeQueueItem(jobId: string): Promise<void> {
+  await fetch(`${API_BASE}/api/render/prioritize`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId }),
+  });
+}
+
+export async function clearFinishedQueue(): Promise<void> {
+  await fetch(`${API_BASE}/api/render/clear-finished`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({}),
+  });
+}
+
+export async function retryFailedQueue(jobId?: string): Promise<void> {
+  await fetch(`${API_BASE}/api/render/retry-failed`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ jobId }),
   });
 }
 
@@ -831,4 +1065,96 @@ export async function relinkSearch(
     scannedDirs: json.scannedDirs || 0,
     truncated: Boolean(json.truncated),
   };
+}
+
+/* ---------- 软件版本与更新通道 ---------- */
+
+export interface AppUpdateStatus {
+  state: 'idle' | 'checking' | 'up-to-date' | 'available' | 'downloading' | 'extracting' | 'ready' | 'error';
+  message: string;
+  percent: number;
+  downloadedBytes?: number;
+  totalBytes?: number;
+  targetVersion?: string;
+  isBeta?: boolean;
+  isDowngrade?: boolean;
+  releaseNotes?: string;
+  checkedAt?: string;
+}
+
+export interface AppUpdateInfo {
+  version: string;
+  isBeta: boolean;
+  channel: UpdateChannel;
+  repo: string;
+  status: AppUpdateStatus;
+  pendingUpdate: ResolvedReleaseInfo | null;
+  history: HistoryReleaseEntry[];
+}
+
+export interface CheckUpdateResult {
+  ok: boolean;
+  error?: string;
+  currentVersion: string;
+  channel: UpdateChannel;
+  hasUpdate: boolean;
+  update: ResolvedReleaseInfo | null;
+  history: HistoryReleaseEntry[];
+  status: AppUpdateStatus;
+}
+
+export async function fetchUpdateInfo(): Promise<AppUpdateInfo> {
+  const res = await fetch(`${API_BASE}/api/update/info`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function saveUpdateChannel(channel: UpdateChannel): Promise<{ ok: boolean; channel: UpdateChannel }> {
+  const res = await fetch(`${API_BASE}/api/update/channel`, {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ channel }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function checkAppUpdates(channel?: UpdateChannel): Promise<CheckUpdateResult> {
+  const res = await fetch(`${API_BASE}/api/update/check`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(channel ? { channel } : {}),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchAppUpdateStatus(): Promise<AppUpdateStatus> {
+  const res = await fetch(`${API_BASE}/api/update/status`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function applyAppUpdate(): Promise<{
+  ok: boolean;
+  version?: string;
+  copiedCount?: number;
+  error?: string;
+  htmlUrl?: string;
+  status?: AppUpdateStatus;
+}> {
+  const res = await fetch(`${API_BASE}/api/update/apply`, {
+    method: 'POST',
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function fetchHistoryReleases(
+  refresh = false
+): Promise<{ ok: boolean; error?: string; releases: HistoryReleaseEntry[] }> {
+  const qs = refresh ? '?refresh=1' : '';
+  const res = await fetch(`${API_BASE}/api/update/releases${qs}`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
 }

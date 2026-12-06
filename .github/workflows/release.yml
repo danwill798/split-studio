@@ -33,10 +33,11 @@ jobs:
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: |
+          $ErrorActionPreference = 'Continue'
           npx electron-builder --win --config electron-builder.yml --publish never 2>&1 | Tee-Object -FilePath eb-win.log
           $rc = $LASTEXITCODE
           if ($rc -ne 0) {
-            node -e "const fs=require('fs');const lines=fs.readFileSync('eb-win.log','utf8').trim().split(/\r?\n/).slice(-25).join('%0A');console.log('::error::electron-builder win failed:%0A'+lines);"
+            node -e "const fs=require('fs');const lines=fs.readFileSync('eb-win.log','utf8').trim().split(/\r?\n/).slice(-40).join('%0A');console.log('::error::electron-builder win failed:%0A'+lines);"
             exit $rc
           }
 
@@ -113,9 +114,9 @@ jobs:
             ### ✨ 本版亮点 (v1.1.0)
             - **🐛 修复 GPU 硬解导出毛玻璃花屏**：修复启用 NVIDIA NVENC (`-hwaccel cuda`) 时，半平面 `nv12` 进入 `boxblur` 导致毛玻璃背景左灰右绿的问题，预览与导出成片 100% 一致。
             - **🧠 AI 离线智能人脸构图**：内置 BlazeFace 离线模型，支持一键批量对齐人物构图并自动避让标题卡。
-            - **🎨 纯色背景、多格视窗、我的素材库与组合模板**：对播/多格视窗支持纯色或毛玻璃背景，贴纸抽屉支持挂载本地常用素材目录与复用覆层组合模板。
-            - **🤖 可选本地 MCP 外部 AI 控制接口**：设置中默认关闭，支持按需开启协同编排与实时热刷新。
-            - **🛡️ 安全加固**：启用 Electron `sandbox: true`、修复依赖审计漏洞并强化媒体/MCP 路径校验与边界防护。
+            - **🎨 纯色背景、多格视窗、图层动画与预设联动**：对播/多格视窗支持纯色或毛玻璃背景，支持图层入出场动画、贴纸库与预设版式绑定，新增自定义导出命名模板与体积上限精压 (`maxFileSizeMB`)。
+            - **🤖 可选本地 MCP 外部 AI 控制接口**：支持 Stdio 与 Streamable HTTP 双模式及实例目录指纹防串号，设置中默认关闭，按需开启协同编排。
+            - **🪶 轻量化安装包与安全加固**：移除冗余大体积字体包、启用 Electron `sandbox: true` 与严格本地路径/来源校验，并支持应用内检查 GitHub 新版本。
 
             ### 📥 下载说明
             - **Windows 安装版（推荐）**：`Split-Studio-*-win-x64-Setup.exe`

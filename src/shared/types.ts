@@ -112,6 +112,8 @@ export interface Row {
   // 单行独立排版覆盖（null/缺省 = 跟随当前标签页统一排版）
   layout?: TabLayout | null;
   gridLayout?: GridNode | null;
+  /** 记录本行套用的多格预设 ID（便于左侧任务栏精准按预设分组筛选，仍兼容按树结构匹配） */
+  gridPresetId?: string | null;
   /** 多格 (grid) 视窗：多格只占画布中的一段纵向区域（如由 9:16 对播加切割线转换而来），其余区域显示背景；null = 铺满全画布 */
   gridWindowY?: number | null;
   gridWindowH?: number | null;
@@ -261,6 +263,18 @@ export interface GridPreset {
   description?: string;
   tree: GridNode;
   isBuiltin?: boolean;
+  /** 绑定的画布比例（null/undefined = 不限画幅，套用或混排时不强制改动画幅） */
+  canvasRatio?: CanvasRatio | null;
+  /** 是否绑定视窗留白配置（true = 开启视窗并还原下方参数；false = 强制铺满全画布；undefined = 旧预设不改视窗） */
+  windowEnabled?: boolean;
+  /** 绑定的视窗顶部 Y 坐标（px） */
+  windowY?: number | null;
+  /** 绑定的视窗高度（px） */
+  windowH?: number | null;
+  /** 绑定的视窗背景来源（'main' 主视频毛玻璃 | 'color' 纯色背景） */
+  bgSource?: 'main' | 'color' | null;
+  /** 绑定的视窗纯色背景（Hex） */
+  bgColor?: string | null;
 }
 
 export interface ResolvedGridCell {
@@ -286,6 +300,20 @@ export interface TabMountedFolder {
   folderPath: string;
   folderName: string;
   files: string[];
+  /** 'folder' = 挂载了整个文件夹（刷新时可重扫目录）；'files' = 仅选定/拖入了该目录下的指定文件（严禁自动扫描同目录其他文件） */
+  sourceType?: 'folder' | 'files';
+}
+
+export interface PhoneGroupPreset {
+  id: string;
+  name: string;
+  /** 1 个或多个手机号（一行一个，支持单号/双号邀约卡） */
+  phones: string;
+  /** 可选配套引导文案（留空则仅替换号码，保留原卡片文案） */
+  inviteText?: string;
+  /** 列表显示/轮配排序序号（越小越靠前） */
+  sortOrder?: number;
+  updatedAt?: string;
 }
 
 export interface TabRandomAssignConfig {
@@ -310,6 +338,8 @@ export interface TabRandomAssignConfig {
   layoutChunkSize?: number;
   /** 画布比例混排：勾选参与混排的画幅比例列表（空数组 = 保持各行原比例不变） */
   selectedRatios?: CanvasRatio[];
+  /** 混排时是否优先跟随各布局预设自身绑定的画布比例与视窗配置（默认 true） */
+  followLayoutRatio?: boolean;
   /** 左右对播 (duet) 布局行是否自动优先使用 1:1 方形画幅 */
   autoSquareForDuet?: boolean;
   /** 混排时是否随机互换主/副视频画面位置 (上下/左右/大小窗互换) */
@@ -318,6 +348,16 @@ export interface TabRandomAssignConfig {
   selectedPresetIds?: string[];
   presetAlgoMode?: 'cycle' | 'shuffle' | 'random' | 'chunk';
   presetChunkSize?: number;
+  /** 覆层预设轮配时是否按每行布局/画幅自动分桶匹配专属预设（默认 true，防止混排错位） */
+  matchPresetByLayout?: boolean;
+  /** 模块 4：号码组批量配发与多号轮配 */
+  enablePhone?: boolean;
+  phoneSourceMode?: 'groups' | 'inline';
+  selectedPhoneGroupIds?: string[];
+  phoneInlineText?: string;
+  phoneAlgoMode?: 'cycle' | 'shuffle' | 'random' | 'chunk';
+  phoneChunkSize?: number;
+  phoneApplyInviteText?: boolean;
   mountedFolders?: TabMountedFolder[];
   subVideoFiles?: string[];
   slotFolders?: Record<string, TabMountedFolder[]>;
@@ -395,6 +435,15 @@ export interface WatermarkItem {
 }
 
 /* ---------- 覆层与预设 ---------- */
+export type LayerAnimType =
+  | 'none'
+  | 'fade'
+  | 'slide-up'
+  | 'slide-down'
+  | 'slide-left'
+  | 'slide-right'
+  | 'zoom';
+
 export interface LayerBase {
   id: string;
   name: string;
@@ -408,6 +457,14 @@ export interface LayerBase {
   end: number | null; // 结束秒数，null 表示到视频结尾
   fadeIn: number; // 淡入秒数
   fadeOut: number; // 淡出秒数
+  /** 入场动画类型（默认 'none' = 仅保留 fadeIn） */
+  enterAnim?: LayerAnimType;
+  /** 入场动画时长秒数（默认 0.45s） */
+  enterAnimDur?: number;
+  /** 出场动画类型（默认 'none' = 仅保留 fadeOut） */
+  exitAnim?: LayerAnimType;
+  /** 出场动画时长秒数（默认 0.35s） */
+  exitAnimDur?: number;
   /**
    * 纵向锚点：
    * - 'canvas'：y 为画面绝对坐标
@@ -585,8 +642,8 @@ export interface TextCardLayer extends LayerBase {
  * 文字卡片只负责「文字 + 背景 + 背景效果」；号码、图标、胶囊配色等邀约专属参数全部在这里。
  * ───────────────────────────────────────────────────────────── */
 
-/** 邀约卡版式：双层胶囊 / 单卡·上号下文 / 单卡·上文下号 / 双号三明治 (上文-双号横排-下文) */
-export type WaCardVariant = 'dual-pill' | 'phones-first' | 'text-first' | 'sandwich';
+/** 邀约卡版式：双层胶囊 / 单卡·上号下文 / 单卡·上文下号 / 双号三明治 / 自由定制 */
+export type WaCardVariant = 'dual-pill' | 'phones-first' | 'text-first' | 'sandwich' | 'free';
 
 export type WaIconStyle =
   | 'none'
@@ -665,6 +722,28 @@ export interface WaCardLayer extends LayerBase {
   padY: number;
   /** 号码区与文案区的间距 px */
   sectionGap: number;
+
+  /* 自由定制 & 透明渐变背景（与 TextCard 对齐） */
+  /** 自由模式下的区块排布顺序（默认 phones-top） */
+  freeOrder?: 'phones-top' | 'text-top' | 'sandwich' | 'phones-only';
+  /** 自由模式下的内容水平对齐（默认 center） */
+  contentAlign?: 'left' | 'center' | 'right';
+  /** 是否启用卡片背景底板（false = 纯透明无框悬浮号码与文字，默认 true） */
+  boxEnabled?: boolean;
+  /** 背景底板不透明度 0..1（仅作用于背景底板，文字与号码保持清晰不透明，默认 1） */
+  bgOpacity?: number;
+  /** 背景渐变填充（线性或径向，与文字卡一致） */
+  bgGradient?: GradientFill | null;
+  /** 背景边缘透明羽化（如左右渐隐/上下渐隐/四周羽化，仅作用于背景层） */
+  feather?: TextCardLayer['feather'];
+  /** 背景磨砂模糊 */
+  backdropBlur?: TextCardLayer['backdropBlur'];
+  /** 号码外描边 */
+  phoneStroke?: { color: string; width: number } | null;
+  /** 文案外描边 */
+  textStroke?: { color: string; width: number } | null;
+  /** 文字投影（无背景框或深色背景下提升对比度） */
+  textDropShadow?: boolean;
 }
 
 export interface MediaLayer extends LayerBase {
@@ -706,16 +785,50 @@ export interface PresetStyleGroupMeta {
   description: string;
 }
 
+/** 模板内嵌的完整布局快照（方案 A：预设 = 布局 + 图层，一套保存、整套复用） */
+export interface PresetLayoutSnapshot {
+  canvasRatio: CanvasRatio;
+  layout: TabLayout;
+  splitY?: number | null;
+  splitFeather?: number | null;
+  longPosition?: 'top' | 'bottom' | null;
+  duetSplitX?: number | null;
+  duetWindowY?: number | null;
+  duetWindowH?: number | null;
+  duetSwapVideos?: boolean | null;
+  duetBgSource?: 'main' | 'sub' | 'color' | 'right' | 'left' | null;
+  duetBgColor?: string | null;
+  gridPresetId?: string | null;
+  gridLayout?: GridNode | null;
+  gridWindowY?: number | null;
+  gridWindowH?: number | null;
+  pipX?: number | null;
+  pipY?: number | null;
+  pipW?: number | null;
+  pipH?: number | null;
+  pipBorderWidth?: number | null;
+  pipBorderColor?: string | null;
+  pipSwapVideos?: boolean | null;
+}
+
 export interface Preset {
   id: string;
   name: string;
   layers: Layer[];
   updatedAt: string;
+  /** 随模板保存的画幅与排版布局快照；套用模板时默认整套还原（也可按需仅套图层或仅套布局） */
+  layoutSnapshot?: PresetLayoutSnapshot;
   isBuiltin?: boolean; // true = 官方系统预设, false/undefined = 个人自定义预设
-  category?: string; // 模板分类/分组：如 "李阳", "文文", "小夏", "齐心", "郝娜", "官方精选" 或自定义名称
+  category?: string; // 模板分类/分组：如 "竖屏爆款", "方形对播", "信息流", "官方精选" 或自定义名称
   styleGroup?: PresetStyleGroupId; // 风格系列二级分类（经典纯色边框 / 流光渐变 / 无框羽化 / 杂志衬线高奢 / 毛玻璃清透 / Ins连体条）
   tags?: string[]; // 语义风格标签（用于搜索与快速筛选，如 纯色 / 渐变 / 边框 / 无框 / 衬线 / 毛玻璃 / 连体）
   layoutTag?: string; // 适用布局标签：'grid' (五格/六格), 'split2' (上下双分屏), 'split3' (T型三分屏), 'duet' (左右对播), 'pip' (画中画), 'all' (通用)
+  /** 显式绑定的具体布局 ID 列表（如 'basic:split2' / 'custom:<gridPresetId>' / 'builtin:<id>'） */
+  boundLayoutIds?: string[];
+  /** 显式绑定的画幅比例列表（如 ['9:16'] 表示所有 9:16 布局通用） */
+  boundRatios?: CanvasRatio[];
+  /** 显式设为 'any' 时强制作为全通用模板，不触发按分组名自动识别兜底 */
+  layoutBindingMode?: 'any';
   order?: number; // 排序权重
 }
 

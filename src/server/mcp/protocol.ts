@@ -1,10 +1,11 @@
 import { getSettings } from '../services/storage.js';
+import { getAppVersion } from '../services/updater.js';
 import { callMcpTool, MCP_TOOLS, McpRuntimeContext } from './tools.js';
 
 export const MCP_PROTOCOL_VERSION = '2025-03-26';
 export const MCP_SERVER_INFO = {
   name: 'split-studio-mcp',
-  version: '0.1.0',
+  version: getAppVersion(),
 };
 
 export interface JsonRpcRequest {

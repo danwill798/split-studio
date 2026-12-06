@@ -1,9 +1,16 @@
 import React from 'react';
-import type { WaCardLayer, WaCardVariant, WaIconStyle } from '../../../shared/types.js';
+import type {
+  GradientFill,
+  LayerAnimType,
+  TextCardLayer,
+  WaCardLayer,
+  WaCardVariant,
+  WaIconStyle,
+} from '../../../shared/types.js';
 import {
   WA_PILL_THEMES,
   WA_VARIANT_LABELS,
-  WA_DEFAULT_SHADOW,
+  WA_CARD_SHADOW_PRESET,
   getWaDefaultTextForVariant,
   getWaScalePct,
   buildWaVariantPatch,
@@ -11,7 +18,15 @@ import {
   buildWaAbsoluteScalePatch,
   buildWaResetStylePatch,
   buildWaFullWidthPatch,
+  resolveWaContent,
+  WA_PHONE_LINE_RE,
 } from '../../../shared/wa-card.js';
+import {
+  hasInlineColorTags,
+  stripInlineColorTags,
+} from '../../../shared/rich-runs.js';
+import { reversePhoneLines } from '../../../shared/phone-groups.js';
+import { stripRichTextTags } from '../../../remotion/components/TextCard.js';
 import { ALL_FONTS } from '../../../shared/fonts.js';
 import * as api from '../../api/index.js';
 import { RichTextEditor } from './RichTextEditor.js';
@@ -31,6 +46,8 @@ import {
 interface WaCardInspectorProps {
   layer: WaCardLayer;
   activeRow: any;
+  canvasW?: number;
+  updateRow?: (rowId: string, patch: any) => void;
   onPatch: (patch: Partial<WaCardLayer>) => void;
 }
 
@@ -57,19 +74,24 @@ const WEIGHT_OPTIONS = [
 export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
   layer,
   activeRow,
+  canvasW = 1080,
+  updateRow,
   onPatch,
 }) => {
   const isPill = layer.variant === 'dual-pill';
+  const isFree = layer.variant === 'free';
   const isFixed = layer.sizing === 'fixed';
-  const hasBody = Boolean((layer.defaultText || '').trim());
+  const isFullWidth = layer.sizing === 'fullWidth';
+  const isBoxOn = layer.boxEnabled !== false;
+  const cw = Math.max(720, Math.round(canvasW));
 
   const scalePct = getWaScalePct(layer);
   const applyScale = (pct: number) => {
-    onPatch(buildWaAbsoluteScalePatch(layer, pct));
+    onPatch(buildWaAbsoluteScalePatch(layer, pct, cw));
   };
 
   const setFixedWidth = (w: number) => {
-    const nw = Math.max(160, Math.min(1080, Math.round(w)));
+    const nw = Math.max(160, Math.min(cw, Math.round(w)));
     onPatch({ w: nw, x: Math.round(layer.x + layer.w / 2 - nw / 2) });
   };
 
@@ -78,7 +100,87 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
       ? String(activeRow.texts[layer.slot]).trim()
       : undefined;
 
-  const phoneCount = layer.phones.split(/\r?\n/).filter((l) => l.trim()).length;
+  const resolvedContent = React.useMemo(
+    () => resolveWaContent(layer, rowOverride),
+    [layer, rowOverride]
+  );
+  const effectivePhones = resolvedContent.phones.join('\n');
+  const effectiveBody = resolvedContent.body;
+  const freePhonesOnly = isFree && layer.freeOrder === 'phones-only';
+  const hasBody = !freePhonesOnly && Boolean(effectiveBody.trim());
+  const phoneCount = resolvedContent.phones.length;
+  const effPhoneLayout =
+    layer.phoneLayout || (layer.variant === 'sandwich' ? 'horizontal' : 'vertical');
+
+  const syncRowSlotText = (nextPhones: string, nextBody: string) => {
+    if (!updateRow || !activeRow?.id || !layer.slot || layer.fixedText || !rowOverride) return;
+    const rawLines = rowOverride.split(/\r?\n/);
+    const hadRowPhones = rawLines.some((l) => WA_PHONE_LINE_RE.test(stripRichTextTags(l).trim()));
+    const hadRowBody = rawLines.some((l) => l.trim() && !WA_PHONE_LINE_RE.test(stripRichTextTags(l).trim()));
+    const combined = [
+      hadRowPhones ? nextPhones.trim() : '',
+      hadRowBody ? nextBody.trim() : '',
+    ]
+      .filter(Boolean)
+      .join('\n');
+    if (combined !== rowOverride) {
+      updateRow(activeRow.id, {
+        texts: { ...(activeRow.texts || {}), [layer.slot]: combined },
+      });
+    }
+  };
+
+  const handleChangePhones = (nextPhones: string) => {
+    onPatch({ phones: nextPhones });
+    syncRowSlotText(nextPhones, effectiveBody);
+  };
+
+  const handleChangeDefaultText = (nextBody: string) => {
+    onPatch({ defaultText: nextBody });
+    syncRowSlotText(effectivePhones, nextBody);
+  };
+
+  // 全局改色自动清理冲突的整段/局部行内 [color=...] 标签，彻底解决改色不生效的问题
+  const handleChangePhoneColor = (hex: string) => {
+    const patch: Partial<WaCardLayer> = { phoneColor: hex };
+    if (hasInlineColorTags(effectivePhones)) {
+      const cleaned = stripInlineColorTags(effectivePhones);
+      patch.phones = cleaned;
+      syncRowSlotText(cleaned, effectiveBody);
+    }
+    onPatch(patch);
+  };
+
+  const handleChangeTextColor = (hex: string) => {
+    const patch: Partial<WaCardLayer> = { textColor: hex };
+    if (hasInlineColorTags(effectiveBody)) {
+      const cleaned = stripInlineColorTags(effectiveBody);
+      patch.defaultText = cleaned;
+      syncRowSlotText(effectivePhones, cleaned);
+    }
+    onPatch(patch);
+  };
+
+  const feather = layer.feather || { enabled: false, dir: 'left-right' as const, start: 55, end: 100 };
+  const backdropBlur = layer.backdropBlur || { enabled: false, amount: 10 };
+  const bgOpacityPct = Math.round((layer.bgOpacity ?? 1) * 100);
+  const bgGradient: GradientFill | null =
+    layer.bgGradient && Array.isArray(layer.bgGradient.colors) && layer.bgGradient.colors.length >= 2
+      ? layer.bgGradient
+      : null;
+
+  const updateWidthMode = (sizing: 'fullWidth' | 'auto' | 'fixed') => {
+    if (sizing === 'fullWidth') {
+      onPatch(buildWaFullWidthPatch(layer, cw));
+    } else if (sizing === 'auto') {
+      onPatch({
+        sizing: 'auto',
+        cardRadius: layer.cardRadius === 0 ? 16 : layer.cardRadius,
+      });
+    } else {
+      onPatch({ sizing: 'fixed', w: Math.min(cw, layer.w || 880) });
+    }
+  };
 
   const fontOptions = (() => {
     const list = ALL_FONTS.map((f: any) => ({
@@ -123,15 +225,39 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
         >
           <IxSwitch
             checked={Boolean(layer.fixedText)}
-            onChange={(fixedText) => onPatch({ fixedText })}
+            onChange={(fixedText) =>
+              onPatch(
+                fixedText
+                  ? { fixedText: true, phones: effectivePhones, defaultText: effectiveBody }
+                  : { fixedText: false }
+              )
+            }
           />
         </IxRow>
 
-        <IxSubLabel right={<span className="ix-note">一行一个</span>}>联系号码</IxSubLabel>
+        <IxSubLabel
+          right={
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+              {phoneCount >= 2 && (
+                <IxButton
+                  onClick={() => handleChangePhones(reversePhoneLines(effectivePhones))}
+                  title="上下对调双号显示顺序（保留各自颜色与样式）"
+                  style={{ height: 20, padding: '0 6px', fontSize: 10 }}
+                >
+                  ⇅ 换位
+                </IxButton>
+              )}
+              <span className="ix-note">一行一个</span>
+            </div>
+          }
+        >
+          联系号码
+        </IxSubLabel>
         <RichTextEditor
-          value={layer.phones}
-          onChange={(phones) => onPatch({ phones })}
-          placeholder="+00 0000 000 000"
+          value={effectivePhones}
+          onChange={handleChangePhones}
+          defaultTextColor={layer.phoneColor}
+          placeholder="+"
           minRows={2}
           style={{ fontFamily: 'ui-monospace, Consolas, monospace' }}
         />
@@ -140,9 +266,7 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
           right={
             <IxButton
               onClick={() =>
-                onPatch({
-                  defaultText: hasBody ? '' : getWaDefaultTextForVariant(layer.variant),
-                })
+                handleChangeDefaultText(hasBody ? '' : getWaDefaultTextForVariant(layer.variant))
               }
               style={{ height: 20, padding: '0 6px', fontSize: 10 }}
             >
@@ -153,26 +277,31 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
           引导文案
         </IxSubLabel>
         <RichTextEditor
-          value={layer.defaultText}
-          onChange={(defaultText) => onPatch({ defaultText })}
+          value={effectiveBody}
+          onChange={handleChangeDefaultText}
+          defaultTextColor={layer.textColor}
           placeholder="留空则仅渲染紧凑号码条"
           minRows={2}
         />
 
         {rowOverride && (
           <IxNote>
-            当前任务表格「{layer.slot}」列已填内容，预览与导出将自动优先采用表格内容（开启「固定内容」可忽略表格）。
+            当前任务已关联表格「{layer.slot}」列内容；在此修改会同步更新表格与当前画布预览（开启「固定内容」可锁定不受表格影响）。
           </IxNote>
         )}
       </IxSection>
 
       <IxSection
         id="lyr-wa-style"
-        title="版式与配色"
-        summary={WA_VARIANT_LABELS[layer.variant]}
+        title="版式与背景"
+        summary={
+          isFree
+            ? `自由定制 · ${isBoxOn ? (feather.enabled ? '羽化底板' : '有底板') : '透明无框'}`
+            : WA_VARIANT_LABELS[layer.variant]
+        }
         defaultOpen={true}
       >
-        <IxRow label="版式">
+        <IxRow label="模式">
           <IxSegmented<WaCardVariant>
             value={layer.variant}
             options={[
@@ -180,29 +309,89 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
               { value: 'phones-first', label: '上号' },
               { value: 'text-first', label: '上文' },
               { value: 'sandwich', label: '三明治' },
+              { value: 'free', label: '自由' },
             ]}
-            onChange={(v) => onPatch(buildWaVariantPatch(layer, v))}
+            onChange={(v) => onPatch(buildWaVariantPatch(layer, v, cw))}
+          />
+        </IxRow>
+
+        {isFree && (
+          <>
+            <IxRow label="排布顺序">
+              <IxSegmented<NonNullable<WaCardLayer['freeOrder']>>
+                value={layer.freeOrder || 'phones-top'}
+                options={[
+                  { value: 'phones-top', label: '上号' },
+                  { value: 'text-top', label: '上文' },
+                  { value: 'sandwich', label: '夹心' },
+                  { value: 'phones-only', label: '仅号码' },
+                ]}
+                onChange={(freeOrder) => onPatch({ freeOrder })}
+              />
+            </IxRow>
+            <IxRow label="对齐方式">
+              <IxSegmented<'left' | 'center' | 'right'>
+                value={layer.contentAlign || 'center'}
+                options={[
+                  { value: 'left', label: '左对齐' },
+                  { value: 'center', label: '居中' },
+                  { value: 'right', label: '右对齐' },
+                ]}
+                onChange={(contentAlign) => onPatch({ contentAlign })}
+              />
+            </IxRow>
+          </>
+        )}
+
+        <IxRow label="号码排列">
+          <IxSegmented<'vertical' | 'horizontal'>
+            value={effPhoneLayout}
+            options={[
+              { value: 'vertical', label: '竖排' },
+              { value: 'horizontal', label: '横排' },
+            ]}
+            onChange={(phoneLayout) => onPatch({ phoneLayout })}
           />
         </IxRow>
 
         {!isPill && (
-          <IxRow label="号码排列">
-            <IxSegmented<'vertical' | 'horizontal'>
-              value={
-                layer.phoneLayout ||
-                (layer.variant === 'sandwich' ? 'horizontal' : 'vertical')
-              }
+          <IxRow label="宽度模式">
+            <IxSegmented<'fullWidth' | 'auto' | 'fixed'>
+              value={layer.sizing || 'auto'}
               options={[
-                { value: 'vertical', label: '竖排' },
-                { value: 'horizontal', label: '横排' },
+                { value: 'fullWidth', label: '通栏满宽' },
+                { value: 'auto', label: '自适应' },
+                { value: 'fixed', label: '定宽' },
               ]}
-              onChange={(phoneLayout) => onPatch({ phoneLayout })}
+              onChange={updateWidthMode}
             />
           </IxRow>
         )}
 
-        <IxSubLabel>配色</IxSubLabel>
-        {isPill ? (
+        <IxSubLabel
+          right={
+            !isPill ? (
+              <IxButton
+                onClick={() =>
+                  onPatch({
+                    boxEnabled: true,
+                    feather: { enabled: true, dir: 'left-right', start: 55, end: 100 },
+                    cardBorderWidth: 0,
+                    cardShadow: undefined,
+                  })
+                }
+                title="一键设置为左右透明渐隐横向横幅（与标题卡一致）"
+                style={{ height: 20, padding: '0 6px', fontSize: 10 }}
+              >
+                左右渐隐
+              </IxButton>
+            ) : undefined
+          }
+        >
+          背景与透明渐变
+        </IxSubLabel>
+
+        {isPill && (
           <>
             <IxRow label="胶囊主题">
               <IxSelect
@@ -213,7 +402,7 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
                 }}
               />
             </IxRow>
-            <IxRow label="胶囊主色">
+            <IxRow label="胶囊主色" onReset={() => onPatch({ pillColor: undefined, cardBorderColor: undefined })}>
               <IxColor
                 value={
                   layer.pillColor ||
@@ -223,42 +412,325 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
                 onChange={(hex) => onPatch({ pillColor: hex, cardBorderColor: undefined })}
               />
             </IxRow>
-            {hasBody && (
-              <IxRow label="说明卡底色" onReset={() => onPatch({ cardBg: '#FFFFFF' })}>
+          </>
+        )}
+
+        {(!isPill || hasBody) && (
+          <IxRow label={isPill ? '托盘背景' : '启用背景'}>
+            <IxSwitch
+              checked={isBoxOn}
+              onChange={(boxEnabled) => onPatch({ boxEnabled })}
+            />
+          </IxRow>
+        )}
+
+        {(!isPill || hasBody) && isBoxOn && (
+          <>
+            <IxRow label="填充方式">
+              <IxSegmented<'solid' | 'gradient'>
+                value={bgGradient ? 'gradient' : 'solid'}
+                options={[
+                  { value: 'solid', label: '纯色' },
+                  { value: 'gradient', label: '渐变' },
+                ]}
+                onChange={(mode) => {
+                  if (mode === 'solid') {
+                    onPatch({ bgGradient: null });
+                  } else {
+                    const c1 = layer.cardBg || '#FFFFFF';
+                    onPatch({
+                      bgGradient: {
+                        type: 'linear',
+                        angle: 90,
+                        colors: [c1, c1.toUpperCase() === '#FFFFFF' ? '#E2E8F0' : '#0F172A'],
+                      },
+                    });
+                  }
+                }}
+              />
+            </IxRow>
+
+            {!bgGradient ? (
+              <IxRow
+                label={isPill ? '托盘底色' : '卡片底色'}
+                onReset={() => onPatch({ cardBg: '#FFFFFF' })}
+              >
                 <IxColor
                   value={layer.cardBg || '#FFFFFF'}
                   onChange={(cardBg) => onPatch({ cardBg })}
                 />
               </IxRow>
+            ) : (
+              <>
+                <IxRow label="渐变方向">
+                  <IxSegmented<'linear' | 'radial'>
+                    value={bgGradient.type || 'linear'}
+                    options={[
+                      { value: 'linear', label: '线性' },
+                      { value: 'radial', label: '径向' },
+                    ]}
+                    onChange={(type) => onPatch({ bgGradient: { ...bgGradient, type } })}
+                  />
+                </IxRow>
+                <IxRow label="起始色">
+                  <IxColor
+                    value={bgGradient.colors[0] || '#FFFFFF'}
+                    onChange={(c) =>
+                      onPatch({
+                        bgGradient: { ...bgGradient, colors: [c, bgGradient.colors[1] || '#CBD5E1'] },
+                      })
+                    }
+                  />
+                </IxRow>
+                <IxRow label="结束色">
+                  <IxColor
+                    value={bgGradient.colors[1] || '#CBD5E1'}
+                    onChange={(c) =>
+                      onPatch({
+                        bgGradient: { ...bgGradient, colors: [bgGradient.colors[0] || '#FFFFFF', c] },
+                      })
+                    }
+                  />
+                </IxRow>
+                {bgGradient.type !== 'radial' && (
+                  <IxSlider
+                    label="渐变角度"
+                    value={bgGradient.angle ?? 90}
+                    min={0}
+                    max={360}
+                    step={5}
+                    defaultValue={90}
+                    unit="°"
+                    onChange={(angle) => onPatch({ bgGradient: { ...bgGradient, angle } })}
+                  />
+                )}
+              </>
+            )}
+
+            <IxSlider
+              label="背景透明"
+              value={bgOpacityPct}
+              min={0}
+              max={100}
+              defaultValue={100}
+              unit="%"
+              onChange={(val) => onPatch({ bgOpacity: Number((val / 100).toFixed(2)) })}
+            />
+
+            <IxRow label="边缘羽化">
+              <IxSwitch
+                checked={Boolean(feather.enabled)}
+                onChange={(enabled) =>
+                  onPatch({
+                    feather: { ...feather, dir: feather.dir || 'left-right', enabled },
+                    ...(enabled ? { cardBorderWidth: 0, cardShadow: undefined } : {}),
+                  })
+                }
+              />
+            </IxRow>
+            {feather.enabled && (
+              <>
+                <IxRow label="羽化方向">
+                  <IxSelect
+                    value={feather.dir || 'left-right'}
+                    options={[
+                      { label: '左右双向', value: 'left-right' },
+                      { label: '上下双向', value: 'top-bottom' },
+                      { label: '底部透明', value: 'bottom' },
+                      { label: '顶部透明', value: 'top' },
+                      { label: '左侧透明', value: 'left' },
+                      { label: '右侧透明', value: 'right' },
+                      { label: '四周边缘', value: 'radial' },
+                    ]}
+                    onChange={(dir) =>
+                      onPatch({ feather: { ...feather, dir: dir as NonNullable<TextCardLayer['feather']>['dir'] } })
+                    }
+                  />
+                </IxRow>
+                <IxSlider
+                  label="实体边界"
+                  value={feather.start ?? 55}
+                  min={0}
+                  max={100}
+                  defaultValue={55}
+                  unit="%"
+                  onChange={(start) => onPatch({ feather: { ...feather, start } })}
+                />
+                <IxSlider
+                  label="全透边界"
+                  value={feather.end ?? 100}
+                  min={0}
+                  max={100}
+                  defaultValue={100}
+                  unit="%"
+                  onChange={(end) => onPatch({ feather: { ...feather, end } })}
+                />
+              </>
+            )}
+
+            <IxRow label="磨砂模糊">
+              <IxSwitch
+                checked={Boolean(backdropBlur.enabled)}
+                onChange={(enabled) => onPatch({ backdropBlur: { ...backdropBlur, enabled } })}
+              />
+            </IxRow>
+            {backdropBlur.enabled && (
+              <IxSlider
+                label="模糊强度"
+                value={backdropBlur.amount ?? 10}
+                min={1}
+                max={40}
+                defaultValue={10}
+                unit="px"
+                onChange={(amount) => onPatch({ backdropBlur: { ...backdropBlur, amount } })}
+              />
+            )}
+
+            {!isFullWidth && (
+              <IxSlider
+                label="卡片圆角"
+                value={layer.cardRadius}
+                min={0}
+                max={60}
+                defaultValue={16}
+                unit="px"
+                onChange={(cardRadius) => onPatch({ cardRadius })}
+              />
+            )}
+
+            <IxSlider
+              label="边框粗细"
+              value={layer.cardBorderWidth}
+              min={0}
+              max={10}
+              defaultValue={1}
+              unit="px"
+              onChange={(cardBorderWidth) => onPatch({ cardBorderWidth })}
+            />
+            {layer.cardBorderWidth > 0 && (
+              <IxRow label="边框颜色" onReset={() => onPatch({ cardBorderColor: '#CBD5E1' })}>
+                <IxColor
+                  value={layer.cardBorderColor || '#CBD5E1'}
+                  onChange={(cardBorderColor) => onPatch({ cardBorderColor })}
+                />
+              </IxRow>
+            )}
+
+            {!feather.enabled && (
+              <IxRow label="卡片阴影">
+                <IxSwitch
+                  checked={Boolean(layer.cardShadow)}
+                  onChange={(on) =>
+                    onPatch({ cardShadow: on ? WA_CARD_SHADOW_PRESET : undefined })
+                  }
+                />
+              </IxRow>
             )}
           </>
-        ) : (
-          <IxRow label="卡片底色" onReset={() => onPatch({ cardBg: '#FFFFFF' })}>
-            <IxColor
-              value={layer.cardBg || '#FFFFFF'}
-              onChange={(cardBg) => onPatch({ cardBg })}
-            />
-          </IxRow>
         )}
 
+        <IxSubLabel>文字配色与描边</IxSubLabel>
         <IxRow
           label="号码颜色"
-          onReset={() => onPatch({ phoneColor: isPill ? '#FFFFFF' : '#0F172A' })}
+          onReset={() => handleChangePhoneColor(isPill ? '#FFFFFF' : '#0F172A')}
         >
           <IxColor
             value={layer.phoneColor || (isPill ? '#FFFFFF' : '#0F172A')}
-            onChange={(phoneColor) => onPatch({ phoneColor })}
+            onChange={handleChangePhoneColor}
           />
         </IxRow>
 
         {hasBody && (
-          <IxRow label="文案颜色" onReset={() => onPatch({ textColor: '#1E293B' })}>
+          <IxRow label="文案颜色" onReset={() => handleChangeTextColor('#1E293B')}>
             <IxColor
               value={layer.textColor || '#1E293B'}
-              onChange={(textColor) => onPatch({ textColor })}
+              onChange={handleChangeTextColor}
             />
           </IxRow>
         )}
+
+        <IxRow label="号码描边">
+          <IxSwitch
+            checked={Boolean(layer.phoneStroke && layer.phoneStroke.width > 0)}
+            onChange={(on) =>
+              onPatch({
+                phoneStroke: on
+                  ? { color: layer.phoneStroke?.color || '#000000', width: layer.phoneStroke?.width || 3 }
+                  : null,
+              })
+            }
+          />
+        </IxRow>
+        {layer.phoneStroke && layer.phoneStroke.width > 0 && (
+          <>
+            <IxRow label="描边颜色">
+              <IxColor
+                value={layer.phoneStroke.color || '#000000'}
+                onChange={(color) =>
+                  onPatch({ phoneStroke: { ...layer.phoneStroke!, color } })
+                }
+              />
+            </IxRow>
+            <IxSlider
+              label="描边粗细"
+              value={layer.phoneStroke.width}
+              min={1}
+              max={12}
+              defaultValue={3}
+              unit="px"
+              onChange={(width) =>
+                onPatch({ phoneStroke: { ...layer.phoneStroke!, width } })
+              }
+            />
+          </>
+        )}
+
+        {hasBody && (
+          <>
+            <IxRow label="文案描边">
+              <IxSwitch
+                checked={Boolean(layer.textStroke && layer.textStroke.width > 0)}
+                onChange={(on) =>
+                  onPatch({
+                    textStroke: on
+                      ? { color: layer.textStroke?.color || '#000000', width: layer.textStroke?.width || 2 }
+                      : null,
+                  })
+                }
+              />
+            </IxRow>
+            {layer.textStroke && layer.textStroke.width > 0 && (
+              <>
+                <IxRow label="描边颜色">
+                  <IxColor
+                    value={layer.textStroke.color || '#000000'}
+                    onChange={(color) =>
+                      onPatch({ textStroke: { ...layer.textStroke!, color } })
+                    }
+                  />
+                </IxRow>
+                <IxSlider
+                  label="描边粗细"
+                  value={layer.textStroke.width}
+                  min={1}
+                  max={10}
+                  defaultValue={2}
+                  unit="px"
+                  onChange={(width) =>
+                    onPatch({ textStroke: { ...layer.textStroke!, width } })
+                  }
+                />
+              </>
+            )}
+          </>
+        )}
+
+        <IxRow label="文字投影" title="为号码和引导文案添加柔和投影，透明或无背景时更清晰">
+          <IxSwitch
+            checked={Boolean(layer.textDropShadow)}
+            onChange={(textDropShadow) => onPatch({ textDropShadow })}
+          />
+        </IxRow>
 
         <IxSubLabel>图标与装饰</IxSubLabel>
         <IxRow label="图标样式">
@@ -305,38 +777,24 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
 
       <IxSection
         id="lyr-wa-size"
-        title="尺寸与排版"
+        title="字号与间距"
         summary={`${scalePct}% · ${
-          layer.sizing === 'fullWidth'
-            ? '通栏'
-            : isFixed
-            ? `定宽 ${Math.round(layer.w)}px`
-            : '自适应'
+          isFullWidth ? '通栏' : isFixed ? `定宽 ${Math.round(layer.w)}px` : '自适应'
         }`}
         defaultOpen={false}
       >
-        <IxRow label="宽度模式">
-          <IxSegmented<'fullWidth' | 'auto' | 'fixed'>
-            value={layer.sizing || 'auto'}
-            options={[
-              { value: 'fullWidth', label: '通栏满宽' },
-              { value: 'auto', label: '自适应' },
-              { value: 'fixed', label: '定宽' },
-            ]}
-            onChange={(sizing) => {
-              if (sizing === 'fullWidth') {
-                onPatch(buildWaFullWidthPatch(layer));
-              } else if (sizing === 'auto') {
-                onPatch({
-                  sizing: 'auto',
-                  cardRadius: layer.cardRadius === 0 ? 16 : layer.cardRadius,
-                });
-              } else {
-                onPatch({ sizing: 'fixed', w: layer.w || 880 });
-              }
-            }}
-          />
-        </IxRow>
+        {isPill && (
+          <IxRow label="宽度模式">
+            <IxSegmented<'auto' | 'fixed'>
+              value={isFixed ? 'fixed' : 'auto'}
+              options={[
+                { value: 'auto', label: '自适应' },
+                { value: 'fixed', label: '定宽' },
+              ]}
+              onChange={(sizing) => updateWidthMode(sizing)}
+            />
+          </IxRow>
+        )}
 
         <IxSlider
           label="整体缩放"
@@ -403,7 +861,7 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
               label="锁定宽度"
               value={Math.round(layer.w)}
               min={160}
-              max={1080}
+              max={cw}
               step={2}
               defaultValue={880}
               unit="px"
@@ -421,7 +879,7 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
           </>
         )}
 
-        <IxSubLabel>间距与边框</IxSubLabel>
+        <IxSubLabel>间距排版</IxSubLabel>
         {layer.iconStyle !== 'none' && (
           <>
             <IxSlider
@@ -446,9 +904,9 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
           </>
         )}
 
-        {!isPill && (layer.phoneLayout === 'horizontal' || layer.variant === 'sandwich') && (
+        {effPhoneLayout === 'horizontal' ? (
           <IxSlider
-            label="号码间距"
+            label="号码横距"
             value={layer.phoneInlineGap ?? 28}
             min={4}
             max={160}
@@ -456,17 +914,17 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
             unit="px"
             onChange={(phoneInlineGap) => onPatch({ phoneInlineGap })}
           />
+        ) : (
+          <IxSlider
+            label="号码行距"
+            value={layer.phoneLineGap}
+            min={0}
+            max={60}
+            defaultValue={isPill ? 4 : 6}
+            unit="px"
+            onChange={(phoneLineGap) => onPatch({ phoneLineGap })}
+          />
         )}
-
-        <IxSlider
-          label="号码行距"
-          value={layer.phoneLineGap}
-          min={0}
-          max={60}
-          defaultValue={isPill ? 4 : 6}
-          unit="px"
-          onChange={(phoneLineGap) => onPatch({ phoneLineGap })}
-        />
 
         <IxSlider
           label="号码字距"
@@ -524,44 +982,6 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
             )}
           </>
         )}
-
-        <IxSlider
-          label="卡片圆角"
-          value={layer.cardRadius}
-          min={0}
-          max={60}
-          defaultValue={16}
-          unit="px"
-          onChange={(cardRadius) => onPatch({ cardRadius })}
-        />
-
-        <IxSlider
-          label="边框粗细"
-          value={layer.cardBorderWidth}
-          min={0}
-          max={10}
-          defaultValue={1}
-          unit="px"
-          onChange={(cardBorderWidth) => onPatch({ cardBorderWidth })}
-        />
-
-        {layer.cardBorderWidth > 0 && (
-          <IxRow label="边框颜色" onReset={() => onPatch({ cardBorderColor: '#CBD5E1' })}>
-            <IxColor
-              value={layer.cardBorderColor || '#CBD5E1'}
-              onChange={(cardBorderColor) => onPatch({ cardBorderColor })}
-            />
-          </IxRow>
-        )}
-
-        <IxRow label="卡片阴影">
-          <IxSwitch
-            checked={Boolean(layer.cardShadow)}
-            onChange={(on) =>
-              onPatch({ cardShadow: on ? WA_DEFAULT_SHADOW : undefined })
-            }
-          />
-        </IxRow>
 
         <div style={{ paddingTop: 4 }}>
           <IxButton

@@ -84,12 +84,14 @@ export function useFlashNote(ms = 2500): [string, (text: string) => void] {
 }
 
 export interface IxPanelProps {
+  header?: React.ReactNode;
   footer?: React.ReactNode;
   children: React.ReactNode;
 }
 
-export const IxPanel: React.FC<IxPanelProps> = ({ footer, children }) => (
+export const IxPanel: React.FC<IxPanelProps> = ({ header, footer, children }) => (
   <div className="ix-panel">
+    {header && <div className="ix-header">{header}</div>}
     <div className="ix-scroll">{children}</div>
     {footer && <div className="ix-footer">{footer}</div>}
   </div>
@@ -349,7 +351,21 @@ export const IxSlider: React.FC<IxSliderProps> = ({
           onFocus={() => {
             focusedRef.current = true;
           }}
-          onChange={(e) => setText(e.target.value)}
+          onChange={(e) => {
+            const raw = e.target.value;
+            setText(raw);
+            if (raw.trim() === '' || raw === '-' || raw.endsWith('.')) return;
+            const parsed = parseFloat(raw);
+            if (!Number.isFinite(parsed)) return;
+            const isScrubbing =
+              typeof document !== 'undefined' &&
+              document.body.classList.contains('is-scrubbing-number');
+            if (isScrubbing || (parsed >= min && parsed <= max)) {
+              const clamped = Math.max(min, Math.min(max, parsed));
+              const rounded = roundToStep(clamped, step);
+              if (rounded !== safeVal) onChange(rounded);
+            }
+          }}
           onBlur={() => {
             focusedRef.current = false;
             commit();

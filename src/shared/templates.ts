@@ -129,7 +129,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         align: 'center',
         lineHeight: 1.28,
         letterSpacing: 0,
-        shadows: [{ color: 'rgba(15, 23, 42, 0.45)', blur: 8, x: 0, y: 3 }],
       },
       boxEnabled: true,
       bgColor: '#2563EB',
@@ -139,7 +138,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
       paddingX: 48,
       paddingY: 30,
       stroke: { color: 'rgba(186, 230, 253, 0.48)', width: 2 },
-      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -159,7 +157,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         color: '#FFFFFF',
         align: 'center',
         lineHeight: 1.28,
-        shadows: [{ color: 'rgba(67, 20, 7, 0.45)', blur: 8, x: 0, y: 3 }],
       },
       boxEnabled: true,
       bgColor: '#EA580C',
@@ -169,7 +166,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
       paddingX: 48,
       paddingY: 30,
       stroke: { color: 'rgba(254, 243, 199, 0.5)', width: 2 },
-      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -189,7 +185,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         color: '#FFFFFF',
         align: 'center',
         lineHeight: 1.28,
-        shadows: [{ color: 'rgba(59, 7, 100, 0.5)', blur: 8, x: 0, y: 3 }],
       },
       boxEnabled: true,
       bgColor: '#7C3AED',
@@ -199,7 +194,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
       paddingX: 48,
       paddingY: 30,
       stroke: { color: 'rgba(245, 208, 254, 0.5)', width: 2 },
-      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -219,7 +213,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         color: '#FFFFFF',
         align: 'center',
         lineHeight: 1.28,
-        shadows: [{ color: 'rgba(6, 78, 59, 0.45)', blur: 8, x: 0, y: 3 }],
       },
       boxEnabled: true,
       bgColor: '#059669',
@@ -229,7 +222,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
       paddingX: 48,
       paddingY: 30,
       stroke: { color: 'rgba(167, 243, 208, 0.48)', width: 2 },
-      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -262,7 +254,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
       paddingY: 30,
       stroke: { color: 'rgba(234, 179, 8, 0.7)', width: 3 },
       borderSides: 'top-bottom',
-      shadow: { color: 'rgba(0, 0, 0, 0.42)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -282,7 +273,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         color: '#FFFFFF',
         align: 'center',
         lineHeight: 1.28,
-        shadows: [{ color: 'rgba(0, 0, 0, 0.55)', blur: 10, x: 0, y: 3 }],
       },
       boxEnabled: true,
       bgColor: '#0F172A',
@@ -292,7 +282,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
       paddingY: 30,
       backdropBlur: { enabled: true, amount: 20 },
       stroke: { color: 'rgba(255, 255, 255, 0.38)', width: 2 },
-      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -312,7 +301,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         color: '#F8FAFC',
         align: 'center',
         lineHeight: 1.3,
-        shadows: [{ color: 'rgba(0, 0, 0, 0.9)', blur: 16, x: 0, y: 4 }],
       },
       boxEnabled: true,
       bgColor: '#050814',
@@ -398,7 +386,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         gap: 24,
         opacity: 1,
       },
-      shadow: { color: 'rgba(15, 23, 42, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -429,7 +416,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
       stroke: { color: 'rgba(253, 230, 138, 0.48)', width: 2 },
       stitchBorder: true,
       stitchBorderColor: 'rgba(253, 230, 138, 0.65)',
-      shadow: { color: 'rgba(0, 0, 0, 0.36)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -449,7 +435,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         color: '#FFFFFF',
         align: 'center',
         lineHeight: 1.28,
-        shadows: [{ color: 'rgba(15, 23, 42, 0.35)', blur: 8, x: 0, y: 2 }],
       },
       boxEnabled: true,
       bgColor: '#E889BD',
@@ -459,7 +444,6 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
       paddingX: 48,
       paddingY: 30,
       stroke: { color: 'rgba(255, 255, 255, 0.42)', width: 2 },
-      shadow: { color: 'rgba(0, 0, 0, 0.34)', blur: 24, x: 0, y: 8 },
     },
   },
   {
@@ -634,7 +618,7 @@ export function extractPresetTokens(filterString: string): string[] {
  * 判断预设是否匹配给定的搜索关键词（支持按空格分隔的多个词项，每个词项必须全部命中）
  * 匹配范围包括：
  * - 预设名称 (name)
- * - 人员/分组分类 (category / 作者标签，如 小夏, 文文, 李阳, 官方精选)
+ * - 归类分组 (category / 分组标签，如 竖屏爆款, 方形对播, 账号A, 官方精选)
  * - 适用布局标签 (layoutTag、中文如五格/双分屏/左右/三分屏/画中画/通用，以及 5格/2分屏/并排等常见同义词)
  * - 各图层内的关键文本（WhatsApp 电话号码、标题、说明文案、文字卡片等）
  */
@@ -713,13 +697,8 @@ export function getPresetCategory(preset: Preset): string {
   if (rawCat && rawCat !== 'custom' && rawCat !== 'system' && rawCat !== '全部') {
     return rawCat;
   }
-  // 智能从模板名称识别作者/归类
-  const name = (preset.name || '').trim();
-  const knownPrefixes = ['李阳', '文文', '小夏', '齐心', '郝娜'];
-  for (const kp of knownPrefixes) {
-    if (name.includes(kp)) return kp;
-  }
   // 识别 "前缀-..." 或 "前缀 ..."
+  const name = (preset.name || '').trim();
   const m = name.match(/^([^\s\-_—]{2,8})[\s\-_—]/);
   if (m && m[1]) return m[1].trim();
 
@@ -801,6 +780,13 @@ export function parseTemplateFile(
       category: typeof p.category === 'string' && p.category.trim() ? String(p.category).trim() : undefined,
       styleGroup: typeof p.styleGroup === 'string' ? (p.styleGroup as PresetStyleGroupId) : undefined,
       tags: Array.isArray(p.tags) ? p.tags.map((x) => String(x)).filter(Boolean) : undefined,
+      boundLayoutIds: Array.isArray(p.boundLayoutIds)
+        ? p.boundLayoutIds.map((x) => String(x)).filter(Boolean)
+        : undefined,
+      boundRatios: Array.isArray(p.boundRatios)
+        ? (p.boundRatios.filter((r) => r === '9:16' || r === '1:1' || r === '4:5' || r === '16:9') as Preset['boundRatios'])
+        : undefined,
+      layoutBindingMode: p.layoutBindingMode === 'any' ? 'any' : undefined,
     });
   }
 

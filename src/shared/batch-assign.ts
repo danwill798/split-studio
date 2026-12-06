@@ -1,5 +1,13 @@
 import { TabLayout, GridNode, GridPreset, Row, CanvasRatio } from './types.js';
-import { BUILTIN_GRID_PRESETS, resolveGridTree } from './layout.js';
+import {
+  BUILTIN_GRID_PRESETS,
+  defaultGridWindowForCanvas,
+  flipGridTreeH,
+  getCanvasDimensions,
+  normalizeGridTree,
+  resolveGridTree,
+  resolveGridWindow,
+} from './layout.js';
 import { shuffleArray } from './cycle-assign.js';
 
 export type SubVideoSlotKey =
@@ -384,6 +392,13 @@ export interface LayoutChoiceItem {
   description: string;
   layout: TabLayout;
   gridLayout?: GridNode | null;
+  gridPresetId?: string | null;
+  boundCanvasRatio?: CanvasRatio | null;
+  windowEnabled?: boolean;
+  windowY?: number | null;
+  windowH?: number | null;
+  bgSource?: 'main' | 'color' | null;
+  bgColor?: string | null;
   subVideoSlotsNeeded: number;
 }
 
@@ -444,6 +459,13 @@ export function getBuiltinGridChoices(): LayoutChoiceItem[] {
       description: preset.description || '自由切割多宫格',
       layout: 'grid',
       gridLayout: preset.tree,
+      gridPresetId: preset.id,
+      boundCanvasRatio: preset.canvasRatio ?? null,
+      windowEnabled: preset.windowEnabled,
+      windowY: preset.windowY ?? null,
+      windowH: preset.windowH ?? null,
+      bgSource: preset.bgSource ?? null,
+      bgColor: preset.bgColor ?? null,
       subVideoSlotsNeeded: slots.length,
     };
   });
@@ -462,9 +484,121 @@ export function getCustomGridChoices(customPresets: GridPreset[] = []): LayoutCh
       description: preset.description || '用户保存的自定义宫格预设',
       layout: 'grid',
       gridLayout: preset.tree,
+      gridPresetId: preset.id,
+      boundCanvasRatio: preset.canvasRatio ?? null,
+      windowEnabled: preset.windowEnabled,
+      windowY: preset.windowY ?? null,
+      windowH: preset.windowH ?? null,
+      bgSource: preset.bgSource ?? null,
+      bgColor: preset.bgColor ?? null,
       subVideoSlotsNeeded: slots.length,
     };
   });
+}
+
+/**
+ * 为批量布局与画幅混排计算单行更新补丁：
+ * 优先级：followLayoutRatio && 布局绑定画幅 > autoSquareForDuet(对播1:1) > explicitRatio > 保持原画幅
+ * 同时无损还原该布局预设绑定的 gridPresetId 与视窗留白参数。
+ */
+export function buildLayoutAssignRowPatch(
+  choice: LayoutChoiceItem | null,
+  opts: {
+    explicitRatio?: CanvasRatio;
+    followLayoutRatio?: boolean;
+    autoSquareForDuet?: boolean;
+    currentRatio?: CanvasRatio;
+    currentLayout?: TabLayout;
+    currentGridLayout?: GridNode | null;
+    flipMainSub?: boolean;
+  }
+): Partial<Row> {
+  const rowPatch: Partial<Row> = {};
+  const followLayoutRatio = opts.followLayoutRatio !== false;
+
+  const effectiveLayout: TabLayout = choice ? choice.layout : opts.currentLayout || 'split2';
+  let effectiveGridLayout: GridNode | null = choice
+    ? choice.gridLayout
+      ? normalizeGridTree(choice.gridLayout)
+      : null
+    : opts.currentGridLayout || null;
+
+  if (choice) {
+    rowPatch.layout = choice.layout;
+    rowPatch.gridLayout = effectiveGridLayout;
+    rowPatch.gridPresetId = choice.layout === 'grid' ? choice.gridPresetId ?? null : null;
+  }
+
+  // 解析最终画布比例
+  let targetRatio: CanvasRatio | undefined = opts.explicitRatio;
+  if (opts.autoSquareForDuet && effectiveLayout === 'duet') {
+    targetRatio = '1:1';
+  }
+  if (followLayoutRatio && choice?.boundCanvasRatio) {
+    targetRatio = choice.boundCanvasRatio;
+  }
+
+  const finalRatio: CanvasRatio = targetRatio || opts.currentRatio || '9:16';
+  const { width: targetW, height: targetH } = getCanvasDimensions(finalRatio);
+
+  if (targetRatio) {
+    rowPatch.canvasRatio = targetRatio;
+    rowPatch.canvasWidth = null;
+    rowPatch.canvasHeight = null;
+    if (targetRatio === '1:1' && effectiveLayout === 'duet') {
+      rowPatch.duetWindowY = 0;
+      rowPatch.duetWindowH = 1080;
+    } else if (targetRatio === '4:5' && effectiveLayout === 'duet') {
+      rowPatch.duetWindowY = 135;
+      rowPatch.duetWindowH = 1080;
+    } else if (targetRatio === '9:16' && effectiveLayout === 'duet') {
+      rowPatch.duetWindowY = 360;
+      rowPatch.duetWindowH = 1080;
+    } else if (targetRatio === '16:9' && effectiveLayout === 'duet') {
+      rowPatch.duetWindowY = 0;
+      rowPatch.duetWindowH = 1080;
+    }
+  }
+
+  // 还原多格预设绑定的视窗留白配置
+  if (choice && choice.layout === 'grid') {
+    if (choice.windowEnabled === true) {
+      const win =
+        resolveGridWindow(choice.windowY, choice.windowH, targetH) ||
+        defaultGridWindowForCanvas(targetW, targetH);
+      rowPatch.gridWindowY = win.y;
+      rowPatch.gridWindowH = win.h;
+      if (choice.bgSource === 'color') {
+        rowPatch.duetBgSource = 'color';
+        rowPatch.duetBgColor = choice.bgColor || '#000000';
+      } else if (choice.bgSource === 'main') {
+        rowPatch.duetBgSource = 'main';
+      }
+    } else if (choice.windowEnabled === false) {
+      rowPatch.gridWindowY = null;
+      rowPatch.gridWindowH = null;
+    }
+  } else if (choice && choice.layout !== 'grid') {
+    rowPatch.gridWindowY = null;
+    rowPatch.gridWindowH = null;
+  }
+
+  // 主/副视频位置随机互换
+  if (opts.flipMainSub !== undefined) {
+    const shouldFlip = Boolean(opts.flipMainSub);
+    if (effectiveLayout === 'split2' || effectiveLayout === 'split3') {
+      rowPatch.longPosition = shouldFlip ? 'bottom' : 'top';
+    } else if (effectiveLayout === 'duet') {
+      rowPatch.duetSwapVideos = shouldFlip;
+    } else if (effectiveLayout === 'pip') {
+      rowPatch.pipSwapVideos = shouldFlip;
+    } else if (effectiveLayout === 'grid' && effectiveGridLayout && shouldFlip) {
+      effectiveGridLayout = flipGridTreeH(effectiveGridLayout);
+      rowPatch.gridLayout = effectiveGridLayout;
+    }
+  }
+
+  return rowPatch;
 }
 
 /**

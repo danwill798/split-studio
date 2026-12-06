@@ -33,8 +33,6 @@ import {
 import {
   resolveBaseName,
   ExportNamingOptions,
-  cleanTitleFromFilename,
-  hasRawFilenameArtifacts,
 } from './naming.js';
 import { BUILTIN_PRESETS, DEFAULT_PROJECT_DEFAULTS } from './defaults.js';
 
@@ -792,9 +790,6 @@ export function resolveRow(
         : row.texts[layer.slot] !== undefined && row.texts[layer.slot] !== ''
         ? row.texts[layer.slot]
         : layer.defaultText;
-      if ((layer.slot === 'title' || layer.id === 'layer-title') && hasRawFilenameArtifacts(textVal)) {
-        textVal = cleanTitleFromFilename(textVal) || textVal;
-      }
     }
 
     resolvedLayers.push({
@@ -818,6 +813,8 @@ export function resolveRow(
       longVideoPath: row.longVideo,
       presetName: preset.name,
       layout,
+      canvasRatio: effectiveCanvasRatio,
+      tabName: matchedTab?.name || '',
     },
     options
   );

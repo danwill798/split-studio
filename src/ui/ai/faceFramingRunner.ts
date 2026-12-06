@@ -4,18 +4,22 @@ import type { Row } from '../../shared/types.js';
 import {
   batchFaceFrameRowsSubVideos,
   BatchFaceTargetMode,
+  DEFAULT_FACE_FRAMING_AXES,
   detectRowFaceFramingPatch,
   FACE_SLOT_FIELDS,
+  FaceFramingAxes,
   FaceFramingPreset,
   FaceFramingRunOptions,
   FaceSlotTarget,
   getSavedFaceAvoidTitle,
+  getSavedFaceFramingAxes,
   getSavedFaceFramingPreset,
   getSavedFaceTargetYRatio,
   listRowFaceTargetsByMode,
   listRowSubFaceTargets,
   nudgeFaceFraming,
   saveFaceAvoidTitle,
+  saveFaceFramingAxes,
   saveFaceFramingPreset,
   saveFaceTargetYRatio,
 } from './faceFraming.js';
@@ -34,6 +38,7 @@ let busyLabel = '';
 let currentPreset: FaceFramingPreset = getSavedFaceFramingPreset();
 let currentTargetYRatio: number = getSavedFaceTargetYRatio();
 let currentAvoidTitle: boolean = getSavedFaceAvoidTitle();
+let currentAxes: FaceFramingAxes = getSavedFaceFramingAxes();
 let focused: { rowId: string; target: FaceSlotTarget } | null = null;
 const listeners = new Set<Listener>();
 
@@ -75,6 +80,44 @@ export function useFaceAvoidTitle(): [boolean, (next: boolean) => void] {
     emit();
   };
   return [val, setVal];
+}
+
+export function useFaceFramingAxes(): [FaceFramingAxes, (next: FaceFramingAxes) => void] {
+  const val = useSyncExternalStore(
+    subscribe,
+    () => currentAxes,
+    () => DEFAULT_FACE_FRAMING_AXES
+  );
+  const setVal = (next: FaceFramingAxes) => {
+    if (!next.adjustX && !next.adjustY && !next.adjustZoom) return;
+    if (
+      currentAxes.adjustX === next.adjustX &&
+      currentAxes.adjustY === next.adjustY &&
+      currentAxes.adjustZoom === next.adjustZoom
+    ) {
+      return;
+    }
+    currentAxes = {
+      adjustX: Boolean(next.adjustX),
+      adjustY: Boolean(next.adjustY),
+      adjustZoom: Boolean(next.adjustZoom),
+    };
+    saveFaceFramingAxes(currentAxes);
+    emit();
+  };
+  return [val, setVal];
+}
+
+export function formatFaceAxesShort(axes: FaceFramingAxes): string {
+  const { adjustX: x, adjustY: y, adjustZoom: z } = axes;
+  if (x && y && z) return '位置+缩放';
+  if (x && y && !z) return '仅XY';
+  if (!x && y && !z) return '仅Y轴';
+  if (x && !y && !z) return '仅X轴';
+  if (!x && !y && z) return '仅缩放';
+  if (!x && y && z) return 'Y+缩放';
+  if (x && !y && z) return 'X+缩放';
+  return '位置+缩放';
 }
 
 const setBusy = (label: string) => {
@@ -132,10 +175,14 @@ export async function runRowFaceFraming(
   if (list.length === 0) return { targets: [], okTargets: [], failedTargets: [] };
 
   try {
+    const axes = getSavedFaceFramingAxes();
     const runOpts: FaceFramingRunOptions = {
       preset: getSavedFaceFramingPreset(),
       targetYRatio: getSavedFaceTargetYRatio(),
       avoidTitleCard: getSavedFaceAvoidTitle(),
+      adjustX: axes.adjustX,
+      adjustY: axes.adjustY,
+      adjustZoom: axes.adjustZoom,
     };
     const { patch, okTargets, failedTargets } = await detectRowFaceFramingPatch(
       row,
@@ -163,14 +210,21 @@ export async function runBatchFaceFraming(
     preset?: FaceFramingPreset;
     targetYRatio?: number;
     avoidTitleCard?: boolean;
+    adjustX?: boolean;
+    adjustY?: boolean;
+    adjustZoom?: boolean;
   }
 ): Promise<{ rowsOk: number; rowsTotal: number; slotsOk: number; slotsTotal: number } | null> {
   if (busyLabel || targetRows.length === 0) return null;
   const s = useStore.getState();
+  const axes = getSavedFaceFramingAxes();
   const runOpts: FaceFramingRunOptions = {
     preset: options?.preset || getSavedFaceFramingPreset(),
     targetYRatio: options?.targetYRatio ?? getSavedFaceTargetYRatio(),
     avoidTitleCard: options?.avoidTitleCard ?? getSavedFaceAvoidTitle(),
+    adjustX: options?.adjustX ?? axes.adjustX,
+    adjustY: options?.adjustY ?? axes.adjustY,
+    adjustZoom: options?.adjustZoom ?? axes.adjustZoom,
   };
   try {
     return await batchFaceFrameRowsSubVideos(
@@ -202,6 +256,7 @@ export function nudgeBatchFaceFraming(
     mode?: BatchFaceTargetMode;
     deltaScreenY?: number;
     deltaZoom?: number;
+    resetZoom?: boolean;
   }
 ): { rowsUpdated: number; slotsUpdated: number } {
   const s = useStore.getState();
@@ -233,6 +288,7 @@ export function nudgeBatchFaceFraming(
       (patch as Record<string, unknown>)[field] = nudgeFaceFraming(cur, def, {
         deltaScreenY: options.deltaScreenY,
         deltaZoom: options.deltaZoom,
+        resetZoom: options.resetZoom,
       });
       slotsUpdated++;
     }

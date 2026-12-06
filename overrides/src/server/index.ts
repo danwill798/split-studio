@@ -12,9 +12,18 @@ import { fsRoutes } from './routes/fs.js';
 import { renderRoutes } from './routes/render.js';
 import { stickerRoutes } from './routes/stickers.js';
 import { mcpRoutes } from './routes/mcp.js';
-import { resourcesDir as defaultResourcesDir } from './services/storage.js';
+import { updateRoutes } from './routes/update.js';
+import { getSettings, resourcesDir as defaultResourcesDir } from './services/storage.js';
 import { ElectronStillRenderFn, setStillRenderer } from './services/stills.js';
-import { ALLOWED_ORIGINS, registerAllowedPort, registerSecurityGuard } from './security.js';
+import { detectGpuCapabilities } from './services/gpu-probe.js';
+import {
+  APP_ID,
+  clearRuntimeFileIfOwned,
+  computeInstanceId,
+  sanitizeMcpServerName,
+  writeRuntimeFile,
+} from './services/runtime.js';
+import { ALLOWED_ORIGINS, registerAllowedPort, registerSecurityGuard, validateBinaryPath } from './security.js';
 
 export interface StartServerOptions {
   port?: number;
@@ -60,6 +69,7 @@ export async function startServer(
   await fastify.register(renderRoutes);
   await fastify.register(stickerRoutes);
   await fastify.register(mcpRoutes);
+  await fastify.register(updateRoutes);
 
   const resDir = opts.resourcesDir || defaultResourcesDir;
 
@@ -132,11 +142,35 @@ export async function startServer(
   const addr = fastify.server.address();
   const boundPort = typeof addr === 'object' && addr ? addr.port : requestedPort;
   registerAllowedPort(boundPort);
-  console.log(`[Server] Split Studio backend running at http://${host}:${boundPort}`);
+
+  const bootSettings = getSettings();
+  const instanceId = computeInstanceId(APP_ID, resDir);
+  try {
+    writeRuntimeFile({
+      appId: APP_ID,
+      instanceId,
+      serverName: sanitizeMcpServerName(bootSettings.mcpServerName, APP_ID),
+      rootDir: resDir,
+      port: boundPort,
+      host,
+      pid: process.pid,
+      startedAt: new Date().toISOString(),
+    });
+  } catch (err) {
+    console.warn('[Server] writeRuntimeFile warning:', (err as Error).message);
+  }
+
+  console.log(`[Server] Split Studio backend running at http://${host}:${boundPort} (instance=${instanceId})`);
+
+  const bootFfCheck = validateBinaryPath(bootSettings.ffmpegPath, 'ffmpeg', resDir);
+  if (bootFfCheck.ok) {
+    detectGpuCapabilities(bootFfCheck.resolved).catch(() => {});
+  }
 
   return {
     port: boundPort,
     close: async () => {
+      clearRuntimeFileIfOwned(process.pid);
       await fastify.close();
     },
   };

@@ -2,7 +2,8 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { nanoid } from 'nanoid';
 import { useShallow } from 'zustand/react/shallow';
 import { getRowLayers } from '../../../shared/row-layers.js';
-import { buildDefaultGroupName, getGroupMembers, groupLayersByIds } from '../../../shared/layer-groups.js';
+import { mirrorLayersForSwap, type LayerMirrorAxis } from '../../../shared/layer-mirror.js';
+import { buildDefaultGroupName, duplicateSingleLayer, getGroupMembers, groupLayersByIds } from '../../../shared/layer-groups.js';
 import { isVideoMediaPath } from '../../../shared/media-layer.js';
 import { useStore } from '../../store/index.js';
 import { resolveRow } from '../../../shared/resolve.js';
@@ -538,17 +539,12 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     const currentLayers = getRowLayers(activeRow, activePreset?.layers);
     const target = currentLayers.find((l) => l.id === layerId);
     if (!target) return;
-    const newId = `layer-${nanoid(6)}`;
-    const cloned = structuredClone(target);
-    cloned.id = newId;
-    cloned.name = `${target.name || '图层'} (副本)`;
-    cloned.y = Math.min(canvasH - 60, (cloned.y ?? 0) + 40);
-    if (cloned.anchor === 'split') {
-      const curOff = typeof cloned.anchorOffsetY === 'number' ? cloned.anchorOffsetY : 0;
-      cloned.anchorOffsetY = curOff + 40;
-    }
+    const cloned = duplicateSingleLayer(target, currentLayers, {
+      canvasH,
+      sourceTexts: activeRow.texts,
+    });
     updateRow(activeRow.id, { customLayers: [...currentLayers, cloned] });
-    setSelectedLayerId(newId);
+    setSelectedLayerId(cloned.id);
   };
 
   const handleGroupMultiSelected = async () => {
@@ -1023,7 +1019,21 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
   const effectiveGridTree: GridNode = activeRow.gridLayout || currentTab?.gridLayout || DEFAULT_GRID_LAYOUT;
   const isRowCustomGrid = Boolean(activeRow.gridLayout);
 
-  const updateEffectiveGridTree = (nextTree: GridNode) => {
+  // 主副互换 / 多格镜像时同步对称图层（与批量混排共用同一开关，默认开启）
+  const buildMirroredLayersPatch = (axis: LayerMirrorAxis): Partial<Row> => {
+    try {
+      if (window.localStorage.getItem('split-studio.mirrorLayersOnSwap') === '0') return {};
+    } catch {
+      // ignore
+    }
+    const activePreset =
+      presets.find((p) => p.id === (activeRow.presetId || project.defaults.presetId)) || presets[0];
+    const layers = getRowLayers(activeRow, activePreset?.layers);
+    if (layers.length === 0) return {};
+    return { customLayers: mirrorLayersForSwap(layers, axis, canvasW, canvasH) };
+  };
+
+  const updateEffectiveGridTree = (nextTree: GridNode, mirror?: LayerMirrorAxis) => {
     const shiftPatch = compactSubVideoSlotsAfterTreeChange(activeRow, effectiveGridTree, nextTree, defaults);
     if (nextTree.type === 'leaf') {
       updateRow(activeRow.id, {
@@ -1035,7 +1045,11 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       });
       return;
     }
-    updateRow(activeRow.id, { gridLayout: nextTree, ...shiftPatch });
+    updateRow(activeRow.id, {
+      gridLayout: nextTree,
+      ...shiftPatch,
+      ...(mirror ? buildMirroredLayersPatch(mirror) : {}),
+    });
   };
 
   const convertCurrentToGrid = (extraCut?: { leafId: string; dir: 'h' | 'v' }) => {
@@ -1303,10 +1317,13 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     if (isPip) {
       updateRow(activeRow.id, { pipSwapVideos: !pipCfg.swapVideos });
     } else if (isDuet) {
-      updateRow(activeRow.id, { duetSwapVideos: !duetSwap });
+      updateRow(activeRow.id, { duetSwapVideos: !duetSwap, ...buildMirroredLayersPatch('h') });
     } else {
       const curPos = activeRow.longPosition || project.defaults.longPosition || 'top';
-      updateRow(activeRow.id, { longPosition: curPos === 'top' ? 'bottom' : 'top' });
+      updateRow(activeRow.id, {
+        longPosition: curPos === 'top' ? 'bottom' : 'top',
+        ...buildMirroredLayersPatch('v'),
+      });
     }
   };
 
@@ -1900,6 +1917,10 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
             const placement: React.CSSProperties = hudCollapsed
               ? { right: needsViewportScroll ? 16 : 8, top: 16 }
               : { right: rightEdgePad, top: 16 };
+            const activeGroupMembers =
+              activeQuickLayer.groupId
+                ? getGroupMembers(spec.layers as any, activeQuickLayer.groupId)
+                : [];
             return (
               <QuickLayerHud
                 layer={activeQuickLayer}
@@ -1909,7 +1930,9 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
                 canvasW={canvasW}
                 canvasH={canvasH}
                 splitPx={hudSplitPx}
+                groupMembers={activeGroupMembers.length >= 2 ? activeGroupMembers : undefined}
                 onPatch={(patch) => handleUpdateLayerProps(activeQuickLayer.id, patch)}
+                onBatchPatch={handleBatchUpdateLayers}
                 onDelete={() => handleDeleteLayer(activeQuickLayer.id)}
                 onDuplicate={() => handleDuplicateLayer(activeQuickLayer.id)}
                 onPickMedia={

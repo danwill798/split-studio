@@ -2,6 +2,13 @@ import React, { useState, useRef, useEffect, useMemo } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
 import {
+  BUILTIN_GRID_PRESETS,
+  buildRowPatchFromGridPreset,
+  matchGridPresetForRow,
+} from '../../../shared/layout.js';
+import { mergeCustomGridPresets } from '../../../shared/preset-layout-binding.js';
+import type { TabLayout } from '../../../shared/types.js';
+import {
   Plus,
   Copy,
   Trash2,
@@ -81,13 +88,16 @@ function getLayoutBadgeMeta(layout?: string): LayoutBadgeMeta {
 export const TabBar: React.FC = () => {
   const {
     project,
+    customGridPresets,
     activeTabId,
     setActiveTab,
     addTab,
     duplicateTab,
     setTabLayout,
+    setTabGridLayout,
     setTabCanvasRatio,
     applyCanvasRatioToAllRows,
+    applyPatchToTabRows,
     batchApplyToSelected,
     renameTab,
     deleteTab,
@@ -98,13 +108,16 @@ export const TabBar: React.FC = () => {
   } = useStore(
     useShallow((s) => ({
       project: s.project,
+      customGridPresets: s.customGridPresets,
       activeTabId: s.activeTabId,
       setActiveTab: s.setActiveTab,
       addTab: s.addTab,
       duplicateTab: s.duplicateTab,
       setTabLayout: s.setTabLayout,
+      setTabGridLayout: s.setTabGridLayout,
       setTabCanvasRatio: s.setTabCanvasRatio,
       applyCanvasRatioToAllRows: s.applyCanvasRatioToAllRows,
+      applyPatchToTabRows: s.applyPatchToTabRows,
       batchApplyToSelected: s.batchApplyToSelected,
       renameTab: s.renameTab,
       deleteTab: s.deleteTab,
@@ -113,6 +126,11 @@ export const TabBar: React.FC = () => {
       selectAllRows: s.selectAllRows,
       deleteRows: s.deleteRows,
     }))
+  );
+
+  const mergedCustomGridPresets = useMemo(
+    () => mergeCustomGridPresets(customGridPresets, project.customGridPresets),
+    [customGridPresets, project.customGridPresets]
   );
 
   // 浮层内指定批次重命名状态
@@ -595,32 +613,91 @@ export const TabBar: React.FC = () => {
 
           <div style={{ width: 1, height: 14, background: '#252545', flexShrink: 0 }} />
 
-          {/* 4. 当前页排版切换器 */}
+          {/* 4. 当前页排版切换器（含已保存的自定义多格布局） */}
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexShrink: 0, whiteSpace: 'nowrap' }}>
             <span style={{ fontSize: 11, color: '#94a3b8' }}>排版:</span>
-            <select
-              value={currentTab?.layout || 'split2'}
-              onChange={(e) => currentTab && setTabLayout(currentTab.id, e.target.value as any)}
-              style={{
-                height: 24,
-                padding: '0 6px',
-                fontSize: 11,
-                fontWeight: 600,
-                background: '#151528',
-                border: '1px solid #2a2a4a',
-                color: '#e2e8f0',
-                borderRadius: 4,
-                cursor: 'pointer',
-              }}
-              title="更改当前批次的统一排版结构"
-            >
-              <option value="single">◻ 极简单屏 (9:16单视频纯享/不分屏)</option>
-              <option value="split2">📱 经典双分屏 (1上1下)</option>
-              <option value="pip">🖼️ 悬浮小窗 (画中画合拍)</option>
-              <option value="duet">👥 左右并排 (可设模糊/纯色背景)</option>
-              <option value="split3">🔱 T型三分屏 (1上2下并排)</option>
-              <option value="grid">✂️ 自由多格 (1主+4副/自由切割)</option>
-            </select>
+            {(() => {
+              const allGridPresets = [...mergedCustomGridPresets, ...BUILTIN_GRID_PRESETS];
+              const tabMatchedGrid =
+                currentTab?.layout === 'grid' && currentTab.gridLayout
+                  ? matchGridPresetForRow(
+                      { gridLayout: currentTab.gridLayout, canvasRatio: currentTab.canvasRatio },
+                      allGridPresets,
+                      currentTab.gridLayout,
+                      currentTab.canvasRatio || project.defaults.canvasRatio || '9:16'
+                    )
+                  : null;
+              const tabSelectVal =
+                currentTab?.layout === 'grid' && tabMatchedGrid
+                  ? `${tabMatchedGrid.isBuiltin ? 'builtinGrid' : 'customGrid'}:${tabMatchedGrid.id}`
+                  : currentTab?.layout || 'split2';
+              return (
+                <select
+                  value={tabSelectVal}
+                  onChange={(e) => {
+                    if (!currentTab) return;
+                    const val = e.target.value;
+                    if (val.startsWith('customGrid:') || val.startsWith('builtinGrid:')) {
+                      const gpId = val.slice(val.indexOf(':') + 1);
+                      const gp = allGridPresets.find((p) => p.id === gpId);
+                      if (!gp) return;
+                      const fallbackRatio = currentTab.canvasRatio || project.defaults.canvasRatio || '9:16';
+                      setTabLayout(currentTab.id, 'grid');
+                      setTabGridLayout(currentTab.id, structuredClone(gp.tree));
+                      if (gp.canvasRatio) {
+                        setTabCanvasRatio(currentTab.id, gp.canvasRatio);
+                      }
+                      applyPatchToTabRows(
+                        buildRowPatchFromGridPreset(gp, { applyBoundRatio: true, fallbackRatio })
+                      );
+                      return;
+                    }
+                    setTabLayout(currentTab.id, val as TabLayout);
+                  }}
+                  style={{
+                    height: 24,
+                    padding: '0 6px',
+                    fontSize: 11,
+                    fontWeight: 600,
+                    background: '#151528',
+                    border: '1px solid #2a2a4a',
+                    color: '#e2e8f0',
+                    borderRadius: 4,
+                    cursor: 'pointer',
+                    maxWidth: 195,
+                  }}
+                  title="更改当前批次的统一排版结构（支持已保存的自定义多格布局）"
+                >
+                  <optgroup label="基础排版">
+                    <option value="single">◻ 极简单屏 (9:16单视频纯享/不分屏)</option>
+                    <option value="split2">📱 经典双分屏 (1上1下)</option>
+                    <option value="pip">🖼️ 悬浮小窗 (画中画合拍)</option>
+                    <option value="duet">👥 左右并排 (可设模糊/纯色背景)</option>
+                    <option value="split3">🔱 T型三分屏 (1上2下并排)</option>
+                    <option value="grid">✂️ 自由多格 (1主+4副/自由切割)</option>
+                  </optgroup>
+                  {mergedCustomGridPresets.length > 0 && (
+                    <optgroup label="我的自定义布局">
+                      {mergedCustomGridPresets.map((gp) => {
+                        const tags = [gp.canvasRatio || null, gp.windowEnabled ? '视窗' : null].filter(Boolean);
+                        return (
+                          <option key={gp.id} value={`customGrid:${gp.id}`}>
+                            ⭐ {gp.name}{tags.length > 0 ? ` (${tags.join('·')})` : ''}
+                          </option>
+                        );
+                      })}
+                    </optgroup>
+                  )}
+                  <optgroup label="内置多格布局">
+                    {BUILTIN_GRID_PRESETS.map((gp) => (
+                      <option key={gp.id} value={`builtinGrid:${gp.id}`}>
+                        ▦ {gp.name}
+                      </option>
+                    ))}
+                  </optgroup>
+                </select>
+              );
+            })()}
           </div>
 
           {/* 5. 画幅比例切换器 */}

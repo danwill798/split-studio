@@ -1,4 +1,4 @@
-import React from 'react';
+import React, { useId } from 'react';
 import { ContactPlatform } from '../types';
 
 export interface IconProps {
@@ -64,29 +64,33 @@ export const LineIcon: React.FC<IconProps> = ({ size = 28, style }) => (
 );
 
 /** 官方 Instagram 炫彩图标 */
-export const InstagramIcon: React.FC<IconProps> = ({ size = 28, style }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 48 48"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0, ...style }}
-  >
-    <defs>
-      <radialGradient id="ig-grad" cx="15%" cy="100%" r="110%">
-        <stop offset="0%" stopColor="#ffd600" />
-        <stop offset="30%" stopColor="#ff0100" />
-        <stop offset="60%" stopColor="#d800b9" />
-        <stop offset="100%" stopColor="#405de6" />
-      </radialGradient>
-    </defs>
-    <rect width="48" height="48" rx="14" fill="url(#ig-grad)" />
-    <rect x="11" y="11" width="26" height="26" rx="7" stroke="white" strokeWidth="2.5" />
-    <circle cx="24" cy="24" r="6.5" stroke="white" strokeWidth="2.5" />
-    <circle cx="31.5" cy="16.5" r="1.5" fill="white" />
-  </svg>
-);
+export const InstagramIcon: React.FC<IconProps> = ({ size = 28, style }) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const gradId = `ig-grad-${uid}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 48 48"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0, ...style }}
+    >
+      <defs>
+        <radialGradient id={gradId} cx="15%" cy="100%" r="110%">
+          <stop offset="0%" stopColor="#ffd600" />
+          <stop offset="30%" stopColor="#ff0100" />
+          <stop offset="60%" stopColor="#d800b9" />
+          <stop offset="100%" stopColor="#405de6" />
+        </radialGradient>
+      </defs>
+      <rect width="48" height="48" rx="14" fill={`url(#${gradId})`} />
+      <rect x="11" y="11" width="26" height="26" rx="7" stroke="white" strokeWidth="2.5" />
+      <circle cx="24" cy="24" r="6.5" stroke="white" strokeWidth="2.5" />
+      <circle cx="31.5" cy="16.5" r="1.5" fill="white" />
+    </svg>
+  );
+};
 
 /** 经典高光电话机图标 */
 export const PhoneCallIcon: React.FC<IconProps> = ({ size = 28, style }) => (
@@ -125,187 +129,202 @@ export const WeChatIcon: React.FC<IconProps> = ({ size = 28, style }) => (
 );
 
 /** 圣经/福音金色打开书本与发光十字架图标 (截图 1:1 同款) */
-export const BibleBookIcon: React.FC<IconProps> = ({ size = 64, style }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 72 64"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0, overflow: 'visible', ...style }}
-  >
-    <defs>
-      <linearGradient id="bibleGoldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#fff8b8" />
-        <stop offset="40%" stopColor="#ffd700" />
-        <stop offset="80%" stopColor="#d4a017" />
-        <stop offset="100%" stopColor="#8a6308" />
-      </linearGradient>
-      <filter id="bibleGlow" x="-30%" y="-30%" width="160%" height="160%">
-        <feDropShadow dx="0" dy="0" stdDeviation="2.5" floodColor="#ffd700" floodOpacity="0.85" />
-      </filter>
-    </defs>
-    {/* 放射金光光芒 (十字架顶部与两侧辐射金光) */}
-    <g stroke="url(#bibleGoldGrad)" strokeWidth="1.8" strokeLinecap="round" filter="url(#bibleGlow)">
-      <line x1="36" y1="9" x2="36" y2="3" />
-      <line x1="28" y1="11" x2="23" y2="6" />
-      <line x1="44" y1="11" x2="49" y2="6" />
-      <line x1="21" y1="17" x2="15" y2="14" />
-      <line x1="51" y1="17" x2="57" y2="14" />
-      <line x1="17" y1="25" x2="11" y2="25" />
-      <line x1="55" y1="25" x2="61" y2="25" />
-    </g>
-    {/* 打开的圣经书页底板 */}
-    <path
-      d="M 36 30 C 29 24, 15 24, 8 28 L 8 52 C 16 49, 28 49, 36 54 C 44 49, 56 49, 64 52 L 64 28 C 57 24, 43 24, 36 30 Z"
-      fill="#3a0404"
-      stroke="url(#bibleGoldGrad)"
-      strokeWidth="2.8"
-      strokeLinejoin="round"
-      filter="url(#bibleGlow)"
-    />
-    {/* 书脊中缝与书页纹理 */}
-    <path d="M 36 30 L 36 54" stroke="url(#bibleGoldGrad)" strokeWidth="2.8" />
-    <path d="M 12 36 C 18 34, 28 34, 33 37" stroke="url(#bibleGoldGrad)" strokeWidth="1.4" opacity="0.75" />
-    <path d="M 12 43 C 18 41, 28 41, 33 44" stroke="url(#bibleGoldGrad)" strokeWidth="1.4" opacity="0.75" />
-    <path d="M 60 36 C 54 34, 44 34, 39 37" stroke="url(#bibleGoldGrad)" strokeWidth="1.4" opacity="0.75" />
-    <path d="M 60 43 C 54 41, 44 41, 39 44" stroke="url(#bibleGoldGrad)" strokeWidth="1.4" opacity="0.75" />
-    {/* 竖立的金色拉丁十字架 */}
-    <path
-      d="M 33.5 12 H 38.5 V 34 H 33.5 Z M 27.5 18 H 44.5 V 22.5 H 27.5 Z"
-      fill="url(#bibleGoldGrad)"
-      stroke="#ffffff"
-      strokeWidth="0.8"
-      filter="url(#bibleGlow)"
-    />
-  </svg>
-);
+export const BibleBookIcon: React.FC<IconProps> = ({ size = 64, style }) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const goldGradId = `bible-gold-${uid}`;
+  const glowId = `bible-glow-${uid}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 72 64"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0, overflow: 'visible', ...style }}
+    >
+      <defs>
+        <linearGradient id={goldGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#fff8b8" />
+          <stop offset="40%" stopColor="#ffd700" />
+          <stop offset="80%" stopColor="#d4a017" />
+          <stop offset="100%" stopColor="#8a6308" />
+        </linearGradient>
+        <filter id={glowId} x="-30%" y="-30%" width="160%" height="160%">
+          <feDropShadow dx="0" dy="0" stdDeviation="2.5" floodColor="#ffd700" floodOpacity="0.85" />
+        </filter>
+      </defs>
+      {/* 放射金光光芒 (十字架顶部与两侧辐射金光) */}
+      <g stroke={`url(#${goldGradId})`} strokeWidth="1.8" strokeLinecap="round" filter={`url(#${glowId})`}>
+        <line x1="36" y1="9" x2="36" y2="3" />
+        <line x1="28" y1="11" x2="23" y2="6" />
+        <line x1="44" y1="11" x2="49" y2="6" />
+        <line x1="21" y1="17" x2="15" y2="14" />
+        <line x1="51" y1="17" x2="57" y2="14" />
+        <line x1="17" y1="25" x2="11" y2="25" />
+        <line x1="55" y1="25" x2="61" y2="25" />
+      </g>
+      {/* 打开的圣经书页底板 */}
+      <path
+        d="M 36 30 C 29 24, 15 24, 8 28 L 8 52 C 16 49, 28 49, 36 54 C 44 49, 56 49, 64 52 L 64 28 C 57 24, 43 24, 36 30 Z"
+        fill="#3a0404"
+        stroke={`url(#${goldGradId})`}
+        strokeWidth="2.8"
+        strokeLinejoin="round"
+        filter={`url(#${glowId})`}
+      />
+      {/* 书脊中缝与书页纹理 */}
+      <path d="M 36 30 L 36 54" stroke={`url(#${goldGradId})`} strokeWidth="2.8" />
+      <path d="M 12 36 C 18 34, 28 34, 33 37" stroke={`url(#${goldGradId})`} strokeWidth="1.4" opacity="0.75" />
+      <path d="M 12 43 C 18 41, 28 41, 33 44" stroke={`url(#${goldGradId})`} strokeWidth="1.4" opacity="0.75" />
+      <path d="M 60 36 C 54 34, 44 34, 39 37" stroke={`url(#${goldGradId})`} strokeWidth="1.4" opacity="0.75" />
+      <path d="M 60 43 C 54 41, 44 41, 39 44" stroke={`url(#${goldGradId})`} strokeWidth="1.4" opacity="0.75" />
+      {/* 竖立的金色拉丁十字架 */}
+      <path
+        d="M 33.5 12 H 38.5 V 34 H 33.5 Z M 27.5 18 H 44.5 V 22.5 H 27.5 Z"
+        fill={`url(#${goldGradId})`}
+        stroke="#ffffff"
+        strokeWidth="0.8"
+        filter={`url(#${glowId})`}
+      />
+    </svg>
+  );
+};
 
 /**
  * 官方 WhatsApp 气泡带尖角 3D 重金属金边大勋章 (截图 1:1 像素级复刻)
  * 具备 WhatsApp 经典的 7 点钟尖嘴气泡轮廓 + 3D 重金属多段渐变金边 + 翡翠绿底色 + 倾斜白色听筒
  */
-export const WhatsAppEmbossedBadge: React.FC<{ size?: number }> = ({ size = 84 }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 84 84"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    style={{
-      filter: 'drop-shadow(0 10px 18px rgba(0, 0, 0, 0.85)) drop-shadow(0 2px 4px rgba(0,0,0,0.6))',
-      display: 'inline-block',
-      overflow: 'visible',
-    }}
-  >
-    <defs>
-      {/* 3D 浮雕重金属拉丝金边渐变 */}
-      <linearGradient id="waBadgeGoldRim" x1="0%" y1="0%" x2="100%" y2="100%">
-        <stop offset="0%" stopColor="#ffffff" />
-        <stop offset="20%" stopColor="#fff3a8" />
-        <stop offset="40%" stopColor="#ffd700" />
-        <stop offset="65%" stopColor="#b8860b" />
-        <stop offset="85%" stopColor="#ffd700" />
-        <stop offset="100%" stopColor="#543d02" />
-      </linearGradient>
-      {/* 翡翠绿渐变气泡底板 */}
-      <linearGradient id="waBadgeGreenGrad" x1="20%" y1="10%" x2="80%" y2="90%">
-        <stop offset="0%" stopColor="#3bf77e" />
-        <stop offset="35%" stopColor="#25d366" />
-        <stop offset="85%" stopColor="#128c7e" />
-        <stop offset="100%" stopColor="#075e54" />
-      </linearGradient>
-      {/* 内部圆形月牙高光 */}
-      <radialGradient id="waInnerGlow" cx="42" cy="30" r="34" gradientUnits="userSpaceOnUse">
-        <stop offset="0%" stopColor="#ffffff" stopOpacity="0.4" />
-        <stop offset="60%" stopColor="#ffffff" stopOpacity="0" />
-      </radialGradient>
-    </defs>
+export const WhatsAppEmbossedBadge: React.FC<{ size?: number }> = ({ size = 84 }) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const rimGradId = `wa-badge-rim-${uid}`;
+  const greenGradId = `wa-badge-green-${uid}`;
+  const glowGradId = `wa-badge-glow-${uid}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 84 84"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      style={{
+        filter: 'drop-shadow(0 10px 18px rgba(0, 0, 0, 0.85)) drop-shadow(0 2px 4px rgba(0,0,0,0.6))',
+        display: 'inline-block',
+        overflow: 'visible',
+      }}
+    >
+      <defs>
+        {/* 3D 浮雕重金属拉丝金边渐变 */}
+        <linearGradient id={rimGradId} x1="0%" y1="0%" x2="100%" y2="100%">
+          <stop offset="0%" stopColor="#ffffff" />
+          <stop offset="20%" stopColor="#fff3a8" />
+          <stop offset="40%" stopColor="#ffd700" />
+          <stop offset="65%" stopColor="#b8860b" />
+          <stop offset="85%" stopColor="#ffd700" />
+          <stop offset="100%" stopColor="#543d02" />
+        </linearGradient>
+        {/* 翡翠绿渐变气泡底板 */}
+        <linearGradient id={greenGradId} x1="20%" y1="10%" x2="80%" y2="90%">
+          <stop offset="0%" stopColor="#3bf77e" />
+          <stop offset="35%" stopColor="#25d366" />
+          <stop offset="85%" stopColor="#128c7e" />
+          <stop offset="100%" stopColor="#075e54" />
+        </linearGradient>
+        {/* 内部圆形月牙高光 */}
+        <radialGradient id={glowGradId} cx="42" cy="30" r="34" gradientUnits="userSpaceOnUse">
+          <stop offset="0%" stopColor="#ffffff" stopOpacity="0.4" />
+          <stop offset="60%" stopColor="#ffffff" stopOpacity="0" />
+        </radialGradient>
+      </defs>
 
-    {/* 1. 外部 3D 粗金边 WhatsApp 对话气泡 (带 7 点钟尖角) */}
-    <path
-      d="
-        M 42 8
-        C 23.2 8, 8 23.2, 8 42
-        C 8 48.2, 9.7 54.1, 12.6 59.2
-        L 8.5 75.5
-        L 25.5 71.1
-        C 30.4 73.8, 36.1 75.4, 42 75.4
-        C 60.8 75.4, 76 60.2, 76 42
-        C 76 23.2, 60.8 8, 42 8
-        Z
-      "
-      fill="url(#waBadgeGreenGrad)"
-      stroke="url(#waBadgeGoldRim)"
-      strokeWidth="5.5"
-      strokeLinejoin="round"
-      strokeLinecap="round"
-    />
+      {/* 1. 外部 3D 粗金边 WhatsApp 对话气泡 (带 7 点钟尖角) */}
+      <path
+        d="
+          M 42 8
+          C 23.2 8, 8 23.2, 8 42
+          C 8 48.2, 9.7 54.1, 12.6 59.2
+          L 8.5 75.5
+          L 25.5 71.1
+          C 30.4 73.8, 36.1 75.4, 42 75.4
+          C 60.8 75.4, 76 60.2, 76 42
+          C 76 23.2, 60.8 8, 42 8
+          Z
+        "
+        fill={`url(#${greenGradId})`}
+        stroke={`url(#${rimGradId})`}
+        strokeWidth="5.5"
+        strokeLinejoin="round"
+        strokeLinecap="round"
+      />
 
-    {/* 2. 内部白色高光晕染 */}
-    <ellipse cx="42" cy="26" rx="24" ry="12" fill="url(#waInnerGlow)" />
+      {/* 2. 内部白色高光晕染 */}
+      <ellipse cx="42" cy="26" rx="24" ry="12" fill={`url(#${glowGradId})`} />
 
-    {/* 3. 经典纯白电话听筒 (旋转倾斜微偏 45 度) */}
-    <path
-      d="
-        M 48.6 44.5
-        C 48.0 43.6, 46.5 42.8, 44.2 41.7
-        C 42.0 40.6, 40.7 40.5, 39.8 41.8
-        C 38.9 43.1, 36.6 46.1, 35.8 46.9
-        C 35.1 47.7, 34.3 47.8, 33.0 47.1
-        C 31.8 46.5, 27.9 45.2, 23.2 41.0
-        C 19.6 37.8, 17.2 33.8, 16.5 32.5
-        C 15.7 31.3, 16.4 30.6, 17.0 29.9
-        C 17.5 29.3, 18.2 28.4, 18.9 27.6
-        C 19.5 26.8, 19.8 26.1, 20.3 25.1
-        C 20.7 24.0, 20.5 23.1, 20.1 22.4
-        C 19.7 21.6, 16.2 13.0, 14.8 9.5
-        C 13.4 6.1, 11.9 6.6, 10.9 6.5
-        C 9.9 6.5, 8.8 6.5, 7.8 6.5
-        C 6.7 6.5, 5.0 6.9, 3.6 8.4
-        C 2.2 10.0, -1.8 13.9, -1.8 22.1
-        C -1.8 30.2, 4.1 38.0, 5.0 39.1
-        C 5.8 40.2, 16.8 57.0, 33.5 64.2
-        C 47.4 70.2, 50.2 68.1, 53.2 67.8
-        C 56.2 67.5, 62.9 63.8, 64.3 59.9
-        C 65.7 56.0, 65.7 52.7, 65.3 52.0
-        C 64.8 51.2, 63.5 50.8, 61.3 49.7
-        L 48.6 44.5
-        Z
-      "
-      fill="#ffffff"
-      transform="scale(0.48) translate(40, 34)"
-      style={{ filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.4))' }}
-    />
-  </svg>
-);
+      {/* 3. 经典纯白电话听筒 (旋转倾斜微偏 45 度) */}
+      <path
+        d="
+          M 48.6 44.5
+          C 48.0 43.6, 46.5 42.8, 44.2 41.7
+          C 42.0 40.6, 40.7 40.5, 39.8 41.8
+          C 38.9 43.1, 36.6 46.1, 35.8 46.9
+          C 35.1 47.7, 34.3 47.8, 33.0 47.1
+          C 31.8 46.5, 27.9 45.2, 23.2 41.0
+          C 19.6 37.8, 17.2 33.8, 16.5 32.5
+          C 15.7 31.3, 16.4 30.6, 17.0 29.9
+          C 17.5 29.3, 18.2 28.4, 18.9 27.6
+          C 19.5 26.8, 19.8 26.1, 20.3 25.1
+          C 20.7 24.0, 20.5 23.1, 20.1 22.4
+          C 19.7 21.6, 16.2 13.0, 14.8 9.5
+          C 13.4 6.1, 11.9 6.6, 10.9 6.5
+          C 9.9 6.5, 8.8 6.5, 7.8 6.5
+          C 6.7 6.5, 5.0 6.9, 3.6 8.4
+          C 2.2 10.0, -1.8 13.9, -1.8 22.1
+          C -1.8 30.2, 4.1 38.0, 5.0 39.1
+          C 5.8 40.2, 16.8 57.0, 33.5 64.2
+          C 47.4 70.2, 50.2 68.1, 53.2 67.8
+          C 56.2 67.5, 62.9 63.8, 64.3 59.9
+          C 65.7 56.0, 65.7 52.7, 65.3 52.0
+          C 64.8 51.2, 63.5 50.8, 61.3 49.7
+          L 48.6 44.5
+          Z
+        "
+        fill="#ffffff"
+        transform="scale(0.48) translate(40, 34)"
+        style={{ filter: 'drop-shadow(0 2px 4px rgba(0,0,0,0.4))' }}
+      />
+    </svg>
+  );
+};
 
 /** 尊贵金色皇冠图标 (黑金 VIP 款) */
-export const CrownIcon: React.FC<IconProps> = ({ size = 24, style }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 48 48"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0, ...style }}
-  >
-    <path
-      d="M8 36H40L38 18L29 26L24 12L19 26L10 18L8 36Z"
-      fill="url(#gold-crown-grad)"
-      stroke="#FFD700"
-      strokeWidth="2"
-      strokeLinejoin="round"
-    />
-    <defs>
-      <linearGradient id="gold-crown-grad" x1="8" y1="12" x2="40" y2="36" gradientUnits="userSpaceOnUse">
-        <stop stopColor="#FFE082" />
-        <stop offset="0.5" stopColor="#FFD54F" />
-        <stop offset="1" stopColor="#FFA000" />
-      </linearGradient>
-    </defs>
-  </svg>
-);
+export const CrownIcon: React.FC<IconProps> = ({ size = 24, style }) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const gradId = `crown-grad-${uid}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 48 48"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      style={{ display: 'inline-block', verticalAlign: 'middle', flexShrink: 0, ...style }}
+    >
+      <path
+        d="M8 36H40L38 18L29 26L24 12L19 26L10 18L8 36Z"
+        fill={`url(#${gradId})`}
+        stroke="#FFD700"
+        strokeWidth="2"
+        strokeLinejoin="round"
+      />
+      <defs>
+        <linearGradient id={gradId} x1="8" y1="12" x2="40" y2="36" gradientUnits="userSpaceOnUse">
+          <stop stopColor="#FFE082" />
+          <stop offset="0.5" stopColor="#FFD54F" />
+          <stop offset="1" stopColor="#FFA000" />
+        </linearGradient>
+      </defs>
+    </svg>
+  );
+};
 
 /** 链接锚点图标 */
 export const LinkBadgeIcon: React.FC<IconProps> = ({ size = 16, style }) => (
@@ -329,38 +348,42 @@ export const LinkBadgeIcon: React.FC<IconProps> = ({ size = 16, style }) => (
  * TikTok / Instagram Live 直播同款高光 3D 浮空爱心气泡徽标 (截图 1:1 同款)
  * 采用果冻红渐变底盘 + 纯白爱心 + 水滴高光弧光
  */
-export const TikTokHeartBubbleIcon: React.FC<{ size?: number }> = ({ size = 32 }) => (
-  <svg
-    width={size}
-    height={size}
-    viewBox="0 0 44 44"
-    fill="none"
-    xmlns="http://www.w3.org/2000/svg"
-    style={{
-      filter: 'drop-shadow(0 4px 10px rgba(255, 46, 147, 0.45)) drop-shadow(0 2px 4px rgba(0,0,0,0.3))',
-      display: 'inline-block',
-      overflow: 'visible',
-    }}
-  >
-    <defs>
-      <linearGradient id="heartBubbleGrad" x1="10%" y1="0%" x2="90%" y2="100%">
-        <stop offset="0%" stopColor="#ff4b72" />
-        <stop offset="45%" stopColor="#ff1744" />
-        <stop offset="100%" stopColor="#d50032" />
-      </linearGradient>
-    </defs>
-    {/* 糖果红立体外圆 */}
-    <circle cx="22" cy="22" r="20" fill="url(#heartBubbleGrad)" stroke="#ffffff" strokeWidth="2.5" />
-    {/* 顶部白色月牙高光 */}
-    <ellipse cx="22" cy="7" rx="8" ry="2.5" fill="#ffffff" opacity="0.45" />
-    {/* 中心配套高亮纯白爱心 */}
-    <path
-      d="M22 30.5 L20.3 28.9 C13.5 22.8 9 18.7 9 13.6 C9 9.5 12.2 6.3 16.3 6.3 C18.6 6.3 20.8 7.4 22 9.1 C23.2 7.4 25.4 6.3 27.7 6.3 C31.8 6.3 35 9.5 35 13.6 C35 18.7 30.5 22.8 23.7 28.9 L22 30.5 Z"
-      fill="#ffffff"
-      transform="scale(0.85) translate(4, 5)"
-    />
-  </svg>
-);
+export const TikTokHeartBubbleIcon: React.FC<{ size?: number }> = ({ size = 32 }) => {
+  const uid = useId().replace(/[^a-zA-Z0-9_-]/g, '');
+  const gradId = `heart-bubble-grad-${uid}`;
+  return (
+    <svg
+      width={size}
+      height={size}
+      viewBox="0 0 44 44"
+      fill="none"
+      xmlns="http://www.w3.org/2000/svg"
+      style={{
+        filter: 'drop-shadow(0 4px 10px rgba(255, 46, 147, 0.45)) drop-shadow(0 2px 4px rgba(0,0,0,0.3))',
+        display: 'inline-block',
+        overflow: 'visible',
+      }}
+    >
+      <defs>
+        <linearGradient id={gradId} x1="10%" y1="0%" x2="90%" y2="100%">
+          <stop offset="0%" stopColor="#ff4b72" />
+          <stop offset="45%" stopColor="#ff1744" />
+          <stop offset="100%" stopColor="#d50032" />
+        </linearGradient>
+      </defs>
+      {/* 糖果红立体外圆 */}
+      <circle cx="22" cy="22" r="20" fill={`url(#${gradId})`} stroke="#ffffff" strokeWidth="2.5" />
+      {/* 顶部白色月牙高光 */}
+      <ellipse cx="22" cy="7" rx="8" ry="2.5" fill="#ffffff" opacity="0.45" />
+      {/* 中心配套高亮纯白爱心 */}
+      <path
+        d="M22 30.5 L20.3 28.9 C13.5 22.8 9 18.7 9 13.6 C9 9.5 12.2 6.3 16.3 6.3 C18.6 6.3 20.8 7.4 22 9.1 C23.2 7.4 25.4 6.3 27.7 6.3 C31.8 6.3 35 9.5 35 13.6 C35 18.7 30.5 22.8 23.7 28.9 L22 30.5 Z"
+        fill="#ffffff"
+        transform="scale(0.85) translate(4, 5)"
+      />
+    </svg>
+  );
+};
 
 /** 升空爱心粒子图标 (向下兼容) */
 export const FloatingHeartIcon: React.FC<{ size?: number; color?: string }> = ({ size = 26 }) => (

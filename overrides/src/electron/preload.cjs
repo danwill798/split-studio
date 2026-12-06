@@ -8,6 +8,8 @@ contextBridge.exposeInMainWorld('electronAPI', {
 
   pickFiles: (options) => ipcRenderer.invoke('dialog:openFiles', options),
   openPath: (targetPath) => ipcRenderer.invoke('shell:openPath', targetPath),
+  openExternal: (url) => ipcRenderer.invoke('app:openExternal', url),
+  relaunchApp: () => ipcRenderer.invoke('app:relaunch'),
 
   getPathForFile: (file) => {
     try {

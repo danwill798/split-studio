@@ -815,7 +815,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
           padding: '0 4px',
           boxSizing: 'border-box',
           cursor: 'ns-resize',
-          zIndex: 42,
+          zIndex: isDraggingSplit ? 58 : 54,
           userSelect: 'none',
         }}
         title="上下拖动调整画幅分界线，双击恢复默认50%"

@@ -1,7 +1,19 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { getRowLayers } from '../../../shared/row-layers.js';
+import { applyTemplateGeometry } from '../../../shared/layer-geometry.js';
+import {
+  detectRowMirrorAxesRelativeToTemplate,
+  isMirrorLayersOnSwapEnabled,
+  mirrorLayersForAxes,
+} from '../../../shared/layer-mirror.js';
+import { BUILTIN_GRID_PRESETS, getCanvasDimensions } from '../../../shared/layout.js';
 import { useStore } from '../../store/index.js';
-import { Preset, PresetStyleGroupId, TextCardLayer, WaCardLayer, Layer } from '../../../shared/types.js';
+import {
+  CanvasRatio,
+  Preset,
+  PresetStyleGroupId,
+  Row,
+} from '../../../shared/types.js';
 import {
   isBuiltinPreset,
   BUILTIN_STYLE_GROUPS,
@@ -15,11 +27,22 @@ import {
   getPresetCategory,
   getPresetStyleGroup,
   buildTemplateFile,
-  getPresetLayoutTag,
-  getPresetLayoutMeta,
-  PRESET_LAYOUT_TAGS,
   matchesPresetFilter,
 } from '../../../shared/templates.js';
+import { getAllAvailableLayoutChoices } from '../../../shared/batch-assign.js';
+import {
+  PresetPreviewSpec,
+  buildLayoutPatchFromPreset,
+  captureRowLayoutSnapshot,
+  cleanLayoutChoiceName,
+  detectRowLayoutChoiceId,
+  getLayoutChoiceDisplayName,
+  getRowEffectiveRatio,
+  mergeCustomGridPresets,
+  resolvePresetPreviewSpec,
+  scorePresetMatchForLayout,
+  presetHasCanvas,
+} from '../../../shared/preset-layout-binding.js';
 import { savePreset, deletePreset } from '../../api/index.js';
 import { nanoid } from 'nanoid';
 import {
@@ -29,7 +52,21 @@ import {
   STANDARD_2_3_LINE_SAMPLE,
 } from './PresetStagePreview.js';
 import {
+  PresetLayoutBindingModal,
+  type PresetBindingSavePayload,
+} from '../layer-editor/PresetLayoutBindingModal.js';
+import { PresetQuickEditorModal } from './PresetQuickEditorModal.js';
+import { PresetSaveScopeModal } from '../layer-editor/PresetSaveScopeModal.js';
+import {
+  buildPresetUpdatePlan,
+  buildRestoreToPresetPatch,
+  findRowsUsingPreset,
+  isRowModifiedFromPreset,
+  type PresetSaveMode,
+} from '../layer-editor/presetSaveFlow.js';
+import {
   X,
+  Save,
   Sparkles,
   Check,
   Star,
@@ -41,8 +78,8 @@ import {
   Download,
   Upload,
   Tag,
-  Settings,
-  Phone,
+  SlidersHorizontal,
+  Link2,
   Clock,
   Palette,
   Layers,
@@ -50,6 +87,7 @@ import {
   ChevronDown,
   ChevronRight,
   FolderOpen,
+  BookmarkPlus,
 } from 'lucide-react';
 
 const FAVORITES_STORAGE_KEY = 'split-studio:favorite-preset-ids';
@@ -84,53 +122,12 @@ function formatClock(sec: number): string {
   return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
 }
 
-function extractPresetPhoneInfo(preset: Preset): { hasWa: boolean; phones: string; defaultText: string } {
-  const wa = preset.layers.find((l) => l.type === 'waCard') as WaCardLayer | undefined;
-  if (wa) {
-    return {
-      hasWa: true,
-      phones: wa.phones || '',
-      defaultText: wa.defaultText || '',
-    };
-  }
-  const phoneText = preset.layers.find(
-    (l) => l.type === 'textCard' && (l.slot === 'phone' || l.name?.includes('号码'))
-  ) as TextCardLayer | undefined;
-  if (phoneText) {
-    return {
-      hasWa: true,
-      phones: phoneText.defaultText || '',
-      defaultText: '',
-    };
-  }
-  return { hasWa: false, phones: '', defaultText: '' };
-}
-
-function applyPhoneInfoToLayers(layers: Layer[], phones: string, defaultText: string): Layer[] {
-  return layers.map((layer) => {
-    if (layer.type === 'waCard') {
-      return {
-        ...layer,
-        phones,
-        defaultText: defaultText !== undefined ? defaultText : (layer as WaCardLayer).defaultText,
-      };
-    }
-    if (layer.type === 'textCard' && (layer.slot === 'phone' || layer.name?.includes('号码'))) {
-      return {
-        ...layer,
-        defaultText: phones,
-      };
-    }
-    return layer;
-  });
-}
-
 const FEATURED_IDS = [
-  'royal-blue-qa',
   'orange-default',
+  'amber-sandwich-clean',
+  'navy-gold-text-first',
+  'ice-blue-navy-clean',
   'obsidian-gold-vip',
-  'frosted-glass-modern',
-  'cinema-feather-band',
   'inline-white-black-editorial',
 ];
 
@@ -139,6 +136,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     dialogs,
     closeDialog,
     presets,
+    customGridPresets,
     reloadPresets,
     saveCurrentPreset,
     project,
@@ -146,7 +144,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     activeRowId,
     selectedLayerId,
     updateRow,
-    batchApplyToSelected,
     updateProjectDefaults,
     selectedRowIds,
     showPrompt,
@@ -185,20 +182,37 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
   const [reviewTime, setReviewTime] = useState<number>(2);
   const [sampleMode, setSampleMode] = useState<'example23' | 'currentRow'>('example23');
   const [gridCols, setGridCols] = useState<3 | 4 | 5>(4);
+  type GalleryApplyMode = 'full' | 'layersOnly' | 'layoutOnly' | 'geometryOnly';
+  const [applyMode, setApplyMode] = useState<GalleryApplyMode>('full');
+  // 更新模板范围选择弹窗目标（需在提前 return 之前声明，遵守 Hooks 规则）
+  const [updateScopeTarget, setUpdateScopeTarget] = useState<Preset | null>(null);
 
-  const [cloneModalState, setCloneModalState] = useState<{
-    isOpen: boolean;
-    mode: 'clone' | 'edit';
-    preset: Preset;
-    name: string;
-    category: string;
-    layoutTag: string;
-    phones: string;
-    defaultText: string;
-    hasWa: boolean;
+  const [bindingModalState, setBindingModalState] = useState<{
+    mode: 'saveNew' | 'editBinding';
+    preset?: Preset;
   } | null>(null);
+
+  const [quickEditorState, setQuickEditorState] = useState<{
+    mode: 'create' | 'edit' | 'clone';
+    preset?: Preset;
+  } | null>(null);
+
   const [copiedId, setCopiedId] = useState<string | null>(null);
   const [styleToast, setStyleToast] = useState<string>('');
+
+  const flashToast = (msg: string) => {
+    setStyleToast(msg);
+    setTimeout(() => setStyleToast(''), 2600);
+  };
+
+  // 应用方式默认「整套」；拆开应用只是临时选项，每次打开画廊都回到整套，避免误用
+  const changeApplyMode = (next: GalleryApplyMode) => {
+    setApplyMode(next);
+  };
+
+  useEffect(() => {
+    if (dialogs.presetGallery) setApplyMode('full');
+  }, [dialogs.presetGallery]);
 
   // 切换页签或目录节点时自动回到顶部，避免保留上一分类的滚动位置
   useEffect(() => {
@@ -252,18 +266,83 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
   const currentDefaultPresetId = project.defaults.presetId;
   const currentRowTitle = activeRow?.texts?.title?.trim() || '';
 
+  const mergedCustomGridPresets = useMemo(
+    () => mergeCustomGridPresets(customGridPresets, project.customGridPresets),
+    [customGridPresets, project.customGridPresets]
+  );
+
+  const allLayoutChoices = useMemo(
+    () => getAllAvailableLayoutChoices(mergedCustomGridPresets),
+    [mergedCustomGridPresets]
+  );
+
+  const currentLayoutChoiceId = useMemo(
+    () =>
+      activeRow ? detectRowLayoutChoiceId(activeRow, currentTab, mergedCustomGridPresets) : null,
+    [activeRow, currentTab, mergedCustomGridPresets]
+  );
+
+  const currentRatio: CanvasRatio = useMemo(
+    () =>
+      activeRow
+        ? getRowEffectiveRatio(activeRow, currentTab, project.defaults)
+        : project.defaults?.canvasRatio || '9:16',
+    [activeRow, currentTab, project.defaults]
+  );
+
+  const currentLayoutName = getLayoutChoiceDisplayName(currentLayoutChoiceId, allLayoutChoices);
+
+  const previewSpecById = useMemo(() => {
+    const map = new Map<string, PresetPreviewSpec>();
+    for (const p of presets) {
+      map.set(p.id, resolvePresetPreviewSpec(p, allLayoutChoices));
+    }
+    return map;
+  }, [presets, allLayoutChoices]);
+
+  type CustomRatioBucketKey = CanvasRatio | 'any';
+  const CUSTOM_RATIO_BUCKETS: Array<{ key: CustomRatioBucketKey; label: string; shortLabel: string }> = [
+    { key: '9:16', label: '9:16 竖屏', shortLabel: '9:16' },
+    { key: '1:1', label: '1:1 方形', shortLabel: '1:1' },
+    { key: '4:5', label: '4:5 信息流', shortLabel: '4:5' },
+    { key: '16:9', label: '16:9 横屏', shortLabel: '16:9' },
+    { key: 'any', label: '通用 / 未设画幅', shortLabel: '通用' },
+  ];
+
+  const getCustomPresetRatioBucket = (preset: Preset): CustomRatioBucketKey => {
+    if (preset.layoutSnapshot?.canvasRatio) return preset.layoutSnapshot.canvasRatio;
+    const spec = previewSpecById.get(preset.id);
+    if (spec && spec.binding.mode !== 'any') return spec.canvasRatio;
+    return 'any';
+  };
+
+  const customRatioCounts = useMemo(() => {
+    const counts = new Map<CustomRatioBucketKey, number>();
+    for (const p of customPresets) {
+      const k = getCustomPresetRatioBucket(p);
+      counts.set(k, (counts.get(k) || 0) + 1);
+    }
+    return counts;
+  }, [customPresets, previewSpecById]);
+
   const filteredPresets = useMemo(() => {
     return presets.filter((p) => {
       const isCustom = !isBuiltinPreset(p);
       const isFeatured = FEATURED_IDS.includes(p.id);
       const pCat = getPresetCategory(p);
       const pGroup = getPresetStyleGroup(p);
+      const spec = previewSpecById.get(p.id);
 
       if (categoryFilter === 'favorites' && !favoriteSet.has(p.id)) return false;
+      if (categoryFilter === 'kind:full' && !presetHasCanvas(p)) return false;
+      if (categoryFilter === 'kind:layers' && presetHasCanvas(p)) return false;
       if (categoryFilter === 'featured' && !isFeatured) return false;
       if (categoryFilter === 'custom' && !isCustom) return false;
       if (categoryFilter === 'system' && isCustom) return false;
-      if (categoryFilter.startsWith('style:')) {
+      if (categoryFilter.startsWith('customRatio:')) {
+        const targetBucket = categoryFilter.slice('customRatio:'.length) as CustomRatioBucketKey;
+        if (!isCustom || getCustomPresetRatioBucket(p) !== targetBucket) return false;
+      } else if (categoryFilter.startsWith('style:')) {
         const targetGroup = categoryFilter.slice('style:'.length);
         if (isCustom || pGroup !== targetGroup) return false;
       } else if (categoryFilter.startsWith('preset:')) {
@@ -279,8 +358,12 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       }
 
       if (layoutFilter !== 'all') {
-        const pLayout = getPresetLayoutTag(p);
-        if (pLayout !== layoutFilter) return false;
+        if (layoutFilter === 'current') {
+          if (!spec || spec.canvasRatio !== currentRatio) return false;
+        } else if (layoutFilter.startsWith('ratio:')) {
+          const targetRatio = layoutFilter.slice('ratio:'.length) as CanvasRatio;
+          if (!spec || spec.canvasRatio !== targetRatio) return false;
+        }
       }
 
       if (filterQuery && !matchesPresetFilter(p, filterQuery)) {
@@ -289,14 +372,27 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
 
       return true;
     });
-  }, [presets, categoryFilter, layoutFilter, filterQuery, favoriteSet]);
+  }, [
+    presets,
+    categoryFilter,
+    layoutFilter,
+    filterQuery,
+    favoriteSet,
+    previewSpecById,
+    currentRatio,
+  ]);
 
   const sortedPresets = useMemo(() => {
     const list = [...filteredPresets];
     if (sortBy === 'category') {
       list.sort((a, b) => getPresetCategory(a).localeCompare(getPresetCategory(b), 'zh-CN'));
     } else if (sortBy === 'layout') {
-      list.sort((a, b) => getPresetLayoutTag(a).localeCompare(getPresetLayoutTag(b), 'zh-CN'));
+      list.sort((a, b) =>
+        (previewSpecById.get(a.id)?.binding.shortLabel || '').localeCompare(
+          previewSpecById.get(b.id)?.binding.shortLabel || '',
+          'zh-CN'
+        )
+      );
     } else if (sortBy === 'name') {
       list.sort((a, b) => a.name.localeCompare(b.name, 'zh-CN'));
     } else {
@@ -310,7 +406,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       });
     }
     return list;
-  }, [filteredPresets, sortBy]);
+  }, [filteredPresets, sortBy, previewSpecById]);
 
   const combinedTextStyles = useMemo<TextStyleTemplate[]>(
     () => [...textStyles, ...BUILTIN_TEXT_STYLES],
@@ -351,85 +447,113 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
 
   const handleOpenCloneModal = (preset: Preset, e: React.MouseEvent) => {
     e.stopPropagation();
-    const info = extractPresetPhoneInfo(preset);
-    const cat = getPresetCategory(preset);
-    const layoutTag = getPresetLayoutTag(preset);
-    setCloneModalState({
-      isOpen: true,
-      mode: 'clone',
-      preset,
-      name: `${preset.name} (副本)`,
-      category: cat !== '官方精选' ? cat : '未分类',
-      layoutTag,
-      phones: info.phones,
-      defaultText: info.defaultText,
-      hasWa: info.hasWa,
-    });
+    setQuickEditorState({ mode: 'clone', preset });
   };
 
   const handleOpenEditModal = (preset: Preset, e: React.MouseEvent) => {
     e.stopPropagation();
-    const info = extractPresetPhoneInfo(preset);
-    const cat = getPresetCategory(preset);
-    const layoutTag = getPresetLayoutTag(preset);
-    setCloneModalState({
-      isOpen: true,
-      mode: 'edit',
-      preset,
-      name: preset.name,
-      category: cat !== '官方精选' ? cat : '未分类',
-      layoutTag,
-      phones: info.phones,
-      defaultText: info.defaultText,
-      hasWa: info.hasWa,
-    });
+    setQuickEditorState({ mode: 'edit', preset });
   };
 
-  const handleSaveCloneOrEdit = async () => {
-    if (!cloneModalState) return;
-    const { mode, preset, name, category, layoutTag, phones, defaultText, hasWa } = cloneModalState;
-    if (!name.trim()) {
-      alert('请输入模板名称！');
+  const handleOpenBindingModal = (preset: Preset, e: React.MouseEvent) => {
+    e.stopPropagation();
+    if (isBuiltinPreset(preset)) {
+      setQuickEditorState({ mode: 'clone', preset });
       return;
     }
-    const cleanCategory = category.trim() || '未分类';
-    const cleanLayoutTag = layoutTag || 'all';
+    setBindingModalState({ mode: 'editBinding', preset });
+  };
 
-    try {
-      if (mode === 'clone') {
+  const handleConfirmBindingModal = async (payload: PresetBindingSavePayload) => {
+    if (!bindingModalState) return;
+    if (bindingModalState.mode === 'saveNew') {
+      const activePresetId = activeRow?.presetId || currentDefaultPresetId || presets[0]?.id;
+      const basePreset = presets.find((p) => p.id === activePresetId) || presets[0];
+      const currentLayers = getRowLayers(activeRow, basePreset?.layers);
+      try {
         const newId = `preset-${nanoid(6)}`;
-        const updatedLayers = hasWa
-          ? applyPhoneInfoToLayers(preset.layers, phones, defaultText)
-          : structuredClone(preset.layers);
-
-        await saveCurrentPreset({
+        const savedCategory = (payload.category || '').trim() || '未分类';
+        const newPreset: Preset = {
           id: newId,
-          name: name.trim(),
-          category: cleanCategory,
-          layoutTag: cleanLayoutTag,
-          layers: updatedLayers,
+          name: (payload.name || '').trim() || '新模板',
+          category: savedCategory,
+          layers: structuredClone(currentLayers),
+          ...(activeRow
+            ? { layoutSnapshot: captureRowLayoutSnapshot(activeRow, currentTab, project.defaults) }
+            : {}),
           updatedAt: new Date().toISOString(),
-        });
+          ...(payload.boundLayoutIds ? { boundLayoutIds: payload.boundLayoutIds } : {}),
+          ...(payload.boundRatios ? { boundRatios: payload.boundRatios } : {}),
+          ...(payload.layoutBindingMode ? { layoutBindingMode: payload.layoutBindingMode } : {}),
+        };
+        await saveCurrentPreset(newPreset);
         await reloadPresets();
-        setCategoryFilter(cleanCategory !== '未分类' ? cleanCategory : 'custom');
-      } else {
-        const updatedLayers = hasWa
-          ? applyPhoneInfoToLayers(preset.layers, phones, defaultText)
-          : preset.layers;
-
-        await savePreset(preset.id, {
-          ...preset,
-          name: name.trim(),
-          category: cleanCategory,
-          layoutTag: cleanLayoutTag,
-          layers: updatedLayers,
-          updatedAt: new Date().toISOString(),
-        });
-        await reloadPresets();
+        if (activeRow) {
+          updateRow(activeRow.id, { presetId: newId, customLayers: undefined });
+        }
+        setCategoryFilter(savedCategory !== '未分类' ? savedCategory : 'custom');
+        flashToast(`已保存并绑定新模板「${newPreset.name}」`);
+      } catch (err: any) {
+        alert(`另存为新模板失败: ${err?.message || '未知错误'}`);
       }
-      setCloneModalState(null);
+      return;
+    }
+
+    if (bindingModalState.mode === 'editBinding' && bindingModalState.preset) {
+      const target = bindingModalState.preset;
+      try {
+        const updated: Preset = {
+          ...target,
+          boundLayoutIds: payload.boundLayoutIds,
+          boundRatios: payload.boundRatios,
+          layoutBindingMode: payload.layoutBindingMode,
+          updatedAt: new Date().toISOString(),
+        };
+        await savePreset(target.id, updated);
+        await reloadPresets();
+        flashToast(`已更新「${target.name}」的适用排版绑定`);
+      } catch (err: any) {
+        alert(`保存适用排版失败: ${err?.message || '未知错误'}`);
+      }
+    }
+  };
+
+  const handleSaveQuickEditor = async (
+    savedPreset: Preset,
+    opts?: { openInMainCanvas?: boolean }
+  ) => {
+    try {
+      if (quickEditorState?.mode === 'edit' && quickEditorState.preset && !isBuiltinPreset(quickEditorState.preset)) {
+        await savePreset(savedPreset.id, savedPreset);
+        await reloadPresets();
+        flashToast(`已更新模板「${savedPreset.name}」`);
+      } else {
+        await saveCurrentPreset(savedPreset);
+        await reloadPresets();
+        const cat = getPresetCategory(savedPreset);
+        setCategoryFilter(cat !== '未分类' ? cat : 'custom');
+        flashToast(`已创建模板「${savedPreset.name}」`);
+      }
+
+      if (opts?.openInMainCanvas && activeRow) {
+        const patch: Partial<typeof activeRow> = {
+          presetId: savedPreset.id,
+          customLayers: undefined,
+        };
+        const synced = buildLayoutPatchFromPreset(
+          savedPreset,
+          activeRow,
+          currentTab,
+          project.defaults,
+          mergedCustomGridPresets
+        );
+        if (synced) Object.assign(patch, synced.patch);
+        updateRow(activeRow.id, patch);
+        handleClose();
+      }
     } catch (err: any) {
-      alert(`保存失败: ${err?.message || '未知错误'}`);
+      alert(`保存模板失败: ${err?.message || '未知错误'}`);
+      throw err;
     }
   };
 
@@ -482,8 +606,9 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       title: '修改模板分组/作者归类',
       message: `为模板「${preset.name}」指定归类分组（现有分类：${userCategories.join(', ') || '暂无'}）：`,
       defaultValue: currentCat === '未分类' ? '' : currentCat,
-      placeholder: '请输入归类名称，例如：李阳 / 文文 / 小夏 / 齐心...',
+      placeholder: '请输入归类名称（留空则归入未分类）...',
       confirmText: '保存归类',
+      allowEmpty: true,
     });
     if (newCat === null) return;
     try {
@@ -498,39 +623,33 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     const activePresetId = activeRow?.presetId || currentDefaultPresetId || presets[0]?.id;
     const basePreset = presets.find((p) => p.id === activePresetId) || presets[0];
     const currentLayers = getRowLayers(activeRow, basePreset?.layers);
-
+    const defaultName = `${basePreset?.name || '新模板'} (我的)`;
     const name = await showPrompt({
-      title: '将当前画布另存为新模板 (1/2 命名)',
-      message: '保存当前画布上的所有图层、蒙版、WhatsApp 卡片与样式，加入个人自定义预设库。',
-      defaultValue: `${basePreset?.name || '新模板'} (我的)`,
-      placeholder: '请输入新模板名称...',
-      confirmText: '下一步：指定分类',
+      title: '另存当前画布为新模板',
+      message: '自动将当前行的「画幅 + 排版布局 + 全部图层」整套保存为新模板：',
+      defaultValue: defaultName,
+      placeholder: '请输入模板名称...',
+      confirmText: '保存模板',
     });
     if (!name || !name.trim()) return;
-
-    const baseCat = basePreset ? getPresetCategory(basePreset) : '';
-    const cat = await showPrompt({
-      title: '指定模板归类分组 (2/2 分组)',
-      message: `为新模板「${name.trim()}」指定作者或归类分组（现有分类：${userCategories.join(', ') || '暂无'}）：`,
-      defaultValue: baseCat && baseCat !== '官方精选' && baseCat !== '未分类' ? baseCat : '',
-      placeholder: '请输入分组名称，例如：李阳 / 文文 / 小夏 / 齐心...',
-      confirmText: '确认保存模板',
-    });
-
     try {
       const newId = `preset-${nanoid(6)}`;
-      const savedCategory = (cat || '').trim() || '未分类';
-      await saveCurrentPreset({
+      const snap = activeRow ? captureRowLayoutSnapshot(activeRow, currentTab, project.defaults) : undefined;
+      const newPreset: Preset = {
         id: newId,
         name: name.trim(),
-        category: savedCategory,
+        category: snap?.canvasRatio || '自定义',
         layers: structuredClone(currentLayers),
+        ...(snap ? { layoutSnapshot: snap } : {}),
         updatedAt: new Date().toISOString(),
-      });
+      };
+      await saveCurrentPreset(newPreset);
+      await reloadPresets();
       if (activeRow) {
         updateRow(activeRow.id, { presetId: newId, customLayers: undefined });
       }
-      setCategoryFilter(savedCategory !== '未分类' ? savedCategory : 'custom');
+      setCategoryFilter(snap ? `customRatio:${snap.canvasRatio}` : 'custom');
+      flashToast(`已保存整套模板「${newPreset.name}」`);
     } catch (err: any) {
       alert(`另存为新模板失败: ${err?.message || '未知错误'}`);
     }
@@ -565,13 +684,172 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     }
   };
 
+  // 用当前任务画布（布局+图层）更新自定义模板，可选同步全部同模板任务
+  const galleryDefaultPresetId = currentDefaultPresetId || presets[0]?.id || 'orange-default';
+  const rowSourcePreset =
+    presets.find((p) => p.id === (activeRow?.presetId || galleryDefaultPresetId)) || null;
+  const rowModified = Boolean(
+    activeRow && rowSourcePreset && isRowModifiedFromPreset(activeRow, rowSourcePreset, currentTab, project.defaults)
+  );
+
+  const executeUpdatePresetFromCanvas = async (preset: Preset, mode: PresetSaveMode) => {
+    if (!activeRow || !currentTab) return;
+    try {
+      const plan = buildPresetUpdatePlan({
+        preset,
+        activeRow,
+        tab: currentTab,
+        defaults: project.defaults,
+        currentLayers: getRowLayers(activeRow, preset.layers),
+        mode,
+        defaultPresetId: galleryDefaultPresetId,
+        customGridPresets: mergedCustomGridPresets,
+      });
+      await saveCurrentPreset(plan.updatedPreset);
+      for (const { rowId, patch } of plan.rowPatches) {
+        updateRow(rowId, patch);
+      }
+      await reloadPresets();
+      setUpdateScopeTarget(null);
+      flashToast(
+        mode === 'syncAll' && plan.otherCount > 0
+          ? `已更新「${preset.name}」并同步 ${plan.otherCount + 1} 条任务`
+          : `已更新模板「${preset.name}」`
+      );
+    } catch (err: any) {
+      alert(`更新模板失败: ${err?.message || '未知错误'}`);
+    }
+  };
+
+  const handleUpdatePresetFromCanvas = (preset: Preset) => {
+    if (!activeRow || !currentTab) return;
+    if (isBuiltinPreset(preset)) {
+      handleSaveCurrentCanvasAsPreset();
+      return;
+    }
+    const others = findRowsUsingPreset(currentTab.rows, preset.id, galleryDefaultPresetId, activeRow.id);
+    if (others.length > 0) {
+      setUpdateScopeTarget(preset);
+    } else {
+      void executeUpdatePresetFromCanvas(preset, 'syncAll');
+    }
+  };
+
+  // 若某任务行相对目标预设处于「主副视频互换」状态（如多格左右翻转 / 对播互换 / 上下分屏主在下方），自动把非分界线图层对称过去
+  const maybeMirrorLayersForRow = (
+    layers: Preset['layers'],
+    effectiveRow: Row,
+    preset: Preset
+  ): { layers: Preset['layers']; mirrored: boolean } => {
+    if (!isMirrorLayersOnSwapEnabled() || layers.length === 0) {
+      return { layers, mirrored: false };
+    }
+    const spec = resolvePresetPreviewSpec(preset, allLayoutChoices);
+    const axes = detectRowMirrorAxesRelativeToTemplate({
+      row: effectiveRow,
+      tab: currentTab,
+      defaults: project.defaults,
+      templateGridLayout: spec.gridLayout,
+      allGridPresets: [...mergedCustomGridPresets, ...BUILTIN_GRID_PRESETS],
+    });
+    if (axes.length === 0) return { layers, mirrored: false };
+    const ratio = getRowEffectiveRatio(effectiveRow, currentTab, project.defaults);
+    const dims = getCanvasDimensions(ratio, effectiveRow.canvasWidth, effectiveRow.canvasHeight);
+    return {
+      layers: mirrorLayersForAxes(layers, axes, dims.width, dims.height),
+      mirrored: true,
+    };
+  };
+
+  // 只套位置尺寸：把模板的坐标 / 尺寸 / 排版设置套到任务现有图层上，颜色字体等风格保持不变（若任务主副互换则自动镜像）
+  const buildGeometryPatch = (row: Row, preset: Preset): { patch: Partial<Row>; mirrored: boolean } | null => {
+    const srcPreset =
+      presets.find((p) => p.id === (row.presetId || currentDefaultPresetId)) || presets[0];
+    const current = getRowLayers(row, srcPreset?.layers);
+    const { layers, matched } = applyTemplateGeometry(current, preset.layers || []);
+    if (matched === 0) return null;
+    const adapted = maybeMirrorLayersForRow(layers, row, preset);
+    return { patch: { customLayers: adapted.layers }, mirrored: adapted.mirrored };
+  };
+
+  const applyGeometryToRows = (rows: Row[], preset: Preset): { count: number; mirroredCount: number } => {
+    let count = 0;
+    let mirroredCount = 0;
+    rows.forEach((r) => {
+      const res = buildGeometryPatch(r, preset);
+      if (res) {
+        updateRow(r.id, res.patch);
+        count += 1;
+        if (res.mirrored) mirroredCount += 1;
+      }
+    });
+    return { count, mirroredCount };
+  };
+
   const handleApplyToCurrent = (preset: Preset) => {
     if (!activeRow) return;
-    updateRow(activeRow.id, {
-      presetId: preset.id,
-      customLayers: undefined,
-    });
+    if (applyMode === 'geometryOnly') {
+      const { count, mirroredCount } = applyGeometryToRows([activeRow], preset);
+      flashToast(
+        count > 0
+          ? `已套用「${preset.name}」的位置尺寸（风格保持不变${mirroredCount > 0 ? ' · 已按主副互换自动对称' : ''}）`
+          : '没有可对应的图层'
+      );
+      return;
+    }
+    if (
+      applyMode !== 'layoutOnly' &&
+      rowModified &&
+      (activeRow.presetId || currentDefaultPresetId) !== preset.id &&
+      !confirm('当前任务相对预设有未保存的修改，应用新预设会丢弃这些修改（可 Ctrl+Z 撤销）。\n\n确定应用吗？')
+    ) {
+      return;
+    }
+    const patch: Partial<typeof activeRow> =
+      applyMode === 'layoutOnly'
+        ? {}
+        : {
+            presetId: preset.id,
+            customLayers: undefined,
+          };
+    let syncedLabel = '';
+    if (applyMode !== 'layersOnly') {
+      const synced = buildLayoutPatchFromPreset(
+        preset,
+        activeRow,
+        currentTab,
+        project.defaults,
+        mergedCustomGridPresets
+      );
+      if (synced) {
+        Object.assign(patch, synced.patch);
+        syncedLabel = synced.targetLabel;
+      } else if (applyMode === 'layoutOnly') {
+        flashToast(`「${preset.name}」未包含布局信息（仅含图层）`);
+        return;
+      }
+    }
+    let mirrored = false;
+    if (applyMode !== 'layoutOnly') {
+      const effRow: Row = { ...activeRow, ...patch };
+      const adapted = maybeMirrorLayersForRow(structuredClone(preset.layers || []), effRow, preset);
+      if (adapted.mirrored) {
+        patch.customLayers = adapted.layers;
+        mirrored = true;
+      }
+    }
+    updateRow(activeRow.id, patch);
     setCopiedId(preset.id);
+    const mirrorSuffix = mirrored ? ' · 已按主副互换自动对称' : '';
+    if (applyMode === 'layoutOnly') {
+      flashToast(`已仅套用「${preset.name}」布局（${syncedLabel}）`);
+    } else if (applyMode === 'layersOnly') {
+      flashToast(`已仅套用「${preset.name}」图层（保留当前布局${mirrorSuffix}）`);
+    } else if (syncedLabel) {
+      flashToast(`已整套应用「${preset.name}」（${syncedLabel}${mirrorSuffix}）`);
+    } else if (mirrored) {
+      flashToast(`已应用「${preset.name}」（已按主副互换自动对称）`);
+    }
     setTimeout(() => setCopiedId(null), 1500);
   };
 
@@ -580,22 +858,122 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       alert('请先勾选要批量应用的行！');
       return;
     }
-    batchApplyToSelected({
-      presetId: preset.id,
-      customLayers: undefined,
+    if (applyMode === 'geometryOnly') {
+      const selectedSetG = new Set(selectedRowIds);
+      const { count, mirroredCount } = applyGeometryToRows(
+        currentTab.rows.filter((r) => selectedSetG.has(r.id)),
+        preset
+      );
+      const mirrorTip = mirroredCount > 0 ? `，其中 ${mirroredCount} 条已按主副互换自动对称` : '';
+      alert(`已把「${preset.name}」的位置尺寸套到 ${count} 条任务（各自风格保持不变${mirrorTip}）`);
+      return;
+    }
+    let syncedCount = 0;
+    let mirroredCount = 0;
+    const selectedSet = new Set(selectedRowIds);
+    currentTab.rows.forEach((r) => {
+      if (!selectedSet.has(r.id)) return;
+      const patch: Partial<typeof r> =
+        applyMode === 'layoutOnly'
+          ? {}
+          : {
+              presetId: preset.id,
+              customLayers: undefined,
+            };
+      if (applyMode !== 'layersOnly') {
+        const synced = buildLayoutPatchFromPreset(
+          preset,
+          r,
+          currentTab,
+          project.defaults,
+          mergedCustomGridPresets
+        );
+        if (synced) {
+          Object.assign(patch, synced.patch);
+          syncedCount += 1;
+        }
+      }
+      if (applyMode !== 'layoutOnly') {
+        const effRow: Row = { ...r, ...patch };
+        const adapted = maybeMirrorLayersForRow(structuredClone(preset.layers || []), effRow, preset);
+        if (adapted.mirrored) {
+          patch.customLayers = adapted.layers;
+          mirroredCount += 1;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        updateRow(r.id, patch);
+      }
     });
-    alert(`已将「${preset.name}」应用到选中的 ${selectedRowIds.length} 行任务！`);
+    if (applyMode === 'layoutOnly' && syncedCount === 0) {
+      alert(`「${preset.name}」未包含布局信息，无法仅套用布局。`);
+      return;
+    }
+    const modeLabel =
+      applyMode === 'layersOnly'
+        ? '（仅图层）'
+        : applyMode === 'layoutOnly'
+        ? `（仅布局 · ${syncedCount} 行）`
+        : syncedCount > 0
+        ? `（整套 · 含 ${syncedCount} 行布局）`
+        : '';
+    const mirrorNote = mirroredCount > 0 ? `（其中 ${mirroredCount} 行已按主副互换自动对称）` : '';
+    alert(`已将「${preset.name}」应用到选中的 ${selectedRowIds.length} 行任务！${modeLabel}${mirrorNote}`);
   };
 
   const handleApplyToAll = (preset: Preset) => {
-    if (!confirm(`确认将预设「${preset.name}」应用到当前批次的全部 ${currentTab.rows.length} 行任务？`)) return;
+    if (applyMode === 'geometryOnly') {
+      if (!confirm(`确认把「${preset.name}」的位置尺寸套到全部 ${currentTab.rows.length} 条任务？（各自风格保持不变）`)) return;
+      const { count, mirroredCount } = applyGeometryToRows(currentTab.rows, preset);
+      const mirrorTip = mirroredCount > 0 ? `（其中 ${mirroredCount} 条已按主副互换自动对称）` : '';
+      alert(`已把「${preset.name}」的位置尺寸套到 ${count} 条任务${mirrorTip}`);
+      return;
+    }
+    const modeText =
+      applyMode === 'layersOnly' ? '（仅图层）' : applyMode === 'layoutOnly' ? '（仅布局）' : '（整套：布局+图层）';
+    if (!confirm(`确认将预设「${preset.name}」${modeText}应用到当前批次的全部 ${currentTab.rows.length} 行任务？`)) return;
+    let syncedCount = 0;
+    let mirroredCount = 0;
     currentTab.rows.forEach((r) => {
-      updateRow(r.id, {
-        presetId: preset.id,
-        customLayers: undefined,
-      });
+      const patch: Partial<typeof r> =
+        applyMode === 'layoutOnly'
+          ? {}
+          : {
+              presetId: preset.id,
+              customLayers: undefined,
+            };
+      if (applyMode !== 'layersOnly') {
+        const synced = buildLayoutPatchFromPreset(
+          preset,
+          r,
+          currentTab,
+          project.defaults,
+          mergedCustomGridPresets
+        );
+        if (synced) {
+          Object.assign(patch, synced.patch);
+          syncedCount += 1;
+        }
+      }
+      if (applyMode !== 'layoutOnly') {
+        const effRow: Row = { ...r, ...patch };
+        const adapted = maybeMirrorLayersForRow(structuredClone(preset.layers || []), effRow, preset);
+        if (adapted.mirrored) {
+          patch.customLayers = adapted.layers;
+          mirroredCount += 1;
+        }
+      }
+      if (Object.keys(patch).length > 0) {
+        updateRow(r.id, patch);
+      }
     });
-    alert(`已将「${preset.name}」应用覆盖到全部 ${currentTab.rows.length} 行任务！`);
+    if (applyMode === 'layoutOnly' && syncedCount === 0) {
+      alert(`「${preset.name}」未包含布局信息，无法仅套用布局。`);
+      return;
+    }
+    const suffix = syncedCount > 0 ? `（含 ${syncedCount} 行布局）` : '';
+    const mirrorNote = mirroredCount > 0 ? `（其中 ${mirroredCount} 行已按主副互换自动对称）` : '';
+    alert(`已将「${preset.name}」${modeText}应用到全部 ${currentTab.rows.length} 行任务！${suffix}${mirrorNote}`);
   };
 
   const handleSetDefault = (preset: Preset) => {
@@ -688,16 +1066,30 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       return { title: `文字样式 (${allTextStyles.length})`, desc: '' };
     }
     if (categoryFilter === 'all') {
-      return { title: `全部预设 (${sortedPresets.length})`, desc: '个人自定义置顶展示，下方按 6 大风格系列排列' };
+      return { title: `全部 (${sortedPresets.length})`, desc: '上方是带画布的完整预设，下方是只含图层的图层模板' };
+    }
+    if (categoryFilter === 'kind:full') {
+      return { title: `🧩 完整预设 (${sortedPresets.length})`, desc: '画布（画幅 + 排版）+ 图层整套打包，默认整套应用' };
+    }
+    if (categoryFilter === 'kind:layers') {
+      return { title: `🎨 图层模板 (${sortedPresets.length})`, desc: '只含图层，应用时不会改变任务的画布' };
     }
     if (categoryFilter === 'favorites') {
       return { title: `❤️ 我的常用收藏 (${sortedPresets.length})`, desc: '点击卡片右上角爱心即可收藏或取消常用预设' };
     }
     if (categoryFilter === 'system') {
-      return { title: `📦 官方预设库 (${sortedPresets.length})`, desc: '涵盖纯色边框、流光渐变、无框羽化、杂志高奢、毛玻璃与连体条 6 大系列' };
+      return { title: `📦 官方预设库 (${sortedPresets.length})`, desc: '涵盖经典纯色与三明治、无框大字羽化、书卷衬线黑金、清透白卡轻磨砂与连体条 5 大实用系列' };
     }
     if (categoryFilter === 'custom') {
-      return { title: `👤 我的自定义 (${sortedPresets.length})`, desc: '全部个人创建、克隆或导入的专属预设' };
+      return { title: `👤 我的自定义 (${sortedPresets.length})`, desc: '按画布尺寸自动分组集中展示' };
+    }
+    if (categoryFilter.startsWith('customRatio:')) {
+      const rk = categoryFilter.slice('customRatio:'.length) as CustomRatioBucketKey;
+      const b = CUSTOM_RATIO_BUCKETS.find((x) => x.key === rk);
+      return {
+        title: `📐 ${b?.label || rk} · 自定义 (${sortedPresets.length})`,
+        desc: '按画布尺寸自动归类的个人专属模板',
+      };
     }
     if (categoryFilter.startsWith('style:')) {
       const g = getPresetStyleGroupMeta(categoryFilter.slice('style:'.length) as PresetStyleGroupId);
@@ -910,6 +1302,31 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
               <span>导出</span>
             </button>
 
+            {galleryTab === 'presets' && (
+              <button
+                type="button"
+                onClick={() => setQuickEditorState({ mode: 'create' })}
+                style={{
+                  height: 27,
+                  padding: '0 10px',
+                  borderRadius: 6,
+                  background: 'linear-gradient(135deg, rgba(16, 185, 129, 0.28), rgba(14, 165, 233, 0.28))',
+                  border: '1px solid rgba(52, 211, 153, 0.5)',
+                  color: '#d1fae5',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  gap: 4,
+                }}
+                title="直接在画廊里快速新建一套简洁布局模板（支持绑定适用排版与实时预览）"
+              >
+                <Plus size={12.5} />
+                <span>新建模板</span>
+              </button>
+            )}
+
             <button
               type="button"
               onClick={galleryTab === 'presets' ? handleSaveCurrentCanvasAsPreset : handleSaveCurrentTextStyle}
@@ -927,8 +1344,13 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                 alignItems: 'center',
                 gap: 4,
               }}
+              title={
+                galleryTab === 'presets'
+                  ? '将当前画布图层另存为新模板，并自动绑定当前排版'
+                  : '保存当前文字图层为样式模板'
+              }
             >
-              <Plus size={12.5} />
+              <BookmarkPlus size={12.5} />
               <span>{galleryTab === 'presets' ? '另存当前画布' : '存当前样式'}</span>
             </button>
 
@@ -995,11 +1417,46 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                   <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
                     <Layers size={13} color="#38bdf8" style={{ flexShrink: 0 }} />
                     <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                      全部预设
+                      全部
                     </span>
                   </span>
                   <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>{presets.length}</span>
                 </button>
+
+                {(
+                  [
+                    {
+                      key: 'kind:full',
+                      label: '完整预设',
+                      icon: '🧩',
+                      count: presets.filter((p) => presetHasCanvas(p)).length,
+                      tip: '带画布（画幅 + 排版）+ 图层的整套预设',
+                    },
+                    {
+                      key: 'kind:layers',
+                      label: '图层模板',
+                      icon: '🎨',
+                      count: presets.filter((p) => !presetHasCanvas(p)).length,
+                      tip: '只含图层，应用时不改变画布',
+                    },
+                  ] as const
+                ).map((k) => (
+                  <button
+                    key={k.key}
+                    type="button"
+                    onClick={() => setCategoryFilter(k.key)}
+                    style={treeItemStyle(categoryFilter === k.key)}
+                    title={k.tip}
+                  >
+                    <span style={{ display: 'inline-flex', alignItems: 'center', gap: 6, minWidth: 0 }}>
+                      <span style={{ fontSize: 12, width: 13, textAlign: 'center', flexShrink: 0 }}>{k.icon}</span>
+                      <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                        {k.label}
+                      </span>
+                    </span>
+                    <span style={{ fontSize: 10.5, color: '#64748b', flexShrink: 0 }}>{k.count}</span>
+                  </button>
+                ))}
 
                 <button
                   type="button"
@@ -1030,7 +1487,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
 
                 <div style={{ height: 1, background: '#1a2040', margin: '6px 4px' }} />
 
-                {/* 一级目录：官方预设库（含 6 大风格二级子节点） */}
+                {/* 一级目录：官方预设库（含 5 大克制风格二级子节点） */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 2 }}>
                   <button
                     type="button"
@@ -1147,20 +1604,21 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
 
                 {treeOpen.custom && (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 2, marginTop: 1 }}>
-                    {userCategories.map((cat) => {
-                      const active = categoryFilter === cat;
-                      const cnt = customPresets.filter((p) => getPresetCategory(p) === cat).length;
+                    {CUSTOM_RATIO_BUCKETS.filter((b) => (customRatioCounts.get(b.key) || 0) > 0).map((b) => {
+                      const filterKey = `customRatio:${b.key}`;
+                      const active = categoryFilter === filterKey;
+                      const cnt = customRatioCounts.get(b.key) || 0;
                       return (
                         <button
-                          key={cat}
+                          key={b.key}
                           type="button"
-                          onClick={() => setCategoryFilter(cat)}
+                          onClick={() => setCategoryFilter(filterKey)}
                           style={treeItemStyle(active, 16)}
                         >
                           <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                            <Tag size={10.5} color="#c084fc" style={{ flexShrink: 0 }} />
+                            <Tag size={10.5} color={b.key === 'any' ? '#64748b' : '#c084fc'} style={{ flexShrink: 0 }} />
                             <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {cat}
+                              {b.label}
                             </span>
                           </span>
                           <span style={{ fontSize: 10, color: active ? '#e9d5ff' : '#64748b', flexShrink: 0 }}>
@@ -1169,21 +1627,6 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                         </button>
                       );
                     })}
-                    {uncategorizedCustomCount > 0 && (
-                      <button
-                        type="button"
-                        onClick={() => setCategoryFilter('未分类')}
-                        style={treeItemStyle(categoryFilter === '未分类', 16)}
-                      >
-                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                          <Tag size={10.5} color="#64748b" style={{ flexShrink: 0 }} />
-                          <span>未分类</span>
-                        </span>
-                        <span style={{ fontSize: 10, color: '#64748b', flexShrink: 0 }}>
-                          {uncategorizedCustomCount}
-                        </span>
-                      </button>
-                    )}
                     {customPresets.length === 0 && (
                       <div style={{ padding: '4px 10px 4px 26px', fontSize: 10.5, color: '#475569' }}>
                         暂无自定义预设
@@ -1324,6 +1767,60 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                 {galleryTab === 'presets' && (
                   <>
                     <select
+                      value={applyMode}
+                      onChange={(e) => changeApplyMode(e.target.value as GalleryApplyMode)}
+                      style={{
+                        height: 24,
+                        fontSize: 11,
+                        padding: '0 6px',
+                        borderRadius: 5,
+                        border: applyMode === 'full' ? '1px solid #262e52' : '1px solid rgba(245, 158, 11, 0.6)',
+                        background: applyMode === 'full' ? '#0b0e1e' : 'rgba(245, 158, 11, 0.14)',
+                        color: applyMode === 'full' ? '#cbd5e1' : '#fbbf24',
+                        cursor: 'pointer',
+                      }}
+                      title="应用方式：默认整套（画布 + 图层）；有特殊需要时可临时拆开，只套图层或只套画布（下次打开画廊自动回到整套）"
+                    >
+                      <option value="full">应用：整套（默认）</option>
+                      <option value="layersOnly">应用：只套图层</option>
+                      <option value="layoutOnly">应用：只套画布</option>
+                      <option value="geometryOnly">应用：只套位置尺寸（保留当前风格）</option>
+                    </select>
+
+                    <select
+                      value=""
+                      onChange={(e) => {
+                        const action = e.target.value;
+                        if (action === 'update' && rowSourcePreset) {
+                          handleUpdatePresetFromCanvas(rowSourcePreset);
+                        } else if (action === 'saveNew') {
+                          handleSaveCurrentCanvasAsPreset();
+                        }
+                      }}
+                      disabled={!activeRow}
+                      style={{
+                        height: 24,
+                        fontSize: 11,
+                        padding: '0 6px',
+                        borderRadius: 5,
+                        border: '1px solid rgba(56, 189, 248, 0.45)',
+                        background: 'rgba(56, 189, 248, 0.12)',
+                        color: '#7dd3fc',
+                        fontWeight: 600,
+                        cursor: 'pointer',
+                      }}
+                      title={`用当前任务 #${activeRowIdx + 1} 的画布 + 图层更新预设，或另存为新预设`}
+                    >
+                      <option value="">💾 保存预设 ▾</option>
+                      <option value="update" disabled={!rowSourcePreset || isBuiltinPreset(rowSourcePreset)}>
+                        {rowSourcePreset && !isBuiltinPreset(rowSourcePreset)
+                          ? `更新预设「${rowSourcePreset.name}」`
+                          : '更新预设（官方预设不可覆盖）'}
+                      </option>
+                      <option value="saveNew">另存为新预设…</option>
+                    </select>
+
+                    <select
                       value={layoutFilter}
                       onChange={(e) => setLayoutFilter(e.target.value)}
                       style={{
@@ -1335,17 +1832,16 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                         background: '#0b0e1e',
                         color: '#cbd5e1',
                         cursor: 'pointer',
+                        maxWidth: 140,
                       }}
-                      title="按适用布局筛选"
+                      title="按画幅尺寸筛选预设"
                     >
-                      <option value="all">全部布局</option>
-                      {Object.entries(PRESET_LAYOUT_TAGS)
-                        .filter(([k]) => k !== 'all')
-                        .map(([key, meta]) => (
-                          <option key={key} value={key}>
-                            {meta.label} ({presets.filter((p) => getPresetLayoutTag(p) === key).length})
-                          </option>
-                        ))}
+                      <option value="all">全部画幅</option>
+                      <option value="current">当前画幅 ({currentRatio})</option>
+                      <option value="ratio:9:16">9:16 竖屏</option>
+                      <option value="ratio:1:1">1:1 方形</option>
+                      <option value="ratio:4:5">4:5 信息流</option>
+                      <option value="ratio:16:9">16:9 横屏</option>
                     </select>
 
                     <select
@@ -1365,7 +1861,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                     >
                       <option value="updated">推荐排序</option>
                       <option value="category">按分组</option>
-                      <option value="layout">按布局</option>
+                      <option value="layout">按适用排版</option>
                       <option value="name">按名称</option>
                     </select>
                   </>
@@ -1603,16 +2099,67 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                     </button>
                   </div>
                 ) : (
-                  <div
-                    style={{
-                      display: 'grid',
-                      gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
-                      gap: 12,
-                      alignItems: 'start',
-                    }}
-                  >
-                    {sortedPresets.map((preset) => {
-                      const lMeta = getPresetLayoutMeta(preset);
+                  <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
+                    {(categoryFilter === 'custom'
+                      ? CUSTOM_RATIO_BUCKETS.map((b) => ({
+                          key: b.key,
+                          label: b.label,
+                          items: sortedPresets.filter((p) => getCustomPresetRatioBucket(p) === b.key),
+                        })).filter((g) => g.items.length > 0)
+                      : categoryFilter === 'all'
+                      ? [
+                          {
+                            key: 'kind-full',
+                            label: '🧩 完整预设（画布 + 图层）',
+                            items: sortedPresets.filter((p) => presetHasCanvas(p)),
+                          },
+                          {
+                            key: 'kind-layers',
+                            label: '🎨 图层模板（只含图层）',
+                            items: sortedPresets.filter((p) => !presetHasCanvas(p)),
+                          },
+                        ].filter((g) => g.items.length > 0)
+                      : [{ key: 'flat', label: '', items: sortedPresets }]
+                    ).map((section) => (
+                      <div key={section.key} style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                        {section.label && (
+                          <div
+                            style={{
+                              display: 'flex',
+                              alignItems: 'center',
+                              gap: 8,
+                              paddingBottom: 4,
+                              borderBottom: '1px solid rgba(148, 163, 184, 0.14)',
+                            }}
+                          >
+                            <span style={{ fontSize: 12, fontWeight: 700, color: '#e2e8f0' }}>
+                              {section.label}
+                            </span>
+                            <span
+                              style={{
+                                fontSize: 10.5,
+                                color: '#94a3b8',
+                                background: 'rgba(148, 163, 184, 0.12)',
+                                padding: '0 6px',
+                                borderRadius: 999,
+                              }}
+                            >
+                              {section.items.length} 套
+                            </span>
+                          </div>
+                        )}
+                        <div
+                          style={{
+                            display: 'grid',
+                            gridTemplateColumns: `repeat(${gridCols}, minmax(0, 1fr))`,
+                            gap: 12,
+                            alignItems: 'stretch',
+                          }}
+                        >
+                          {section.items.map((preset) => {
+                      const spec =
+                        previewSpecById.get(preset.id) ||
+                        resolvePresetPreviewSpec(preset, allLayoutChoices);
                       const sgMeta = getPresetStyleGroupMeta(getPresetStyleGroup(preset));
                       const isCurrentRowPreset =
                         activeRow?.presetId === preset.id ||
@@ -1621,6 +2168,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                       const isCustom = !isBuiltinPreset(preset);
                       const isFav = favoriteSet.has(preset.id);
                       const pCat = getPresetCategory(preset);
+                      const hasBoundTarget = spec.binding.mode !== 'any';
 
                       return (
                         <div
@@ -1643,16 +2191,19 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                             minWidth: 0,
                           }}
                         >
-                          {/* 真实 9:16 自适应舞台预览 */}
+                          {/* 真实多画幅自适应舞台预览（1:1 显 1:1，9:16 显 9:16，附带真实分屏参考线） */}
                           <div
                             style={{
                               width: '100%',
+                              flex: 1,
                               padding: 5,
                               boxSizing: 'border-box',
                               background: '#090c18',
                               borderRadius: 9,
                               border: '1px solid #1b2240',
-                              flexShrink: 0,
+                              display: 'flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
                             }}
                           >
                             <PresetStagePreview
@@ -1662,6 +2213,29 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                               sampleMode={sampleMode}
                               currentRowTitle={currentRowTitle}
                               onSeekTime={setReviewTime}
+                              canvasRatio={spec.canvasRatio}
+                              layout={spec.layout}
+                              splitY={spec.splitY}
+                              longPosition={spec.longPosition}
+                              duetSplitX={spec.duetSplitX}
+                              duetWindowY={spec.duetWindowY}
+                              duetWindowH={spec.duetWindowH}
+                              duetSwapVideos={spec.duetSwapVideos}
+                              duetBgSource={spec.duetBgSource}
+                              duetBgColor={spec.duetBgColor}
+                              gridLayout={spec.gridLayout}
+                              gridWindowY={spec.gridWindowY}
+                              gridWindowH={spec.gridWindowH}
+                              pipX={spec.pipX}
+                              pipY={spec.pipY}
+                              pipW={spec.pipW}
+                              pipH={spec.pipH}
+                              pipBorderWidth={spec.pipBorderWidth}
+                              pipBorderColor={spec.pipBorderColor}
+                              pipSwapVideos={spec.pipSwapVideos}
+                              rowSplitPx={spec.rowSplitPx}
+                              defaultSplitPx={spec.defaultSplitPx}
+                              ratioBadge={spec.badgeLabel}
                             />
                           </div>
 
@@ -1681,7 +2255,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                             {preset.name}
                           </div>
 
-                          {/* 第 2 行：风格/分类徽标 + 收藏/克隆/导出/编辑操作 */}
+                          {/* 第 2 行：风格/分类 + 适用排版绑定（点击直配）+ 收藏/克隆/编辑操作 */}
                           <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 4, minHeight: 20 }}>
                             <div style={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 4, minWidth: 0 }}>
                               {!isCustom && sgMeta ? (
@@ -1730,20 +2304,41 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                                 </span>
                               )}
 
-                              {getPresetLayoutTag(preset) !== 'all' && (
+                              {/* 类型徽标：带画布 = 完整预设；不带画布 = 图层模板 */}
+                              <span
+                                style={{
+                                  fontSize: 10,
+                                  fontWeight: 600,
+                                  color: preset.layoutSnapshot ? '#7dd3fc' : '#c4b5fd',
+                                  background: preset.layoutSnapshot
+                                    ? 'rgba(56, 189, 248, 0.14)'
+                                    : 'rgba(167, 139, 250, 0.12)',
+                                  border: preset.layoutSnapshot
+                                    ? '1px solid rgba(56, 189, 248, 0.36)'
+                                    : '1px solid rgba(167, 139, 250, 0.32)',
+                                  padding: '1px 5px',
+                                  borderRadius: 4,
+                                  display: 'inline-flex',
+                                  alignItems: 'center',
+                                  maxWidth: 130,
+                                }}
+                                title={
+                                  preset.layoutSnapshot
+                                    ? `完整预设：画布（${spec.badgeLabel}）+ 图层，默认整套应用`
+                                    : '图层模板：只含图层，应用时不会改变任务的画布'
+                                }
+                              >
                                 <span
                                   style={{
-                                    fontSize: 10,
-                                    color: lMeta.badgeColor,
-                                    background: lMeta.badgeBg,
-                                    border: `1px solid ${lMeta.badgeBorder}`,
-                                    padding: '1px 5px',
-                                    borderRadius: 4,
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
                                   }}
                                 >
-                                  {lMeta.short}
+                                  {preset.layoutSnapshot ? `预设 · ${spec.badgeLabel}` : '图层模板'}
                                 </span>
-                              )}
+                              </span>
+
                               {isDefault && (
                                 <span
                                   style={{
@@ -1796,7 +2391,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                                 onClick={(e) => handleOpenCloneModal(preset, e)}
                                 className="ghost"
                                 style={{ padding: '2px 4px', color: '#c084fc', borderRadius: 4, cursor: 'pointer' }}
-                                title="克隆为新模板（可快速换号/归类）"
+                                title="复制并可视化编辑为新模板（可改配色/排版绑定/号码）"
                               >
                                 <Copy size={11.5} />
                               </button>
@@ -1815,10 +2410,10 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                                     type="button"
                                     onClick={(e) => handleOpenEditModal(preset, e)}
                                     className="ghost"
-                                    style={{ padding: '2px 4px', color: '#94a3b8', borderRadius: 4, cursor: 'pointer' }}
-                                    title="编辑标签、布局与号码"
+                                    style={{ padding: '2px 4px', color: '#7dd3fc', borderRadius: 4, cursor: 'pointer' }}
+                                    title="在画廊中直接编辑模板（适用排版、封面标题与邀约卡）"
                                   >
-                                    <Settings size={11.5} />
+                                    <SlidersHorizontal size={11.5} />
                                   </button>
                                   <button
                                     type="button"
@@ -1866,7 +2461,13 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                               title={`应用到当前任务 #${activeRowIdx + 1}`}
                             >
                               {copiedId === preset.id ? <Check size={12} /> : <CheckCircle2 size={12} />}
-                              <span>{copiedId === preset.id ? '已应用' : '应用到当前'}</span>
+                              <span>
+                                {copiedId === preset.id
+                                  ? '已应用'
+                                  : applyMode === 'geometryOnly'
+                                  ? '套位置尺寸'
+                                  : '应用到当前'}
+                              </span>
                             </button>
 
                             {selectedRowIds.length > 0 && (
@@ -1935,6 +2536,9 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                         </div>
                       );
                     })}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 )}
               </div>
@@ -2108,284 +2712,42 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
         </div>
       </div>
 
-      {/* 快速克隆模板并同步团队号码 / 修改预设属性弹窗 */}
-      {cloneModalState && cloneModalState.isOpen && (
-        <div
-          style={{
-            position: 'fixed',
-            inset: 0,
-            zIndex: 100005,
-            background: 'rgba(0, 0, 0, 0.75)',
-            backdropFilter: 'blur(6px)',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'center',
+      {/* 更新模板范围选择（与图层面板共用） */}
+      {updateScopeTarget && activeRow && currentTab && (
+        <PresetSaveScopeModal
+          presetName={updateScopeTarget.name}
+          otherCount={
+            findRowsUsingPreset(
+              currentTab.rows,
+              updateScopeTarget.id,
+              galleryDefaultPresetId,
+              activeRow.id
+            ).length
+          }
+          onIsolate={() => executeUpdatePresetFromCanvas(updateScopeTarget, 'isolateOthers')}
+          onSyncAll={() => executeUpdatePresetFromCanvas(updateScopeTarget, 'syncAll')}
+          onSaveAsNew={() => {
+            setUpdateScopeTarget(null);
+            handleSaveCurrentCanvasAsPreset();
           }}
-          onClick={() => setCloneModalState(null)}
-        >
-          <div
-            style={{
-              width: 520,
-              background: '#131524',
-              border: '1px solid #2d334d',
-              borderRadius: 10,
-              boxShadow: '0 20px 50px rgba(0, 0, 0, 0.85)',
-              display: 'flex',
-              flexDirection: 'column',
-              overflow: 'hidden',
-              color: '#e2e8f0',
-            }}
-            onClick={(e) => e.stopPropagation()}
-          >
-            <div
-              style={{
-                padding: '12px 18px',
-                background: '#181b2e',
-                borderBottom: '1px solid #242940',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'space-between',
-              }}
-            >
-              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
-                <div
-                  style={{
-                    width: 26,
-                    height: 26,
-                    borderRadius: 6,
-                    background:
-                      cloneModalState.mode === 'clone'
-                        ? 'linear-gradient(135deg, #a855f7, #38bdf8)'
-                        : '#38bdf8',
-                    display: 'flex',
-                    alignItems: 'center',
-                    justifyContent: 'center',
-                    color: '#fff',
-                  }}
-                >
-                  {cloneModalState.mode === 'clone' ? <Copy size={14} /> : <Settings size={14} />}
-                </div>
-                <div>
-                  <div style={{ fontSize: 13.5, fontWeight: 700, color: '#f8fafc' }}>
-                    {cloneModalState.mode === 'clone' ? '快速克隆模板并同步团队' : '设置与修改预设属性'}
-                  </div>
-                  <div style={{ fontSize: 10.5, color: '#94a3b8' }}>
-                    {cloneModalState.mode === 'clone'
-                      ? `基于「${cloneModalState.preset.name}」一键生成专属预设`
-                      : `修改「${cloneModalState.preset.name}」的标签、布局及号码`}
-                  </div>
-                </div>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCloneModalState(null)}
-                className="ghost"
-                style={{ padding: 4, color: '#94a3b8' }}
-              >
-                <X size={16} />
-              </button>
-            </div>
+          onClose={() => setUpdateScopeTarget(null)}
+        />
+      )}
 
-            <div style={{ padding: '16px 18px', display: 'flex', flexDirection: 'column', gap: 14 }}>
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1', marginBottom: 4, display: 'block' }}>
-                  预设名称：
-                </label>
-                <input
-                  type="text"
-                  value={cloneModalState.name}
-                  onChange={(e) => setCloneModalState({ ...cloneModalState, name: e.target.value })}
-                  placeholder="例如: 文文五宫格+44"
-                  style={{
-                    width: '100%',
-                    height: 30,
-                    padding: '0 10px',
-                    fontSize: 12,
-                    background: '#0a0b14',
-                    border: '1px solid #2d334d',
-                    borderRadius: 5,
-                    color: '#fff',
-                    boxSizing: 'border-box',
-                    outline: 'none',
-                  }}
-                />
-              </div>
-
-              <div>
-                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', marginBottom: 4 }}>
-                  <label style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1' }}>
-                    所属人员 / 团队标签：
-                  </label>
-                  <span style={{ fontSize: 10, color: '#94a3b8' }}>可点下方快捷标签或手动输入</span>
-                </div>
-                <div style={{ display: 'flex', gap: 4, flexWrap: 'wrap', marginBottom: 6 }}>
-                  {[
-                    '小夏',
-                    '文文',
-                    '李阳',
-                    '齐心',
-                    '郝娜',
-                    ...userCategories.filter((cat) => !['小夏', '文文', '李阳', '齐心', '郝娜'].includes(cat)),
-                  ].map((cat) => (
-                    <button
-                      key={cat}
-                      type="button"
-                      onClick={() => {
-                        const newName =
-                          cloneModalState.mode === 'clone'
-                            ? cloneModalState.name.replace(/^小夏|文文|李阳|齐心|郝娜/, cat)
-                            : cloneModalState.name;
-                        setCloneModalState({
-                          ...cloneModalState,
-                          category: cat,
-                          name: newName,
-                        });
-                      }}
-                      style={{
-                        padding: '2px 8px',
-                        fontSize: 10.5,
-                        borderRadius: 4,
-                        border: cloneModalState.category === cat ? '1px solid #c084fc' : '1px solid #242940',
-                        background:
-                          cloneModalState.category === cat
-                            ? 'rgba(168, 85, 247, 0.25)'
-                            : 'rgba(255, 255, 255, 0.03)',
-                        color: cloneModalState.category === cat ? '#f3e8ff' : '#94a3b8',
-                        cursor: 'pointer',
-                      }}
-                    >
-                      {cat}
-                    </button>
-                  ))}
-                </div>
-                <input
-                  type="text"
-                  value={cloneModalState.category}
-                  onChange={(e) => setCloneModalState({ ...cloneModalState, category: e.target.value })}
-                  placeholder="例如: 文文 / 新人A"
-                  style={{
-                    width: '100%',
-                    height: 28,
-                    padding: '0 10px',
-                    fontSize: 11.5,
-                    background: '#0a0b14',
-                    border: '1px solid #2d334d',
-                    borderRadius: 5,
-                    color: '#c084fc',
-                    boxSizing: 'border-box',
-                    outline: 'none',
-                  }}
-                />
-              </div>
-
-              <div>
-                <label style={{ fontSize: 11, fontWeight: 600, color: '#cbd5e1', marginBottom: 4, display: 'block' }}>
-                  适用布局标签：
-                </label>
-                <div style={{ display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 6 }}>
-                  {Object.entries(PRESET_LAYOUT_TAGS).map(([k, meta]) => {
-                    const isSel = cloneModalState.layoutTag === k;
-                    return (
-                      <button
-                        key={k}
-                        type="button"
-                        onClick={() => setCloneModalState({ ...cloneModalState, layoutTag: k })}
-                        style={{
-                          padding: '5px 8px',
-                          fontSize: 11,
-                          fontWeight: isSel ? 700 : 500,
-                          borderRadius: 5,
-                          border: isSel ? `1px solid ${meta.badgeColor}` : '1px solid #242940',
-                          background: isSel ? meta.badgeBg : 'rgba(255, 255, 255, 0.02)',
-                          color: isSel ? meta.badgeColor : '#94a3b8',
-                          cursor: 'pointer',
-                          display: 'flex',
-                          alignItems: 'center',
-                          gap: 4,
-                          justifyContent: 'center',
-                        }}
-                      >
-                        <span>{meta.icon}</span>
-                        <span>{meta.label}</span>
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {cloneModalState.hasWa && (
-                <div style={{ background: '#0d0f1b', border: '1px solid #21253b', borderRadius: 6, padding: '10px 12px' }}>
-                  <div style={{ fontSize: 11, fontWeight: 600, color: '#34d399', display: 'flex', alignItems: 'center', gap: 4, marginBottom: 6 }}>
-                    <Phone size={12} />
-                    <span>联系号码同步（一行一个，支持多个号码）：</span>
-                  </div>
-                  <textarea
-                    rows={2}
-                    value={cloneModalState.phones}
-                    onChange={(e) => setCloneModalState({ ...cloneModalState, phones: e.target.value })}
-                    placeholder="+00 0000 000 000"
-                    style={{
-                      width: '100%',
-                      padding: '6px 8px',
-                      fontSize: 11,
-                      fontFamily: 'ui-monospace, Consolas, monospace',
-                      background: '#07080e',
-                      border: '1px solid #2d334d',
-                      borderRadius: 4,
-                      color: '#fff',
-                      boxSizing: 'border-box',
-                      outline: 'none',
-                    }}
-                  />
-                </div>
-              )}
-            </div>
-
-            <div
-              style={{
-                padding: '10px 18px',
-                background: '#16192a',
-                borderTop: '1px solid #242940',
-                display: 'flex',
-                alignItems: 'center',
-                justifyContent: 'flex-end',
-                gap: 8,
-              }}
-            >
-              <button
-                type="button"
-                onClick={() => setCloneModalState(null)}
-                className="ghost"
-                style={{ padding: '6px 14px', fontSize: 11.5, color: '#94a3b8' }}
-              >
-                取消
-              </button>
-              <button
-                type="button"
-                onClick={handleSaveCloneOrEdit}
-                style={{
-                  padding: '6px 16px',
-                  fontSize: 11.5,
-                  fontWeight: 700,
-                  borderRadius: 5,
-                  border: 'none',
-                  background:
-                    cloneModalState.mode === 'clone'
-                      ? 'linear-gradient(135deg, #a855f7, #38bdf8)'
-                      : '#38bdf8',
-                  color: '#fff',
-                  cursor: 'pointer',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: 4,
-                }}
-              >
-                <Check size={13} />
-                <span>{cloneModalState.mode === 'clone' ? '立即生成新预设' : '保存修改'}</span>
-              </button>
-            </div>
-          </div>
-        </div>
+      {/* 画廊内置：简洁模板新建 / 快速可视化编辑 / 复制定制弹窗 */}
+      {quickEditorState && (
+        <PresetQuickEditorModal
+          mode={quickEditorState.mode}
+          sourcePreset={quickEditorState.preset}
+          layoutChoices={allLayoutChoices}
+          currentLayoutChoiceId={currentLayoutChoiceId}
+          currentRatio={currentRatio}
+          userCategories={userCategories}
+          sampleMode={sampleMode}
+          currentRowTitle={currentRowTitle}
+          onSave={handleSaveQuickEditor}
+          onClose={() => setQuickEditorState(null)}
+        />
       )}
     </div>
   );
