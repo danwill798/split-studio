@@ -5,19 +5,24 @@ export type LayerEditScope = 'row' | 'template';
 
 const EDIT_SCOPE_STORAGE_KEY = 'split_studio_layer_edit_scope';
 
+/**
+ * 修改范围默认始终为「仅本条」（'row'）。
+ * 历史版本曾将 'template' 持久化进 localStorage，容易导致换工程/重启后用户无感知停留在「同模板全部」模式，
+ * 给单条任务加贴纸/emoji 时误同步到同模板的其他任务。因此此处强制以 'row' 启动并清理旧缓存。
+ */
 export function readLayerEditScope(): LayerEditScope {
   try {
-    const raw = localStorage.getItem(EDIT_SCOPE_STORAGE_KEY);
-    if (raw === 'template' || raw === 'row') return raw;
+    localStorage.removeItem(EDIT_SCOPE_STORAGE_KEY);
   } catch {
     // ignore
   }
   return 'row';
 }
 
-export function writeLayerEditScope(scope: LayerEditScope): void {
+export function writeLayerEditScope(_scope: LayerEditScope): void {
   try {
-    localStorage.setItem(EDIT_SCOPE_STORAGE_KEY, scope);
+    // 仅保留当前会话内生效，不跨刷新/跨工程持久化，避免误同步串行
+    localStorage.removeItem(EDIT_SCOPE_STORAGE_KEY);
   } catch {
     // ignore
   }
@@ -114,6 +119,22 @@ export function propagateLayersListToRow(
     }
     return l;
   });
+}
+
+/**
+ * 在「同模板全部」模式下，仅把“新增的单个图层”追加到其他同模板行，
+ * 避免用当前行的整个图层数组覆盖其他行各自微调过的位置、尺寸或独有贴纸。
+ */
+export function propagateAddedLayerToRow(
+  targetRow: Row,
+  presetLayers: Layer[] | undefined,
+  addedLayer: Layer
+): Layer[] {
+  const baseLayers = structuredClone(getRowLayers(targetRow, presetLayers));
+  if (baseLayers.some((l) => l.id === addedLayer.id)) {
+    return baseLayers;
+  }
+  return [...baseLayers, structuredClone(addedLayer)];
 }
 
 /** 将常用十六进制色值转为简短中文色名（用于属性折叠栏摘要） */

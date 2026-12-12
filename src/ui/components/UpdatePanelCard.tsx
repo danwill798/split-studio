@@ -26,7 +26,7 @@ export interface UpdatePanelCardProps {
 }
 
 export const UpdatePanelCard: React.FC<UpdatePanelCardProps> = ({ visible }) => {
-  const [version, setVersion] = useState('1.1.0');
+  const [version, setVersion] = useState('1.1.1');
   const [status, setStatus] = useState<api.AppUpdateStatus>({
     state: 'idle',
     message: '',
@@ -51,7 +51,7 @@ export const UpdatePanelCard: React.FC<UpdatePanelCardProps> = ({ visible }) => 
     api
       .fetchUpdateInfo()
       .then((info) => {
-        setVersion(info.version || '1.1.0');
+        setVersion(info.version || '1.1.1');
         if (info.status) setStatus(info.status);
         setPendingUpdate(info.pendingUpdate || null);
       })

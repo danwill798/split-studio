@@ -182,6 +182,8 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
   const [reviewTime, setReviewTime] = useState<number>(2);
   const [sampleMode, setSampleMode] = useState<'example23' | 'currentRow'>('example23');
   const [gridCols, setGridCols] = useState<3 | 4 | 5>(4);
+  type GalleryShapeFilter = 'all' | 'duet' | 'split2' | 'split3' | 'grid' | 'layers';
+  const [shapeFilter, setShapeFilter] = useState<GalleryShapeFilter>('all');
   type GalleryApplyMode = 'full' | 'layersOnly' | 'layoutOnly' | 'geometryOnly';
   const [applyMode, setApplyMode] = useState<GalleryApplyMode>('full');
   // 更新模板范围选择弹窗目标（需在提前 return 之前声明，遵守 Hooks 规则）
@@ -316,14 +318,41 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     return 'any';
   };
 
+  const aiCustomPresetsCount = useMemo(
+    () => customPresets.filter((p) => getPresetCategory(p) === 'AI预设').length,
+    [customPresets]
+  );
+
+  // 自动识别用户/专题创建的独立自定义分组文件夹（如「🎄 圣诞限定」「小夏测试」等），避免全部混进 9:16 竖屏列表里
+  const GENERIC_CUSTOM_CATS = new Set(['', '9:16', '1:1', '4:5', '16:9', 'AI预设', 'system', '未分类', '自定义']);
+  const customTopicFolders = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const p of customPresets) {
+      const cat = getPresetCategory(p).trim();
+      if (!cat || GENERIC_CUSTOM_CATS.has(cat)) continue;
+      map.set(cat, (map.get(cat) || 0) + 1);
+    }
+    return Array.from(map.entries()).sort((a, b) => {
+      // 节日/带 emoji 的专题组优先置顶，其次按条数降序
+      const aHot = a[0].includes('圣诞') ? 1 : 0;
+      const bHot = b[0].includes('圣诞') ? 1 : 0;
+      if (aHot !== bHot) return bHot - aHot;
+      return b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN');
+    });
+  }, [customPresets]);
+
+  const customTopicSet = useMemo(() => new Set(customTopicFolders.map(([k]) => k)), [customTopicFolders]);
+
   const customRatioCounts = useMemo(() => {
     const counts = new Map<CustomRatioBucketKey, number>();
     for (const p of customPresets) {
+      const cat = getPresetCategory(p).trim();
+      if (cat === 'AI预设' || customTopicSet.has(cat)) continue;
       const k = getCustomPresetRatioBucket(p);
       counts.set(k, (counts.get(k) || 0) + 1);
     }
     return counts;
-  }, [customPresets, previewSpecById]);
+  }, [customPresets, previewSpecById, customTopicSet]);
 
   const filteredPresets = useMemo(() => {
     return presets.filter((p) => {
@@ -341,7 +370,14 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       if (categoryFilter === 'system' && isCustom) return false;
       if (categoryFilter.startsWith('customRatio:')) {
         const targetBucket = categoryFilter.slice('customRatio:'.length) as CustomRatioBucketKey;
-        if (!isCustom || getCustomPresetRatioBucket(p) !== targetBucket) return false;
+        if (
+          !isCustom ||
+          pCat === 'AI预设' ||
+          customTopicSet.has(pCat.trim()) ||
+          getCustomPresetRatioBucket(p) !== targetBucket
+        ) {
+          return false;
+        }
       } else if (categoryFilter.startsWith('style:')) {
         const targetGroup = categoryFilter.slice('style:'.length);
         if (isCustom || pGroup !== targetGroup) return false;
@@ -366,6 +402,16 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
         }
       }
 
+      if (shapeFilter !== 'all') {
+        if (shapeFilter === 'layers') {
+          if (presetHasCanvas(p)) return false;
+        } else {
+          if (!presetHasCanvas(p)) return false;
+          const lay = p.layoutSnapshot?.layout || spec?.layout;
+          if (lay !== shapeFilter) return false;
+        }
+      }
+
       if (filterQuery && !matchesPresetFilter(p, filterQuery)) {
         return false;
       }
@@ -376,7 +422,9 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     presets,
     categoryFilter,
     layoutFilter,
+    shapeFilter,
     filterQuery,
+    customTopicSet,
     favoriteSet,
     previewSpecById,
     currentRatio,
@@ -1627,6 +1675,59 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                         </button>
                       );
                     })}
+                    {customTopicFolders.map(([folderName, cnt]) => {
+                      const active = categoryFilter === folderName;
+                      const isXmas = folderName.includes('圣诞');
+                      return (
+                        <button
+                          key={folderName}
+                          type="button"
+                          onClick={() => setCategoryFilter(folderName)}
+                          style={treeItemStyle(active, 16)}
+                          title={`自定义专题分组：${folderName}`}
+                        >
+                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                            <FolderOpen size={10.5} color={isXmas ? '#f87171' : '#38bdf8'} style={{ flexShrink: 0 }} />
+                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                              {folderName}
+                            </span>
+                          </span>
+                          <span
+                            style={{
+                              fontSize: 10,
+                              color: active ? (isXmas ? '#fecaca' : '#bae6fd') : '#64748b',
+                              flexShrink: 0,
+                            }}
+                          >
+                            {cnt}
+                          </span>
+                        </button>
+                      );
+                    })}
+                    {aiCustomPresetsCount > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setCategoryFilter('AI预设')}
+                        style={treeItemStyle(categoryFilter === 'AI预设', 16)}
+                        title="AI 基于你的自定义模板翻版生成的多种风格预设，可按画幅筛选、收藏、改类或删除"
+                      >
+                        <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                          <Sparkles size={10.5} color="#fbbf24" style={{ flexShrink: 0 }} />
+                          <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                            AI预设
+                          </span>
+                        </span>
+                        <span
+                          style={{
+                            fontSize: 10,
+                            color: categoryFilter === 'AI预设' ? '#fde68a' : '#64748b',
+                            flexShrink: 0,
+                          }}
+                        >
+                          {aiCustomPresetsCount}
+                        </span>
+                      </button>
+                    )}
                     {customPresets.length === 0 && (
                       <div style={{ padding: '4px 10px 4px 26px', fontSize: 10.5, color: '#475569' }}>
                         暂无自定义预设
@@ -1766,6 +1867,51 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
               <div style={{ display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
                 {galleryTab === 'presets' && (
                   <>
+                    <div
+                      style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 2,
+                        padding: 2,
+                        borderRadius: 6,
+                        background: '#0b0e1e',
+                        border: '1px solid #1f2544',
+                      }}
+                      title="按排版形态快速筛选当前列表"
+                    >
+                      {([
+                        { id: 'all', label: '全部版式' },
+                        { id: 'duet', label: '对播' },
+                        { id: 'split2', label: '双屏' },
+                        { id: 'split3', label: '三屏' },
+                        { id: 'grid', label: '多格' },
+                        { id: 'layers', label: '仅图层' },
+                      ] as const).map((it) => {
+                        const active = shapeFilter === it.id;
+                        return (
+                          <button
+                            key={it.id}
+                            type="button"
+                            onClick={() => setShapeFilter(it.id)}
+                            style={{
+                              height: 20,
+                              padding: '0 7px',
+                              borderRadius: 4,
+                              border: 'none',
+                              background: active ? 'rgba(56, 189, 248, 0.22)' : 'transparent',
+                              color: active ? '#7dd3fc' : '#94a3b8',
+                              fontSize: 10.5,
+                              fontWeight: active ? 700 : 500,
+                              cursor: 'pointer',
+                              whiteSpace: 'nowrap',
+                            }}
+                          >
+                            {it.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
                     <select
                       value={applyMode}
                       onChange={(e) => changeApplyMode(e.target.value as GalleryApplyMode)}
@@ -2100,7 +2246,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: 16 }}>
-                    {(categoryFilter === 'custom'
+                    {(categoryFilter === 'custom' || categoryFilter === 'AI预设'
                       ? CUSTOM_RATIO_BUCKETS.map((b) => ({
                           key: b.key,
                           label: b.label,

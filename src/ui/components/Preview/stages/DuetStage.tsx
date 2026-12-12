@@ -437,8 +437,8 @@ export const DuetStage: React.FC<DuetStageProps> = ({
           overflow: 'visible',
         }}
       >
-        {/* 顶部视窗垂直位置拖动手柄 */}
-        {!isSquare && (
+        {/* 顶部视窗垂直位置拖动手柄（仅在手动开启视窗模式时显示，满屏时隐藏防误触） */}
+        {!isSquare && duetWindowH < canvasH && (
           <div
             className={isDraggingDuetY ? 'pv-hover-ctrl pv-show' : 'pv-hover-ctrl'}
             onPointerDown={handleDuetYPointerDown}
@@ -893,8 +893,8 @@ export const DuetStage: React.FC<DuetStageProps> = ({
         </div>
       </div>
 
-      {/* 对播视窗上下边线自由拖拽条（位于顶层 zIndex: 54，不被覆层选框遮挡） */}
-      {showGuides && !isSquare && (
+      {/* 对播视窗上下边线自由拖拽条（仅在视窗模式开启时显示，满屏时隐藏防误触拉出留白） */}
+      {showGuides && !isSquare && duetWindowH < canvasH && (
         <>
           <div
             onPointerDown={handleDuetTopPointerDown}

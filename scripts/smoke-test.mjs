@@ -214,6 +214,8 @@ try {
     await expectOk('/fonts/fonts.css', 'Bundled fonts CSS');
   }
   await expectOk('/stickers/whatsapp-classic.png', 'Bundled sticker PNG');
+  await expectOk('/models/gender-detector/genderage.onnx', 'Bundled gender ONNX model');
+  await expectOk('/api/media-gender', 'Media gender cache GET');
 
   const initialCheck = await (await expectOk('/api/settings/check', 'Initial settings check')).json();
   if (initialCheck.ok) {
@@ -292,7 +294,7 @@ try {
   tab.rows[0].longVideo = mainVideo;
   tab.rows[0].shortLoop = subVideo;
   tab.rows[0].presetId = firstPreset.id;
-  tab.rows[0].texts = { title: 'Split Studio v1.1.0 Test' };
+  tab.rows[0].texts = { title: 'Split Studio v1.1.1 Test' };
   tab.rows[0].exportName = 'smoke_output';
   defaultProj.outputDir = outDir;
 

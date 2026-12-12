@@ -1,4 +1,4 @@
-import { focusXForPoint, focusYForPoint } from './layout.js';
+import { computeCover, focusXForPoint, focusYForPoint } from './layout.js';
 
 export type FaceFramingPreset = 'closeup' | 'extreme' | 'medium';
 
@@ -109,6 +109,10 @@ export function mapCropBoxToSource(crop: RectBox, localBox: FaceBox): FaceBox {
 export const FACE_Y_RATIO_MIN = 0.32;
 export const FACE_Y_RATIO_MAX = 0.70;
 export const DEFAULT_FACE_Y_RATIO = 0.50;
+/** BlazeFace 仅框选眉毛到下巴，真实额头与头发在 box.y 上方通常占脸高的 38% */
+export const FACE_HEAD_TOP_EXTRA_RATIO = 0.38;
+/** 下巴下方安全留白比例 */
+export const FACE_CHIN_BOTTOM_EXTRA_RATIO = 0.08;
 
 /**
  * 计算标题卡等覆层在视频窗口顶部 / 底部造成的遮挡像素（仅统计横向覆盖窗口 >= 25% 宽度的覆层），
@@ -222,6 +226,20 @@ function medianNum(values: number[]): number {
     : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+export interface WeightedFaceSample {
+  box: FaceBox;
+  weight: number;
+}
+
+export interface FaceFramingVerification {
+  ok: boolean;
+  visRatioX: number;
+  visRatioY: number;
+  headClipped: boolean;
+  chinClipped: boolean;
+  screenBox: { left: number; top: number; right: number; bottom: number };
+}
+
 /** 对多帧采样检测到的人脸框取各维度中位数，剔除偶发低头/遮脸离群帧 */
 export function medianFaceBox(boxes: FaceBox[]): FaceBox | null {
   const valid = (boxes || []).filter(
@@ -235,6 +253,152 @@ export function medianFaceBox(boxes: FaceBox[]): FaceBox | null {
     width: medianNum(valid.map((b) => b.width)),
     height: medianNum(valid.map((b) => b.height)),
     score: medianNum(valid.map((b) => b.score ?? 1)),
+  };
+}
+
+/**
+ * 首 / 中 / 尾多帧加权综合（默认首帧权重更高，例如首:中:尾 = 2:1:1；若首帧无脸则自动按其余有效帧聚合）：
+ * 1. 当样本 >= 3 帧时，先剔除面积或位置极端偏离的离群帧（防止过场路人/小脸误检拉偏构图）；
+ * 2. 按权重计算人脸中心与宽高；
+ * 3. 头顶防裁切保护：若其他有效帧的头顶位置明显更高，适度上移参考上沿，避免运动中切头。
+ */
+export function aggregateWeightedFaceBoxes(samples: WeightedFaceSample[]): FaceBox | null {
+  const valid = (samples || []).filter(
+    (s) =>
+      s &&
+      s.box &&
+      Number.isFinite(s.weight) &&
+      s.weight > 0 &&
+      Number.isFinite(s.box.width) &&
+      Number.isFinite(s.box.height) &&
+      s.box.width >= 8 &&
+      s.box.height >= 8
+  );
+  if (valid.length === 0) return null;
+  if (valid.length === 1) return { ...valid[0].box };
+
+  let inliers = valid;
+  if (valid.length >= 3) {
+    const sizes = valid.map((s) => Math.sqrt(s.box.width * s.box.height));
+    const medSize = medianNum(sizes);
+    const medCx = medianNum(valid.map((s) => s.box.x + s.box.width * 0.5));
+    const medCy = medianNum(valid.map((s) => s.box.y + s.box.height * 0.5));
+    const filtered = valid.filter((s, i) => {
+      const ratio = sizes[i] / Math.max(1, medSize);
+      if (ratio < 0.42 || ratio > 2.4) return false;
+      const cx = s.box.x + s.box.width * 0.5;
+      const cy = s.box.y + s.box.height * 0.5;
+      const dist = Math.hypot(cx - medCx, cy - medCy);
+      return dist <= Math.max(medSize * 2.4, 160);
+    });
+    if (filtered.length >= 2) {
+      inliers = filtered;
+    }
+  }
+
+  let sumW = 0;
+  let sumCx = 0;
+  let sumCy = 0;
+  let sumWidth = 0;
+  let sumHeight = 0;
+  let sumScore = 0;
+
+  for (const s of inliers) {
+    const w = s.weight;
+    sumW += w;
+    sumCx += (s.box.x + s.box.width * 0.5) * w;
+    sumCy += (s.box.y + s.box.height * 0.5) * w;
+    sumWidth += s.box.width * w;
+    sumHeight += s.box.height * w;
+    sumScore += (s.box.score ?? 1) * w;
+  }
+
+  const cx = sumCx / sumW;
+  const cy = sumCy / sumW;
+  const width = sumWidth / sumW;
+  const height = sumHeight / sumW;
+  const score = sumScore / sumW;
+
+  // 头顶保护：在多帧有效样本中，若某帧头顶更高，适度向更靠上的头顶偏移，避免抬头/机位轻晃时切头
+  const weightedTopY = cy - height * 0.5;
+  const minTopY = Math.min(...inliers.map((s) => s.box.y));
+  const topLift = Math.max(0, Math.min(height * 0.35, (weightedTopY - minTopY) * 0.65));
+  const finalTopY = Math.max(0, weightedTopY - topLift);
+
+  return {
+    x: cx - width * 0.5,
+    y: finalTopY,
+    width,
+    height,
+    score,
+  };
+}
+
+/**
+ * 终检判定：按与实际导出/预览完全一致的 computeCover 裁切公式，
+ * 验证套用 framing 后人脸（含额头安全区）是否真正落在目标画布窗口内、未被切头或跑出画布。
+ */
+export function verifyFaceFramingResult(
+  box: FaceBox,
+  src: { w: number; h: number },
+  slot: { w: number; h: number },
+  framing: ComputedFaceFraming,
+  options?: { safeTopPx?: number; safeBottomPx?: number }
+): FaceFramingVerification {
+  const srcW = Math.max(1, src.w);
+  const srcH = Math.max(1, src.h);
+  const slotW = Math.max(1, slot.w);
+  const slotH = Math.max(1, slot.h);
+  const { scaledW, scaledH, cropX, cropY } = computeCover({ w: srcW, h: srcH }, { w: slotW, h: slotH }, framing);
+  const sx = scaledW / srcW;
+  const sy = scaledH / srcH;
+
+  const left = box.x * sx - cropX;
+  const right = (box.x + box.width) * sx - cropX;
+  const top = box.y * sy - cropY;
+  const bottom = (box.y + box.height) * sy - cropY;
+  const faceW = Math.max(1, right - left);
+  const faceH = Math.max(1, bottom - top);
+
+  const safeTop = Math.max(0, Math.min(slotH * 0.45, options?.safeTopPx ?? 0));
+  const safeBottom = Math.max(0, Math.min(slotH * 0.45, options?.safeBottomPx ?? 0));
+  const visLeft = Math.max(0, left);
+  const visRight = Math.min(slotW, right);
+  const visTop = Math.max(0, top);
+  const visBottom = Math.min(slotH, bottom);
+
+  const visRatioX = Math.max(0, visRight - visLeft) / faceW;
+  const visRatioY = Math.max(0, visBottom - visTop) / faceH;
+
+  // 真实额头/发顶安全裕量：BlazeFace 框只含眉毛到下巴，发顶在 box.y 上方约 38% 脸高
+  const headTopSrcY = Math.max(0, box.y - box.height * FACE_HEAD_TOP_EXTRA_RATIO);
+  const headTop = headTopSrcY * sy - cropY;
+  // 严格以 safeTop（含顶部标题/邀约卡/横条遮挡）为红线，绝不允许切头或顶进卡片下方
+  const headClipped =
+    top < safeTop - Math.max(2, faceH * 0.02) ||
+    headTop < safeTop - Math.max(3, faceH * 0.03);
+  const chinClipped = bottom > slotH - safeBottom + Math.max(6, faceH * 0.1);
+
+  // 若启用了标题/卡片避让，检查被卡片压住的情况（可见区占比至少 65%）
+  const safeVisBottom = Math.min(slotH - safeBottom, bottom);
+  const safeVisTop = Math.max(safeTop, top);
+  const safeVisRatioY =
+    safeTop > 0 || safeBottom > 0 ? Math.max(0, safeVisBottom - safeVisTop) / faceH : visRatioY;
+
+  const ok =
+    visRatioX >= 0.72 &&
+    visRatioY >= 0.72 &&
+    safeVisRatioY >= 0.65 &&
+    !headClipped &&
+    !chinClipped;
+
+  return {
+    ok,
+    visRatioX,
+    visRatioY,
+    headClipped,
+    chinClipped,
+    screenBox: { left, top, right, bottom },
   };
 }
 
@@ -297,13 +461,20 @@ export function computeFaceFraming(
   const safeBottom = Math.max(0, Math.min(slotH * 0.45, options?.safeBottomPx ?? 0));
   const visibleH = Math.max(slotH * 0.4, slotH - safeTop - safeBottom);
 
+  const headTopSrcY = Math.max(0, box.y - box.height * FACE_HEAD_TOP_EXTRA_RATIO);
+  const chinBotSrcY = Math.min(srcH, box.y + box.height * (1 + FACE_CHIN_BOTTOM_EXTRA_RATIO));
+  const fullHeadSpanH = Math.max(box.height, chinBotSrcY - headTopSrcY);
+  const maxHeadFillRatio = (options?.preset || 'closeup') === 'extreme' ? 0.92 : 0.86;
+  const headSafeScale = (visibleH * maxHeadFillRatio) / Math.max(1, fullHeadSpanH);
+
   const baseScale = Math.max(slotW / srcW, slotH / srcH);
   const reqScale = Math.min(
     (slotW * targetFill) / Math.max(1, box.width),
-    (visibleH * targetFill) / Math.max(1, box.height)
+    (visibleH * targetFill) / Math.max(1, box.height),
+    headSafeScale
   );
   const rawZoom = reqScale / Math.max(1e-6, baseScale);
-  const zoom = adjustZoom
+  let zoom = adjustZoom
     ? Math.round(Math.max(1, Math.min(maxZoom, rawZoom)) * 100) / 100
     : Math.round(curZ * 100) / 100;
 
@@ -313,12 +484,63 @@ export function computeFaceFraming(
   // 将目标纵向比例映射到扣除遮挡后的真实可见区
   const effectiveYRatio = Math.max(0.15, Math.min(0.85, (safeTop + visibleH * targetYRatio) / slotH));
 
-  const focusX = adjustX
-    ? focusXForPoint(faceCenterX, { w: srcW, h: srcH }, { w: slotW, h: slotH }, zoom, 0.5)
-    : Math.round(Math.max(0, Math.min(100, curX)) * 10) / 10;
-  const focusY = adjustY
-    ? focusYForPoint(faceCenterY, { w: srcW, h: srcH }, { w: slotW, h: slotH }, zoom, effectiveYRatio)
-    : Math.round(Math.max(0, Math.min(100, curY)) * 10) / 10;
+  const solveXY = (z: number) => {
+    let fx = adjustX
+      ? focusXForPoint(faceCenterX, { w: srcW, h: srcH }, { w: slotW, h: slotH }, z, 0.5)
+      : Math.round(Math.max(0, Math.min(100, curX)) * 10) / 10;
+    let fy = adjustY
+      ? focusYForPoint(faceCenterY, { w: srcW, h: srcH }, { w: slotW, h: slotH }, z, effectiveYRatio)
+      : Math.round(Math.max(0, Math.min(100, curY)) * 10) / 10;
+
+    // 优先在不缩小 zoom 的前提下，仅微调 focusY 将发顶/下巴拉回安全可见区
+    const check = verifyFaceFramingResult(
+      box,
+      { w: srcW, h: srcH },
+      { w: slotW, h: slotH },
+      { focusX: fx, focusY: fy, zoom: z },
+      { safeTopPx: safeTop, safeBottomPx: safeBottom }
+    );
+    if (!check.ok && adjustY) {
+      if (check.headClipped) {
+        const headPadPx = Math.max(6, Math.round(visibleH * 0.03));
+        const safeTopRatio = Math.min(0.48, (safeTop + headPadPx) / slotH);
+        fy = focusYForPoint(headTopSrcY, { w: srcW, h: srcH }, { w: slotW, h: slotH }, z, safeTopRatio);
+      } else if (check.chinClipped) {
+        const chinPadPx = Math.max(6, Math.round(visibleH * 0.03));
+        const safeBotRatio = Math.max(0.52, (slotH - safeBottom - chinPadPx) / slotH);
+        fy = focusYForPoint(chinBotSrcY, { w: srcW, h: srcH }, { w: slotW, h: slotH }, z, safeBotRatio);
+      }
+    }
+    return { focusX: fx, focusY: fy };
+  };
+
+  let { focusX, focusY } = solveXY(zoom);
+  let finalCheck = verifyFaceFramingResult(
+    box,
+    { w: srcW, h: srcH },
+    { w: slotW, h: slotH },
+    { focusX, focusY, zoom },
+    { safeTopPx: safeTop, safeBottomPx: safeBottom }
+  );
+
+  // 若单靠调 focusY 仍然切头或切下巴（例如放大过头或顶部有卡片遮挡），在同时允许调 Y 与缩放时自动逐步回退 zoom 直到整颗头安全落入可见区
+  if (!finalCheck.ok && adjustZoom && adjustY && zoom > 1) {
+    for (let step = 0; step < 12 && !finalCheck.ok && zoom > 1; step++) {
+      const nextZoom = Math.max(1, Math.round(zoom * 0.9 * 100) / 100);
+      if (nextZoom >= zoom) break;
+      zoom = nextZoom;
+      const solved = solveXY(zoom);
+      focusX = solved.focusX;
+      focusY = solved.focusY;
+      finalCheck = verifyFaceFramingResult(
+        box,
+        { w: srcW, h: srcH },
+        { w: slotW, h: slotH },
+        { focusX, focusY, zoom },
+        { safeTopPx: safeTop, safeBottomPx: safeBottom }
+      );
+    }
+  }
 
   return { focusX, focusY, zoom };
 }

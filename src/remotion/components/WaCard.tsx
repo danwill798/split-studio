@@ -10,6 +10,7 @@ import {
   WA_PILL_THEMES,
 } from '../../shared/wa-card';
 import { buildFeatherMask, gradientToCss } from '../../shared/text-layer';
+import { isSingleWeightFontFamily, resolveEffectiveFontWeight } from '../../shared/fonts';
 import { compileRichTextToHtml, stripRichTextTags } from './TextCard';
 
 /**
@@ -473,7 +474,8 @@ function textWidth(lines: string[], weight: number, size: number, family: string
   }
   if (!measureCtx) return 0;
   const fam = family.includes(',') ? family : `"${family}", sans-serif`;
-  measureCtx.font = `${weight} ${size}px ${fam}`;
+  const effectiveWeight = resolveEffectiveFontWeight(family, weight);
+  measureCtx.font = `${effectiveWeight} ${size}px ${fam}`;
   return lines.reduce((m, line) => {
     const plain = stripRichTextTags(line);
     return Math.max(m, measureCtx!.measureText(plain).width + Math.max(0, plain.length - 1) * letterSpacing);
@@ -687,23 +689,27 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
         : body,
     [body, isDarkCardBase]
   );
+  const singleWeightFont = isSingleWeightFontFamily(family);
+  const effectiveTextWeight = resolveEffectiveFontWeight(family, layer.textWeight);
+  const effectivePhoneWeight = resolveEffectiveFontWeight(family, layer.phoneWeight);
+
   const hasTextStroke = Boolean(textStrokeCss);
   const hasPhoneStroke = Boolean(phoneStrokeCss);
   const bodyHtml = useMemo(
-    () => (hasBody ? compileRichTextToHtml(adaptedBody, { baseWeight: layer.textWeight, hasTextStroke }) : ''),
-    [adaptedBody, hasBody, layer.textWeight, hasTextStroke]
+    () => (hasBody ? compileRichTextToHtml(adaptedBody, { baseWeight: effectiveTextWeight, hasTextStroke }) : ''),
+    [adaptedBody, hasBody, effectiveTextWeight, hasTextStroke]
   );
   const { topText, bottomText } = useMemo(
     () => (isSandwich ? splitSandwichText(adaptedBody) : { topText: '', bottomText: '' }),
     [adaptedBody, isSandwich]
   );
   const topHtml = useMemo(
-    () => (topText ? compileRichTextToHtml(topText, { baseWeight: layer.textWeight, hasTextStroke }) : ''),
-    [topText, layer.textWeight, hasTextStroke]
+    () => (topText ? compileRichTextToHtml(topText, { baseWeight: effectiveTextWeight, hasTextStroke }) : ''),
+    [topText, effectiveTextWeight, hasTextStroke]
   );
   const bottomHtml = useMemo(
-    () => (bottomText ? compileRichTextToHtml(bottomText, { baseWeight: layer.textWeight, hasTextStroke }) : ''),
-    [bottomText, layer.textWeight, hasTextStroke]
+    () => (bottomText ? compileRichTextToHtml(bottomText, { baseWeight: effectiveTextWeight, hasTextStroke }) : ''),
+    [bottomText, effectiveTextWeight, hasTextStroke]
   );
 
   const renderRichBlock = (html: string, color: string) => {
@@ -716,7 +722,8 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
           color,
           fontFamily: family,
           fontSize: `${fit.textSize}px`,
-          fontWeight: layer.textWeight,
+          fontWeight: effectiveTextWeight,
+          fontSynthesis: singleWeightFont ? 'style' : undefined,
           lineHeight: layer.textLineHeight,
           whiteSpace: 'pre-line',
           textAlign: contentAlign,
@@ -754,7 +761,8 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
           style={{
             color,
             fontSize: `${fit.phoneSize}px`,
-            fontWeight: layer.phoneWeight,
+            fontWeight: effectivePhoneWeight,
+            fontSynthesis: singleWeightFont ? 'style' : undefined,
             fontFamily: family,
             letterSpacing: phoneLs,
             whiteSpace: 'nowrap',
@@ -765,7 +773,7 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
           }}
           dangerouslySetInnerHTML={{
             __html: compileRichTextToHtml(num, {
-              baseWeight: layer.phoneWeight,
+              baseWeight: effectivePhoneWeight,
               hasTextStroke: hasPhoneStroke,
             }),
           }}

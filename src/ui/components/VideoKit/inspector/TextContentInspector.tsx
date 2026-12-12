@@ -2,7 +2,7 @@ import React, { useState } from 'react';
 import { nanoid } from 'nanoid';
 import { Plus, Search, Trash2 } from 'lucide-react';
 import { TextCardLayer, TextShadowSpec } from '../../../../shared/types.js';
-import { ALL_FONTS } from '../../../../shared/fonts.js';
+import { ALL_FONTS, isSingleWeightFontFamily } from '../../../../shared/fonts.js';
 import { FontPickerModal } from '../FontPickerModal.js';
 import { RichTextEditor } from '../RichTextEditor.js';
 import { shortColorLabel } from '../../layer-editor/editScope.js';
@@ -286,6 +286,9 @@ export const TextContentInspector: React.FC<TextContentInspectorProps> = ({
             onChange={(w) => onUpdate({ font: { ...font, weight: Number(w) } })}
           />
         </IxRow>
+        {isSingleWeightFontFamily(font.family) && (
+          <IxNote>该字体为原生单字重，已自动以清晰原生字重渲染，避免浏览器伪粗体发糊粘连。</IxNote>
+        )}
 
         <IxRow label="样式">
           <IxButton

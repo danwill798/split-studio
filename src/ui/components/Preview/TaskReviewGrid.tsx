@@ -19,6 +19,7 @@ import { isMediaImage, resolveRow } from '../../../shared/resolve.js';
 import { cleanTitleFromFilename } from '../../../shared/naming.js';
 import { getEnhanceCssFilter } from '../../../shared/video-enhance.js';
 import { getLayerContentZIndex, isVideoMediaPath } from '../../../shared/media-layer.js';
+import { countMainVideoUsage, normalizeMediaPathKey } from '../../../shared/main-video-selection.js';
 import {
   CanvasRatio,
   GridNode,
@@ -260,8 +261,10 @@ interface ReviewCardProps {
   isSelected: boolean;
   isVisibleAndActive: boolean;
   isNearViewport: boolean;
+  sameMainCount: number;
   onSelect: (rowId: string) => void;
   onToggleCheck: (rowId: string, shiftKey: boolean, ctrlKey: boolean) => void;
+  onSelectSameMainVideo: (longVideoPath: string, addMode: boolean) => void;
   onEnterEdit: (rowId: string, time: number) => void;
   onShuffleSub: (rowId: string) => void;
 }
@@ -286,8 +289,10 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
     isSelected,
     isVisibleAndActive,
     isNearViewport,
+    sameMainCount,
     onSelect,
     onToggleCheck,
+    onSelectSameMainVideo,
     onEnterEdit,
     onShuffleSub,
   }) => {
@@ -641,7 +646,7 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
               })}
 
               {/* AI 水印 */}
-              <WatermarkOverlay watermarks={watermarks} scale={stageScale} />
+              <WatermarkOverlay watermarks={watermarks} width={canvasW} height={canvasH} scale={stageScale} />
             </div>
           ) : (
             <div style={{ color: '#475569', fontSize: 11 }}>加载预览中...</div>
@@ -744,6 +749,35 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
               {ratioText} · {estDur > 0 ? `${Math.round(estDur)}s` : '--'}
             </span>
           </div>
+
+          {/* 仅当本表有 ≥2 条共用同一主视频时，左下角显示极简角标：点击一键勾选同主视频任务 */}
+          {sameMainCount >= 2 && row.longVideo && (
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onSelectSameMainVideo(row.longVideo, Boolean(e.ctrlKey || e.metaKey || e.shiftKey));
+              }}
+              style={{
+                position: 'absolute',
+                left: 6,
+                bottom: 6,
+                zIndex: 40,
+                background: 'rgba(9, 13, 28, 0.82)',
+                border: '1px solid rgba(56, 189, 248, 0.42)',
+                color: '#7dd3fc',
+                fontSize: 9.5,
+                fontWeight: 700,
+                padding: '1px 6px',
+                borderRadius: 4,
+                cursor: 'pointer',
+                lineHeight: 1.4,
+              }}
+              title={`本表有 ${sameMainCount} 条任务共用此主视频；点击一键勾选这 ${sameMainCount} 条（按住 Ctrl/Shift 追加勾选）`}
+            >
+              同主×{sameMainCount}
+            </button>
+          )}
         </div>
 
         {/* 2. 底部标题信息与快捷操作区 */}
@@ -819,21 +853,31 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                 <Layers size={9} />
                 {layerCount}
               </span>
-              {row.aiFraming?.long === 'noface' && (
+              {(row.aiFraming?.long === 'noface' || row.aiFraming?.long === 'outofbounds') && (
                 <span
                   style={{
                     fontSize: 9.5,
                     padding: '1px 5px',
                     borderRadius: 3,
-                    background: 'rgba(239, 68, 68, 0.14)',
-                    border: '1px solid rgba(239, 68, 68, 0.35)',
-                    color: '#fca5a5',
+                    background:
+                      row.aiFraming.long === 'outofbounds'
+                        ? 'rgba(245, 158, 11, 0.16)'
+                        : 'rgba(239, 68, 68, 0.14)',
+                    border:
+                      row.aiFraming.long === 'outofbounds'
+                        ? '1px solid rgba(245, 158, 11, 0.42)'
+                        : '1px solid rgba(239, 68, 68, 0.35)',
+                    color: row.aiFraming.long === 'outofbounds' ? '#fcd34d' : '#fca5a5',
                     whiteSpace: 'nowrap',
                     flexShrink: 0,
                   }}
-                  title="上次 AI 追脸未在主视频中识别到人脸，保持原取景未改动；可再次点击批量追脸或点精修微调"
+                  title={
+                    row.aiFraming.long === 'outofbounds'
+                      ? 'AI 追脸终检发现人脸仍可能切头或偏出画布（例如锁定了缩放或构图受限），建议进精修微调或允许缩放后重试'
+                      : '上次 AI 追脸未在主视频中识别到人脸，保持原取景未改动；可再次点击批量追脸或点精修微调'
+                  }
                 >
-                  主未检出脸
+                  {row.aiFraming.long === 'outofbounds' ? '主越界' : '主未检出脸'}
                 </span>
               )}
             </div>
@@ -1001,6 +1045,17 @@ export const TaskReviewGrid: React.FC<TaskReviewGridProps> = ({ isVisible = true
   );
   const [reviewPinEnd, setReviewPinEnd] = useState<boolean>(initialSession?.reviewPinEnd || false);
   const [punctTip, setPunctTip] = useState('');
+  const [mainSelectTip, setMainSelectTip] = useState('');
+
+  const mainVideoCountMap = useMemo(() => countMainVideoUsage(rows), [rows]);
+
+  const handleSelectSameMainVideo = useCallback((longVideoPath: string, addMode: boolean) => {
+    const count = useStore.getState().selectRowsByMainVideo(longVideoPath, addMode ? 'add' : 'toggle');
+    if (count > 0) {
+      setMainSelectTip(`已同步勾选本表同主视频 ${count} 条任务`);
+      window.setTimeout(() => setMainSelectTip(''), 2600);
+    }
+  }, []);
 
   const scrollContainerRef = useRef<HTMLDivElement | null>(null);
   const gridWrapperRef = useRef<HTMLDivElement | null>(null);
@@ -1883,8 +1938,12 @@ export const TaskReviewGrid: React.FC<TaskReviewGridProps> = ({ isVisible = true
                   isSelected={selectedSet.has(row.id)}
                   isVisibleAndActive={isVisible}
                   isNearViewport={cardNear}
+                  sameMainCount={
+                    row.longVideo ? mainVideoCountMap.get(normalizeMediaPathKey(row.longVideo)) || 0 : 0
+                  }
                   onSelect={handleSelectCard}
                   onToggleCheck={handleToggleCheck}
+                  onSelectSameMainVideo={handleSelectSameMainVideo}
                   onEnterEdit={handleEnterEdit}
                   onShuffleSub={handleShuffleSub}
                 />
@@ -1911,10 +1970,16 @@ export const TaskReviewGrid: React.FC<TaskReviewGridProps> = ({ isVisible = true
         }}
       >
         <span>
-          {filteredItems.length > 0
-            ? `显示第 ${startIndex + 1}–${endIndex} 项 / 共 ${filteredItems.length} 项`
-            : `共 0 / ${rows.length} 项`}{' '}
-          · 静态帧池低耗渲染 · 切换精修再返回会保留页码与滚动位置
+          {mainSelectTip ? (
+            <strong style={{ color: '#7dd3fc' }}>{mainSelectTip}</strong>
+          ) : (
+            <>
+              {filteredItems.length > 0
+                ? `显示第 ${startIndex + 1}–${endIndex} 项 / 共 ${filteredItems.length} 项`
+                : `共 0 / ${rows.length} 项`}{' '}
+              · 静态帧池低耗渲染 · 切换精修再返回会保留页码与滚动位置
+            </>
+          )}
         </span>
 
         {totalPages > 1 ? (

@@ -168,8 +168,8 @@ export interface Row {
   splitFeather?: number | null; // 本行中缝羽化过渡高度（像素 0~240，0=硬切），null/缺省 = 跟随默认
   customLayers?: Layer[]; // 任务专属独立覆层（若定义则优先于预设）
   aiFraming?: {
-    long?: 'ok' | 'noface';
-    short?: 'ok' | 'noface';
+    long?: 'ok' | 'noface' | 'outofbounds';
+    short?: 'ok' | 'noface' | 'outofbounds';
   };
 }
 
@@ -316,10 +316,23 @@ export interface PhoneGroupPreset {
   updatedAt?: string;
 }
 
+export type MediaGender = 'male' | 'female' | 'unknown';
+
+export interface MediaGenderEntry {
+  gender: MediaGender;
+  confidence: number;
+  source: 'ai' | 'manual';
+  mtimeMs?: number;
+  size?: number;
+  updatedAt: string;
+}
+
 export interface TabRandomAssignConfig {
   subPoolMode?: 'unified' | 'perSlot';
   fillMode?: 'overwrite' | 'fillEmptyOnly';
   clearUnusedSlots?: boolean;
+  /** 仅限恰好 2 个副视频（三分屏 / 1:1左2右1 等）同性别配对（两男或两女）；4分屏及以上可自由男女混搭 */
+  sameGenderPairing?: boolean;
   batchTrimMode?: 'none' | 'skip2' | 'first5' | 'custom';
   batchTrimStart?: number;
   batchTrimEnd?: number | null;

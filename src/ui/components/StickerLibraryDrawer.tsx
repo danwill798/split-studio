@@ -56,6 +56,7 @@ const ICONIFY_PREFIX_FILTERS = [
 
 const BUILTIN_CATEGORIES = [
   { key: 'all', label: '全部' },
+  { key: 'christmas', label: '🎄 圣诞信仰' },
   { key: 'arrow', label: '🏹 动态与3D箭头' },
   { key: 'alert', label: '🚨 爆闪警示' },
   { key: 'reaction', label: '❤️ 互动点赞' },

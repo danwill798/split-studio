@@ -73,11 +73,27 @@ function isTrimmedLoop(l: { path?: string; info?: { isImage?: boolean } | null; 
   return (l.trimStart !== null && l.trimStart !== undefined) || (l.trimEnd !== null && l.trimEnd !== undefined);
 }
 
+/** 源尺寸已等于目标缩放尺寸时跳过无意义的软件 scale，省去每帧 CPU 重采样 */
+function optScaleSeg(
+  scaledW: number,
+  scaledH: number,
+  srcW?: number | null,
+  srcH?: number | null,
+  flags = 'bicubic'
+): string {
+  if (srcW && srcH && scaledW === srcW && scaledH === srcH) return '';
+  return `,scale=${scaledW}:${scaledH}:flags=${flags}`;
+}
+
 export interface FfmpegBuildOptions {
   encoder: 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';
   quality?: VideoQualityPreset;
   stillPaths?: Record<string, string>; // layerId -> 生成好的透明 PNG 路径
-  watermarkPath?: string; // 预渲染的 1080x1920 透明水印 PNG 路径
+  /** 可选：静态卡片 PNG 紧致裁剪包围盒，大幅缩小 overlay 逐帧混合面积 */
+  stillCrops?: Record<string, { x: number; y: number; w: number; h: number }>;
+  watermarkPath?: string; // 预渲染的透明水印 PNG 路径
+  /** 可选：水印 PNG 紧致裁剪包围盒 */
+  watermarkCrop?: { x: number; y: number; w: number; h: number } | null;
   threads?: number;
   inputThreads?: number; // 每路输入解码线程数（默认 1，彻底避免 Windows pthreads 版 FFmpeg H.264/PNG 帧级多线程解码 0xC0000005 崩溃）
   filterThreads?: number;
@@ -285,7 +301,8 @@ export function buildFfmpegArgs(
     shortLoopDurSec < loopPlaySec;
   if (loopNeeded && spec.short.loop.path) {
     if (isShortLoopImage) {
-      inputs.push('-loop', '1', '-framerate', '30', '-t', String(T), '-i', spec.short.loop.path);
+      // 静态图副素材只解码 1 帧，在滤镜中单次 scale/crop 后再内存 loop，彻底避免整条视频逐帧重复缩放数千次
+      inputs.push('-i', spec.short.loop.path);
     } else if (useInMemShortLoop || isShortLoopPingPong) {
       inputs.push('-i', spec.short.loop.path);
     } else {
@@ -306,7 +323,7 @@ export function buildFfmpegArgs(
       const isEcImg = isImagePath(ec.path) || Boolean(ec.info?.isImage);
       const isEcPingPong = shouldPingPong(ec) && !((ec.volume ?? 0) > 0 && ec.info?.hasAudio);
       if (isEcImg) {
-        inputs.push('-loop', '1', '-framerate', '30', '-t', String(T), '-i', ec.path);
+        inputs.push('-i', ec.path);
       } else if (isEcPingPong) {
         inputs.push('-i', ec.path);
       } else {
@@ -347,7 +364,8 @@ export function buildFfmpegArgs(
     rightLoopDurSec < T;
   if ((spec.layout === 'split3' || spec.layout === 'grid') && spec.shortRight?.loop?.path) {
     if (isRightLoopImage) {
-      inputs.push('-loop', '1', '-framerate', '30', '-t', String(T), '-i', spec.shortRight.loop.path);
+      // 静态图副素材只解码 1 帧，在滤镜中单次 scale/crop 后再内存 loop
+      inputs.push('-i', spec.shortRight.loop.path);
     } else if (useInMemRightLoop || isRightPingPongInput) {
       inputs.push('-i', spec.shortRight.loop.path);
     } else {
@@ -378,7 +396,7 @@ export function buildFfmpegArgs(
           exDurSec <= 15 &&
           exDurSec < T;
         if (isExImg) {
-          inputs.push('-loop', '1', '-framerate', '30', '-t', String(T), '-i', item.loop.path);
+          inputs.push('-i', item.loop.path);
         } else if (useInMemExLoop || isExPingPongInput) {
           inputs.push('-i', item.loop.path);
         } else {
@@ -505,7 +523,7 @@ export function buildFfmpegArgs(
       const longTail = buildLongTimingTail(alwaysTrim);
       const src = customInputLabel || `[${idxLong}:v]`;
       filterChains.push(
-        `${src}fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${lH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}${outLabel}`
+        `${src}fps=30${optScaleSeg(lt.scaledW, lt.scaledH, spec.long.info?.width, spec.long.info?.height)},crop=${lW}:${lH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}${outLabel}`
       );
       return;
     }
@@ -591,7 +609,7 @@ export function buildFfmpegArgs(
         tail = `trim=start=${Number(cs.toFixed(3))}:end=${Number(safeEnd.toFixed(3))},setpts=PTS-STARTPTS,tpad=stop_mode=clone:stop_duration=1.5,trim=duration=${Number(targetDur.toFixed(3))},setpts=PTS-STARTPTS`;
       }
       filterChains.push(
-        `[${c.inputIdx}:v]fps=30,scale=${ct.scaledW}:${ct.scaledH}:flags=bicubic,crop=${lW}:${lH}:${ct.cropX}:${ct.cropY},setsar=1,format=yuv420p${longEnhanceStr},${tail}${segLabel}`
+        `[${c.inputIdx}:v]fps=30${optScaleSeg(ct.scaledW, ct.scaledH, c.info?.width, c.info?.height)},crop=${lW}:${lH}:${ct.cropX}:${ct.cropY},setsar=1,format=yuv420p${longEnhanceStr},${tail}${segLabel}`
       );
     };
 
@@ -855,7 +873,7 @@ export function buildFfmpegArgs(
 
         let loopFilter: string;
         if (isLoopImg) {
-          loopFilter = `trim=duration=${loopDur},setpts=PTS-STARTPTS`;
+          loopFilter = `loop=loop=-1:size=1:start=0,settb=1/${FPS},setpts=N,trim=duration=${loopDur},setpts=PTS-STARTPTS`;
         } else if (shouldPingPong(loopSpec) || isLoopTrimmed) {
           const r = loopRange(loopSpec);
           loopFilter = loopVideoTail(`m${pingPongId++}`, r.start, r.end, loopDur, shouldPingPong(loopSpec));
@@ -866,8 +884,11 @@ export function buildFfmpegArgs(
           loopFilter = `trim=duration=${loopDur},setpts=PTS-STARTPTS`;
         }
         const inputVp = customLoopLabel || `[${idxLoop}:v]`;
+        const vpFpsPrefix = isLoopImg ? '' : 'fps=30,';
+        const vpScaleSeg = optScaleSeg(pt.scaledW, pt.scaledH, spec.short.loop.info?.width, spec.short.loop.info?.height);
+        const vpLead = vpFpsPrefix ? `${vpFpsPrefix}${vpScaleSeg ? vpScaleSeg.slice(1) + ',' : ''}` : (vpScaleSeg ? `${vpScaleSeg.slice(1)},` : '');
         filterChains.push(
-          `${inputVp}fps=30,scale=${pt.scaledW}:${pt.scaledH}:flags=bicubic,crop=${sW}:${sH}:${pt.cropX}:${pt.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${loopFilter}${lbl}`
+          `${inputVp}${vpLead}crop=${sW}:${sH}:${pt.cropX}:${pt.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${loopFilter}${lbl}`
         );
       } else {
         // 多片段拼接延续：第 1 段 (short.loop) + extraClipInputs
@@ -954,7 +975,7 @@ export function buildFfmpegArgs(
 
           let tail: string;
           if (isImg) {
-            tail = `trim=duration=${Number(targetDur.toFixed(3))},setpts=PTS-STARTPTS`;
+            tail = `loop=loop=-1:size=1:start=0,settb=1/${FPS},setpts=N,trim=duration=${Number(targetDur.toFixed(3))},setpts=PTS-STARTPTS`;
           } else if (needLoop && shouldPingPong({ ...c, trimStart: cs, trimEnd: ce })) {
             tail = loopVideoTail(`c${pingPongId++}`, cs, ce, targetDur, true);
           } else if (needLoop) {
@@ -965,8 +986,9 @@ export function buildFfmpegArgs(
           }
 
           const srcInput = c.inputLabel || `[${c.inputIdx}:v]`;
+          const clipFpsPrefix = isImg ? '' : 'fps=30,';
           filterChains.push(
-            `${srcInput}fps=30,scale=${ct.scaledW}:${ct.scaledH}:flags=bicubic,crop=${sW}:${sH}:${ct.cropX}:${ct.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${tail}${segLabel}`
+            `${srcInput}${clipFpsPrefix}scale=${ct.scaledW}:${ct.scaledH}:flags=bicubic,crop=${sW}:${sH}:${ct.cropX}:${ct.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${tail}${segLabel}`
           );
         };
 
@@ -1231,7 +1253,7 @@ export function buildFfmpegArgs(
         } else {
           filterChains.push(`[${idxLong}:v]split=2[vl_raw][vbg_raw]`);
           filterChains.push(
-            `[vl_raw]fps=30,scale=${lt.scaledW}:${lt.scaledH}:flags=bicubic,crop=${lW}:${windowH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
+            `[vl_raw]fps=30${optScaleSeg(lt.scaledW, lt.scaledH, spec.long.info?.width, spec.long.info?.height)},crop=${lW}:${windowH}:${lt.cropX}:${lt.cropY},setsar=1,format=yuv420p${longEnhanceStr}${longTail}[vl]`
           );
           appendShortVideoChain('[vr]', rW, windowH);
           filterChains.push(
@@ -1304,7 +1326,7 @@ export function buildFfmpegArgs(
             (rLoopSpec.trimEnd !== null && rLoopSpec.trimEnd !== undefined));
           let rLoopFilter: string;
           if (isRightImg) {
-            rLoopFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
+            rLoopFilter = `loop=loop=-1:size=1:start=0,settb=1/${FPS},setpts=N,trim=duration=${T},setpts=PTS-STARTPTS`;
           } else if (isRightPingPong || isRLoopTrimmed) {
             const r = loopRange(rLoopSpec);
             rLoopFilter = loopVideoTail(`r${pingPongId++}`, r.start, r.end, T, isRightPingPong);
@@ -1314,8 +1336,10 @@ export function buildFfmpegArgs(
           } else {
             rLoopFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
           }
+          const rScaleSeg = optScaleSeg(rt.scaledW, rt.scaledH, rLoopSpec.info?.width, rLoopSpec.info?.height);
+          const rLead = isRightImg ? (rScaleSeg ? `${rScaleSeg.slice(1)},` : '') : `fps=30${rScaleSeg},`;
           filterChains.push(
-            `[${idxLoopRight}:v]fps=30,scale=${rt.scaledW}:${rt.scaledH}:flags=bicubic,crop=${srW}:${srSlot.h}:${rt.cropX}:${rt.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${rLoopFilter}[vs_right]`
+            `[${idxLoopRight}:v]${rLead}crop=${srW}:${srSlot.h}:${rt.cropX}:${rt.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${rLoopFilter}[vs_right]`
           );
         } else {
           filterChains.push(`color=c=black:s=${srW}x${srSlot.h}:r=30:d=${T}[vs_right]`);
@@ -1341,7 +1365,7 @@ export function buildFfmpegArgs(
             (eLoop.trimEnd !== null && eLoop.trimEnd !== undefined));
           let eFilter: string;
           if (isEImg) {
-            eFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
+            eFilter = `loop=loop=-1:size=1:start=0,settb=1/${FPS},setpts=N,trim=duration=${T},setpts=PTS-STARTPTS`;
           } else if (isExPingPong || isETrimmed) {
             const r = loopRange(eLoop);
             eFilter = loopVideoTail(`e${pingPongId++}`, r.start, r.end, T, isExPingPong);
@@ -1352,8 +1376,10 @@ export function buildFfmpegArgs(
           } else {
             eFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
           }
+          const eScaleSeg = optScaleSeg(et.scaledW, et.scaledH, eLoop.info?.width, eLoop.info?.height);
+          const eLead = isEImg ? (eScaleSeg ? `${eScaleSeg.slice(1)},` : '') : `fps=30${eScaleSeg},`;
           filterChains.push(
-            `[${inputIdx}:v]fps=30,scale=${et.scaledW}:${et.scaledH}:flags=bicubic,crop=${exW}:${exH}:${et.cropX}:${et.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${eFilter}${vTag}`
+            `[${inputIdx}:v]${eLead}crop=${exW}:${exH}:${et.cropX}:${et.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${eFilter}${vTag}`
           );
         } else {
           filterChains.push(`color=c=black:s=${exW}x${exH}:r=30:d=${T}${vTag}`);
@@ -1425,7 +1451,7 @@ export function buildFfmpegArgs(
 
         let rLoopFilter: string;
         if (isRightImg) {
-          rLoopFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
+          rLoopFilter = `loop=loop=-1:size=1:start=0,settb=1/${FPS},setpts=N,trim=duration=${T},setpts=PTS-STARTPTS`;
         } else if (isRightPingPong || isRLoopTrimmed) {
           const r = loopRange(rLoopSpec);
           rLoopFilter = loopVideoTail(`r${pingPongId++}`, r.start, r.end, T, isRightPingPong);
@@ -1436,8 +1462,9 @@ export function buildFfmpegArgs(
           rLoopFilter = `trim=duration=${T},setpts=PTS-STARTPTS`;
         }
 
+        const srFpsPrefix = isRightImg ? '' : 'fps=30,';
         filterChains.push(
-          `[${idxLoopRight}:v]fps=30,scale=${rt.scaledW}:${rt.scaledH}:flags=bicubic,crop=${srW}:${srSlot.h}:${rt.cropX}:${rt.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${rLoopFilter}[vs_right]`
+          `[${idxLoopRight}:v]${srFpsPrefix}scale=${rt.scaledW}:${rt.scaledH}:flags=bicubic,crop=${srW}:${srSlot.h}:${rt.cropX}:${rt.cropY},setsar=1,format=yuv420p${shortEnhanceStr},${rLoopFilter}[vs_right]`
         );
       } else {
         // 保护：无右副视频输入时补黑底
@@ -1594,11 +1621,14 @@ export function buildFfmpegArgs(
     const end = Number(layer.end.toFixed(3));
     const opacity = Number((layer.opacity ?? 1).toFixed(2));
 
-    const isFullFrame = layer.type === 'textCard' || layer.type === 'waCard';
-    let posX = isFullFrame ? 0 : Math.round(layer.x);
-    let posY = isFullFrame ? 0 : Math.round(layer.y);
-    let mediaBoundW = Math.round(layer.w);
-    let mediaBoundH = Math.round(layer.h);
+    const isStillCard = layer.type === 'textCard' || layer.type === 'waCard';
+    const hasZoomAnim = layer.enterAnim === 'zoom' || layer.exitAnim === 'zoom';
+    const stillCrop = isStillCard && !hasZoomAnim ? options.stillCrops?.[layer.id] || null : null;
+    const isFullFrame = isStillCard && !stillCrop;
+    let posX = stillCrop ? stillCrop.x : isFullFrame ? 0 : Math.round(layer.x);
+    let posY = stillCrop ? stillCrop.y : isFullFrame ? 0 : Math.round(layer.y);
+    let mediaBoundW = stillCrop ? stillCrop.w : Math.round(layer.w);
+    let mediaBoundH = stillCrop ? stillCrop.h : Math.round(layer.h);
     if (layer.type === 'media' && layer.rotation && layer.rotation % 360 !== 0 && layer.w > 0 && layer.h > 0) {
       const w0 = Math.round(layer.w);
       const h0 = Math.round(layer.h);
@@ -1655,12 +1685,25 @@ export function buildFfmpegArgs(
         : Number(Math.min(T, end, Math.max(0.1, start + Math.max(0, animSpec.effectiveFadeIn) + 0.1)).toFixed(3));
 
     const extraFilters: string[] = [];
+    const isStaticMediaImg = layer.type === 'media' && isStaticImageMediaPath(layer.src || '');
+    const usePreLoopYuva =
+      (layer.type === 'textCard' || layer.type === 'waCard' || isStaticMediaImg) &&
+      !animSpec.scaleFilter;
     if (layer.type === 'textCard' || layer.type === 'waCard') {
+      // 将 RGBA → YUVA420P 色彩转换（及静态透明度缩放）提前到 loop 之前，整段视频仅对 1 帧转码一次，
+      // 彻底避免 FFmpeg overlay 对 6000+ 帧逐帧重复做 RGBA→YUVA 色彩转换
+      if (usePreLoopYuva) {
+        if (opacity < 1) {
+          extraFilters.push(`format=rgba,colorchannelmixer=aa=${opacity},format=yuva420p`);
+        } else {
+          extraFilters.push('format=yuva420p');
+        }
+      }
       // 预渲染静态卡片 PNG 必须在滤镜中 loop 循环并对齐时间基准，防止多线程 libavfilter 遇到单帧 EOF 发生空指针访问违规 (0xC0000005)
       extraFilters.push(`loop=loop=-1:size=1:start=0,setpts=N/30/TB,trim=duration=${activeDur}`);
     }
     if (layer.type === 'media') {
-      const isStaticImage = isStaticImageMediaPath(layer.src || '');
+      const isStaticImage = isStaticMediaImg;
       const isVideoOrGif = isVideoMediaPath(layer.src || '') || isGifMediaPath(layer.src || '');
       if (isVideoOrGif) {
         const clipPlayDur = Number(Math.max(0.1, end - start).toFixed(3));
@@ -1686,14 +1729,30 @@ export function buildFfmpegArgs(
         extraFilters.push('colorkey=0xffffff:0.18:0.08');
       }
       if (isStaticImage) {
+        // 静态贴纸（圣诞树/礼盒/表情条/边框等）同样把透明度与 RGBA→YUVA420P 提前到 loop 之前，仅对单帧执行 1 次
+        if (usePreLoopYuva) {
+          if (opacity < 1) {
+            extraFilters.push(`format=rgba,colorchannelmixer=aa=${opacity},format=yuva420p`);
+          } else {
+            extraFilters.push('format=yuva420p');
+          }
+        }
         // 静态图片贴纸素材（箭头、角标、号码图）严格应用 loop 保证帧流持续稳定，消除 EOF 崩溃隐患
         extraFilters.push(`loop=loop=-1:size=1:start=0,setpts=N/30/TB,trim=duration=${activeDur}`);
       }
     }
-    const fadeStr = fadeFilters.length > 0 ? `,${fadeFilters.join(',')}` : '';
+    const activeFadeFilters = usePreLoopYuva
+      ? fadeFilters.filter((f) => !f.startsWith('colorchannelmixer='))
+      : fadeFilters;
+    const fadeStr = activeFadeFilters.length > 0 ? `,${activeFadeFilters.join(',')}` : '';
     const animScaleStr = animSpec.scaleFilter ? `,${animSpec.scaleFilter}` : '';
-    const preFilters = extraFilters.length > 0 ? `${extraFilters.join(',')},` : '';
-    filterChains.push(`[${inputIdx}:v]${preFilters}format=rgba${fadeStr}${animScaleStr}${tag}`);
+    const preFilters = extraFilters.length > 0 ? `${extraFilters.join(',')}` : '';
+    if (usePreLoopYuva) {
+      filterChains.push(`[${inputIdx}:v]${preFilters}${fadeStr}${tag}`);
+    } else {
+      const preComma = preFilters ? `${preFilters},` : '';
+      filterChains.push(`[${inputIdx}:v]${preComma}format=rgba${fadeStr}${animScaleStr}${tag}`);
+    }
 
     // 若文字卡或邀约卡开启了磨砂模糊 (backdropBlur)，在 FFmpeg 滤镜链中对卡片矩形区域执行实时 crop + boxblur + overlay 磨砂打底
     const hasBackdropBlur =
@@ -1730,11 +1789,13 @@ export function buildFfmpegArgs(
     currentBase = nextBase;
   }
 
-  // 叠加全画幅水印 (1080x1920 透明 PNG 单帧直接传入 overlay，由 eof_action=repeat 在内存常驻复用尾帧，避免 loop=loop=-1 逐帧拷贝与转换 RGBA)
+  // 叠加水印（单帧先转为 yuva420p 常驻复用，若有紧致裁剪包围盒则仅混合水印实际区域，彻底消除逐帧全屏 RGBA 转换与混合开销）
   if (idxWatermark >= 0) {
     const nextBaseWm = `[b${++overlayStep}]`;
-    filterChains.push(`[${idxWatermark}:v]format=rgba[ov_wm]`);
-    filterChains.push(`${currentBase}[ov_wm]overlay=0:0:eof_action=repeat${nextBaseWm}`);
+    const wmX = options.watermarkCrop ? options.watermarkCrop.x : 0;
+    const wmY = options.watermarkCrop ? options.watermarkCrop.y : 0;
+    filterChains.push(`[${idxWatermark}:v]format=yuva420p[ov_wm]`);
+    filterChains.push(`${currentBase}[ov_wm]overlay=${wmX}:${wmY}:eof_action=repeat${nextBaseWm}`);
     currentBase = nextBaseWm;
   }
 
@@ -2135,21 +2196,18 @@ export function buildFfmpegArgs(
         '-pix_fmt', 'yuv420p'
       );
     } else if (quality === 'fast') {
+      // 极速跑量档：单遍 p2 硬件编码（关 multipass / lookahead / temporal-aq），速度提升 40%~70% 且多路并发显存占用大幅下降
       args.push(
         '-c:v', 'h264_nvenc',
-        '-preset', 'p4',
-        '-tune', 'hq',
+        '-preset', 'p2',
         '-rc', 'vbr',
-        '-cq', '21',
+        '-cq', '22',
         '-b:v', nvencBvArg,
         '-maxrate', maxRateArg,
         '-bufsize', bufSizeArg,
         '-g', '60',
-        '-rc-lookahead', '16',
-        '-multipass', 'qres',
         '-spatial-aq', '1',
-        '-temporal-aq', '1',
-        '-aq-strength', '6',
+        '-aq-strength', '5',
         '-profile:v', 'high',
         '-pix_fmt', 'yuv420p'
       );

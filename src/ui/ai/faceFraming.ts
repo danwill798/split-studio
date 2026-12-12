@@ -1,5 +1,6 @@
 import type { FaceDetector } from '@mediapipe/tasks-vision';
 import {
+  aggregateWeightedFaceBoxes,
   buildFaceSearchRois,
   ComputedFaceFraming,
   computeFaceFraming,
@@ -16,6 +17,8 @@ import {
   medianFaceBox,
   nudgeFaceFraming,
   RectBox,
+  verifyFaceFramingResult,
+  WeightedFaceSample,
 } from '../../shared/face-framing-math.js';
 import { isMediaImage, resolveRow } from '../../shared/resolve.js';
 import { Framing, MediaInfo, Preset, Project, Row } from '../../shared/types.js';
@@ -160,6 +163,27 @@ async function getFaceDetector(): Promise<FaceDetector> {
 }
 
 const mediaFaceCache = new Map<string, FaceDetectionResult>();
+
+export async function getSharedFaceDetector(): Promise<FaceDetector> {
+  return getFaceDetector();
+}
+
+export function detectFaceInSource(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  detector: FaceDetector
+): FaceBox | null {
+  return detectFaceInSourceWithFallback(source, srcW, srcH, detector);
+}
+
+export async function seekVideoElementTo(video: HTMLVideoElement, targetSec: number): Promise<boolean> {
+  return seekVideoFrame(video, targetSec);
+}
+
+export function toLocalMediaUrl(filePath: string): string {
+  return toMediaUrl(filePath);
+}
 
 export function clearFaceDetectionCache(): void {
   mediaFaceCache.clear();
@@ -361,36 +385,42 @@ async function detectFaceInVideoUrl(
     const segEnd =
       trimEnd && trimEnd > segStart + 0.15 ? Math.min(rawDur - 0.08, trimEnd) : Math.max(segStart + 0.1, rawDur - 0.08);
     const span = Math.max(0.1, segEnd - segStart);
-    const primarySamples =
+    // 首 / 中 / 尾三帧综合采样：默认首帧权重 2（50%），中帧与尾帧各 1（25%）
+    const primarySamples: Array<{ t: number; weight: number }> =
       span <= 0.6
-        ? [segStart + span * 0.5]
+        ? [{ t: segStart + span * 0.5, weight: 2 }]
         : [
-            segStart + Math.min(2, span * 0.08),
-            segStart + span * 0.35,
-            segStart + span * 0.72,
+            { t: segStart + Math.min(2, span * 0.08), weight: 2 },
+            { t: segStart + span * 0.5, weight: 1 },
+            { t: segStart + span * 0.88, weight: 1 },
           ];
 
-    const boxes: FaceBox[] = [];
-    for (const t of primarySamples) {
-      const ok = await seekVideoFrame(video, t);
+    const weighted: WeightedFaceSample[] = [];
+    for (const s of primarySamples) {
+      const ok = await seekVideoFrame(video, s.t);
       if (!ok) continue;
       const best = detectFaceInSourceWithFallback(video, srcW, srcH, detector);
-      if (best) boxes.push(best);
+      if (best) weighted.push({ box: best, weight: s.weight });
     }
 
-    // 兜底补采：若前 3 帧恰好都在低头/过场未检出，再补测 2 个时间点
-    if (boxes.length === 0 && span > 0.8) {
-      const backupSamples = [segStart + Math.min(0.4, span * 0.02), segStart + span * 0.52];
+    // 兜底补采：若首帧无脸或有效帧不足 2 帧，自动在 24% / 70%（及必要时 2%）补采，避免单帧偏颇或片头无脸漏检
+    if (weighted.length < 2 && span > 0.8) {
+      const backupSamples = [
+        segStart + span * 0.24,
+        segStart + span * 0.7,
+        segStart + Math.min(0.4, span * 0.02),
+      ];
       for (const t of backupSamples) {
+        if (weighted.length >= 2) break;
         const ok = await seekVideoFrame(video, t);
         if (!ok) continue;
         const best = detectFaceInSourceWithFallback(video, srcW, srcH, detector);
-        if (best) boxes.push(best);
+        if (best) weighted.push({ box: best, weight: 1 });
       }
     }
 
-    const med = medianFaceBox(boxes);
-    return med ? { hasFace: true, box: med, srcW, srcH } : { hasFace: false, srcW, srcH };
+    const merged = aggregateWeightedFaceBoxes(weighted);
+    return merged ? { hasFace: true, box: merged, srcW, srcH } : { hasFace: false, srcW, srcH };
   } finally {
     try {
       video.pause();
@@ -504,10 +534,21 @@ function resolveSlotGeometry(spec: ReturnType<typeof resolveRow>, target: FaceSl
   };
 }
 
-/** 提取当前任务中所有启用的标题文字卡矩形（供自动避让标题卡计算） */
+/** 提取当前任务中所有会遮挡人脸的横幅覆层（标题卡、常驻邀约卡及宽横条表情贴纸，自动排除全画布飘雪/散景/细金框） */
 function extractTitleOverlayRects(spec: ReturnType<typeof resolveRow>): RectBox[] {
+  const canvasW = spec.width || 1080;
+  const canvasH = spec.height || 1920;
   return (spec.layers || [])
-    .filter((l) => l.type === 'textCard' && l.enabled !== false && l.w > 0 && l.h > 0)
+    .filter((l) => {
+      if (l.enabled === false || l.w <= 0 || l.h <= 0) return false;
+      if (l.type === 'textCard' || l.type === 'waCard') return true;
+      if (l.type === 'media') {
+        const isFullCanvas = l.w >= canvasW * 0.85 && l.h >= canvasH * 0.85;
+        const isWideBanner = l.w >= canvasW * 0.55 && l.h <= canvasH * 0.22;
+        return !isFullCanvas && isWideBanner;
+      }
+      return false;
+    })
     .map((l) => ({ x: l.x, y: l.y, w: l.w, h: l.h }));
 }
 
@@ -540,7 +581,7 @@ export async function detectSlotFaceFraming(
   presets: Preset[],
   probeMap: Record<string, MediaInfo>,
   presetOrOpts?: FaceFramingPreset | FaceFramingRunOptions
-): Promise<{ ok: boolean; framing?: ComputedFaceFraming; status: 'ok' | 'noface' }> {
+): Promise<{ ok: boolean; framing?: ComputedFaceFraming; status: 'ok' | 'noface' | 'outofbounds' }> {
   const opts: FaceFramingRunOptions =
     typeof presetOrOpts === 'string' ? { preset: presetOrOpts } : (presetOrOpts || {});
   const activePreset = opts.preset || getSavedFaceFramingPreset();
@@ -601,12 +642,23 @@ export async function detectSlotFaceFraming(
       defaultFraming,
     }
   );
+  // 最终画布内判定：验证追脸结果套用后，人脸是否真正落在画布内且未切头
+  const verified = verifyFaceFramingResult(
+    det.box,
+    { w: srcW, h: srcH },
+    { w: geom.w, h: geom.h },
+    framing,
+    { safeTopPx: insets.top, safeBottomPx: insets.bottom }
+  );
+  if (!verified.ok) {
+    return { ok: false, framing, status: 'outofbounds' };
+  }
   return { ok: true, framing, status: 'ok' };
 }
 
 /**
  * 对一个任务的多个槽位依次追脸，返回可直接 updateRow 的补丁。
- * 未识别到人脸的槽位保持原取景不变。
+ * 未识别到人脸的槽位保持原取景不变；识别到人脸但受限于锁定维度仍落出画布的槽位会标为 outofbounds。
  */
 export async function detectRowFaceFramingPatch(
   row: Row,
@@ -617,10 +669,16 @@ export async function detectRowFaceFramingPatch(
   probeMap: Record<string, MediaInfo>,
   presetOrOpts?: FaceFramingPreset | FaceFramingRunOptions,
   onProgress?: (target: FaceSlotTarget, index: number, total: number) => void
-): Promise<{ patch: Partial<Row>; okTargets: FaceSlotTarget[]; failedTargets: FaceSlotTarget[] }> {
+): Promise<{
+  patch: Partial<Row>;
+  okTargets: FaceSlotTarget[];
+  failedTargets: FaceSlotTarget[];
+  outOfBoundsTargets: FaceSlotTarget[];
+}> {
   const patch: Partial<Row> = {};
   const okTargets: FaceSlotTarget[] = [];
   const failedTargets: FaceSlotTarget[] = [];
+  const outOfBoundsTargets: FaceSlotTarget[] = [];
   const aiFraming = { ...(row.aiFraming || {}) };
   let aiTouched = false;
 
@@ -628,20 +686,25 @@ export async function detectRowFaceFramingPatch(
     const t = targets[i];
     onProgress?.(t, i, targets.length);
     const res = await detectSlotFaceFraming(row, rowIndex, t, project, presets, probeMap, presetOrOpts);
-    if (res.ok && res.framing) {
+    if (res.framing) {
       (patch as Record<string, unknown>)[FACE_SLOT_FIELDS[t].framing] = res.framing;
+    }
+    if (res.ok && res.framing) {
       okTargets.push(t);
+    } else if (res.status === 'outofbounds') {
+      outOfBoundsTargets.push(t);
+      failedTargets.push(t);
     } else {
       failedTargets.push(t);
     }
     if (t === 'long' || t === 'short') {
-      aiFraming[t] = res.ok ? 'ok' : 'noface';
+      aiFraming[t] = res.ok ? 'ok' : res.status === 'outofbounds' ? 'outofbounds' : 'noface';
       aiTouched = true;
     }
   }
 
   if (aiTouched) patch.aiFraming = aiFraming;
-  return { patch, okTargets, failedTargets };
+  return { patch, okTargets, failedTargets, outOfBoundsTargets };
 }
 
 /** 批量追脸对象：全部副视频 / 仅副1 / 仅主视频 / 主视频 + 全部副视频 */
@@ -678,10 +741,17 @@ export async function batchFaceFrameRowsSubVideos(
   applyPatch: (rowId: string, patch: Partial<Row>) => void,
   onProgress?: (rowIndex: number, rowTotal: number) => void,
   mode: BatchFaceTargetMode = 'subs'
-): Promise<{ rowsOk: number; rowsTotal: number; slotsOk: number; slotsTotal: number }> {
+): Promise<{
+  rowsOk: number;
+  rowsTotal: number;
+  slotsOk: number;
+  slotsTotal: number;
+  outOfBoundsCount: number;
+}> {
   let rowsOk = 0;
   let slotsOk = 0;
   let slotsTotal = 0;
+  let outOfBoundsCount = 0;
   for (let i = 0; i < targetRows.length; i++) {
     const r = targetRows[i];
     onProgress?.(i, targetRows.length);
@@ -689,7 +759,7 @@ export async function batchFaceFrameRowsSubVideos(
     const targets = listRowFaceTargetsByMode(r, origIdx, mode, project, presets, probeMap);
     if (targets.length === 0) continue;
     slotsTotal += targets.length;
-    const { patch, okTargets } = await detectRowFaceFramingPatch(
+    const { patch, okTargets, outOfBoundsTargets } = await detectRowFaceFramingPatch(
       r,
       origIdx,
       targets,
@@ -701,8 +771,9 @@ export async function batchFaceFrameRowsSubVideos(
     if (Object.keys(patch).length > 0) applyPatch(r.id, patch);
     if (okTargets.length > 0) rowsOk++;
     slotsOk += okTargets.length;
+    outOfBoundsCount += outOfBoundsTargets.length;
   }
-  return { rowsOk, rowsTotal: targetRows.length, slotsOk, slotsTotal };
+  return { rowsOk, rowsTotal: targetRows.length, slotsOk, slotsTotal, outOfBoundsCount };
 }
 
 /** 兼容 BatchTable / Toolbar 的行级 AI 取景入口 */
@@ -715,43 +786,44 @@ export async function processRowAiFraming(
   longFraming?: Framing;
   shortFraming?: Framing;
   shortRightFraming?: Framing;
-  aiStatus: { long?: 'ok' | 'noface'; short?: 'ok' | 'noface' };
+  aiStatus: {
+    long?: 'ok' | 'noface' | 'outofbounds';
+    short?: 'ok' | 'noface' | 'outofbounds';
+  };
 }> {
-  const aiStatus: { long?: 'ok' | 'noface'; short?: 'ok' | 'noface' } = {};
+  const aiStatus: {
+    long?: 'ok' | 'noface' | 'outofbounds';
+    short?: 'ok' | 'noface' | 'outofbounds';
+  } = {};
   const result: {
     longFraming?: Framing;
     shortFraming?: Framing;
     shortRightFraming?: Framing;
-    aiStatus: { long?: 'ok' | 'noface'; short?: 'ok' | 'noface' };
+    aiStatus: {
+      long?: 'ok' | 'noface' | 'outofbounds';
+      short?: 'ok' | 'noface' | 'outofbounds';
+    };
   } = { aiStatus };
 
   const preset = options?.preset || getSavedFaceFramingPreset();
 
   if (row.shortLoop) {
     const shortRes = await detectSlotFaceFraming(row, 0, 'short', project, [], probeMap, preset);
-    if (shortRes.ok && shortRes.framing) {
-      result.shortFraming = shortRes.framing;
-      aiStatus.short = 'ok';
-    } else {
-      aiStatus.short = 'noface';
-    }
+    if (shortRes.framing) result.shortFraming = shortRes.framing;
+    aiStatus.short = shortRes.ok ? 'ok' : shortRes.status;
   }
 
   if (row.shortLoopRight) {
     const srRes = await detectSlotFaceFraming(row, 0, 'shortRight', project, [], probeMap, preset);
-    if (srRes.ok && srRes.framing) {
+    if (srRes.framing) {
       result.shortRightFraming = srRes.framing;
     }
   }
 
   if (options?.includeLong !== false && row.longVideo) {
     const longRes = await detectSlotFaceFraming(row, 0, 'long', project, [], probeMap, preset);
-    if (longRes.ok && longRes.framing) {
-      result.longFraming = longRes.framing;
-      aiStatus.long = 'ok';
-    } else {
-      aiStatus.long = 'noface';
-    }
+    if (longRes.framing) result.longFraming = longRes.framing;
+    aiStatus.long = longRes.ok ? 'ok' : longRes.status;
   }
 
   return result;

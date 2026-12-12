@@ -383,18 +383,15 @@ export const LayoutTab: React.FC = () => {
     };
     const nextDims = getCanvasDimensions(ratio);
     if (effectiveLayout === 'duet') {
-      if (ratio === '1:1') {
+      // 仅当当前已手动开启视窗模式时按比例延续留白；全幅铺满状态下切换画幅不得自动开启视窗模式
+      const wasDuetWindowActive = effectiveCanvasRatio !== '1:1' && duetWinH < canvasH;
+      if (ratio === '1:1' || ratio === '16:9' || !wasDuetWindowActive) {
         patch.duetWindowY = 0;
-        patch.duetWindowH = 1080;
-      } else if (ratio === '4:5') {
-        patch.duetWindowY = 135;
-        patch.duetWindowH = 1080;
-      } else if (ratio === '9:16') {
-        patch.duetWindowY = 360;
-        patch.duetWindowH = 1080;
-      } else if (ratio === '16:9') {
-        patch.duetWindowY = 0;
-        patch.duetWindowH = 1080;
+        patch.duetWindowH = nextDims.height;
+      } else {
+        const scaled = rescaleGridWindowForCanvas(duetWinY, duetWinH, canvasH, nextDims.height);
+        patch.duetWindowY = scaled.y;
+        patch.duetWindowH = scaled.h;
       }
     } else if (effectiveLayout === 'grid' && gridWinActive) {
       const scaled = rescaleGridWindowForCanvas(
@@ -405,6 +402,9 @@ export const LayoutTab: React.FC = () => {
       );
       patch.gridWindowY = scaled.y;
       patch.gridWindowH = scaled.h;
+    } else if (effectiveLayout === 'grid') {
+      patch.gridWindowY = null;
+      patch.gridWindowH = null;
     }
     // 若当前行引用的常用格型绑定了其他画幅比例，切换画幅时解绑 gridPresetId，避免 9:16 误标成 1:1 格型
     if (activeRow.gridPresetId) {
@@ -417,23 +417,23 @@ export const LayoutTab: React.FC = () => {
   };
 
   const handleLayoutChange = (targetLayout: TabLayout) => {
+    // 切换基础排版时默认保持全幅铺满，不允许自动开启视窗模式（需用户手动打开视窗开关）
     const extraDuet =
-      targetLayout === 'duet' && effectiveCanvasRatio === '1:1'
-        ? { duetWindowY: 0, duetWindowH: 1080 }
+      targetLayout === 'duet'
+        ? { duetWindowY: 0, duetWindowH: canvasH }
         : {};
     const patch: Partial<Row> = {
       layout: targetLayout,
       ...extraDuet,
       ...(targetLayout === 'grid'
-        ? { gridLayout: structuredClone(effectiveGridTree) }
-        : { gridPresetId: null }),
+        ? {
+            gridLayout: structuredClone(effectiveGridTree),
+            gridWindowY: null,
+            gridWindowH: null,
+          }
+        : { gridPresetId: null, gridWindowY: null, gridWindowH: null }),
     };
-    updateRow(activeRow.id, {
-      ...patch,
-      ...(targetLayout === 'grid' && !activeRow.gridLayout
-        ? { gridLayout: structuredClone(effectiveGridTree) }
-        : {}),
-    });
+    updateRow(activeRow.id, patch);
   };
 
   const handleDistributeMultiShortsFolder = async () => {
@@ -1296,153 +1296,149 @@ export const LayoutTab: React.FC = () => {
                 }}
               />
               <span style={{ fontSize: 10.5, color: 'var(--ix-tx3)', marginLeft: 4 }}>
-                {winActive ? '上下留白可调' : '当前全幅铺满'}
+                {winActive ? '已手动开启（上下留白可调）' : '全幅铺满（需手动开启）'}
               </span>
             </IxRow>
 
-            <IxSlider
-              label="视窗高度"
-              min={200}
-              max={canvasH}
-              step={10}
-              unit="px"
-              value={displayWinH}
-              defaultValue={defaultGridWin.h}
-              onChange={(v) => {
-                const val = Math.min(canvasH, Math.max(200, Math.round(v)));
-                if (val >= canvasH) {
-                  applyWindowAdjust(null, null);
-                } else {
-                  const baseY = winActive ? displayWinY : Math.round((canvasH - val) / 2);
-                  applyWindowAdjust(Math.min(baseY, Math.max(0, canvasH - val)), val);
-                }
-              }}
-            />
-
-            <IxSlider
-              label="视窗 Y"
-              min={0}
-              max={winActive ? displayWinMaxY : Math.max(0, canvasH - quickMarginH)}
-              step={4}
-              unit="px"
-              value={winActive ? displayWinY : 0}
-              defaultValue={defaultGridWin.y}
-              onChange={(v) => {
-                const targetH = winActive ? displayWinH : quickMarginH;
-                const maxY = Math.max(0, canvasH - targetH);
-                applyWindowAdjust(Math.max(0, Math.min(maxY, Math.round(v))), targetH);
-              }}
-            />
-
-            <IxRow label="快捷留白">
-              {[
-                {
-                  label: '居中',
-                  onClick: () => {
-                    const h = winActive ? displayWinH : quickMarginH;
-                    applyWindowAdjust(Math.max(0, Math.round((canvasH - h) / 2)), h);
-                  },
-                },
-                {
-                  label: '留顶',
-                  onClick: () => {
-                    const h = winActive ? Math.min(displayWinH, canvasH - 120) : quickMarginH;
-                    const y = Math.min(
-                      Math.max(0, canvasH - h),
-                      Math.round((canvasH - h) * 0.72)
-                    );
-                    applyWindowAdjust(y, h);
-                  },
-                },
-                {
-                  label: '留底',
-                  onClick: () => {
-                    const h = winActive ? Math.min(displayWinH, canvasH - 120) : quickMarginH;
-                    const y = Math.min(
-                      Math.max(0, canvasH - h),
-                      Math.round((canvasH - h) * 0.22)
-                    );
-                    applyWindowAdjust(y, h);
-                  },
-                },
-                {
-                  label: '铺满',
-                  onClick: () => applyWindowAdjust(null, null),
-                },
-              ].map((btn) => (
-                <IxButton key={btn.label} style={{ flex: 1 }} onClick={btn.onClick}>
-                  {btn.label}
-                </IxButton>
-              ))}
-            </IxRow>
-
-            <IxRow label="留白背景">
-              <IxSelect
-                value={effectiveWinBg}
-                options={
-                  isDirectDuetWin
-                    ? [
-                        { value: 'main', label: '跟随主视频（模糊）' },
-                        { value: 'sub', label: '跟随副视频（模糊）' },
-                        { value: 'color', label: '纯色背景' },
-                      ]
-                    : [
-                        { value: 'main', label: '主视频（模糊）' },
-                        { value: 'color', label: '纯色背景' },
-                      ]
-                }
-                onChange={(v) =>
-                  updateRow(
-                    activeRow.id,
-                    v === 'color'
-                      ? { duetBgSource: 'color', duetBgColor: activeRow.duetBgColor || '#000000' }
-                      : { duetBgSource: v as 'main' | 'sub' }
-                  )
-                }
-              />
-            </IxRow>
-
-            {effectiveWinBg === 'color' && (
+            {winActive && (
               <>
-                <IxRow label="背景颜色">
-                  <IxColor
-                    value={activeRow.duetBgColor || '#000000'}
-                    onChange={(c) => updateRow(activeRow.id, { duetBgColor: c })}
+                <IxSlider
+                  label="视窗高度"
+                  min={200}
+                  max={canvasH}
+                  step={10}
+                  unit="px"
+                  value={displayWinH}
+                  defaultValue={defaultGridWin.h}
+                  onChange={(v) => {
+                    const val = Math.min(canvasH, Math.max(200, Math.round(v)));
+                    if (val >= canvasH) {
+                      applyWindowAdjust(null, null);
+                    } else {
+                      applyWindowAdjust(Math.min(displayWinY, Math.max(0, canvasH - val)), val);
+                    }
+                  }}
+                />
+
+                <IxSlider
+                  label="视窗 Y"
+                  min={0}
+                  max={displayWinMaxY}
+                  step={4}
+                  unit="px"
+                  value={displayWinY}
+                  defaultValue={defaultGridWin.y}
+                  onChange={(v) => {
+                    const maxY = Math.max(0, canvasH - displayWinH);
+                    applyWindowAdjust(Math.max(0, Math.min(maxY, Math.round(v))), displayWinH);
+                  }}
+                />
+
+                <IxRow label="快捷留白">
+                  {[
+                    {
+                      label: '居中',
+                      onClick: () => {
+                        const h = displayWinH;
+                        applyWindowAdjust(Math.max(0, Math.round((canvasH - h) / 2)), h);
+                      },
+                    },
+                    {
+                      label: '留顶',
+                      onClick: () => {
+                        const h = Math.min(displayWinH, canvasH - 120);
+                        const y = Math.min(
+                          Math.max(0, canvasH - h),
+                          Math.round((canvasH - h) * 0.72)
+                        );
+                        applyWindowAdjust(y, h);
+                      },
+                    },
+                    {
+                      label: '留底',
+                      onClick: () => {
+                        const h = Math.min(displayWinH, canvasH - 120);
+                        const y = Math.min(
+                          Math.max(0, canvasH - h),
+                          Math.round((canvasH - h) * 0.22)
+                        );
+                        applyWindowAdjust(y, h);
+                      },
+                    },
+                    {
+                      label: '关闭视窗',
+                      onClick: () => applyWindowAdjust(null, null),
+                    },
+                  ].map((btn) => (
+                    <IxButton key={btn.label} style={{ flex: 1 }} onClick={btn.onClick}>
+                      {btn.label}
+                    </IxButton>
+                  ))}
+                </IxRow>
+
+                <IxRow label="留白背景">
+                  <IxSelect
+                    value={effectiveWinBg}
+                    options={
+                      isDirectDuetWin
+                        ? [
+                            { value: 'main', label: '跟随主视频（模糊）' },
+                            { value: 'sub', label: '跟随副视频（模糊）' },
+                            { value: 'color', label: '纯色背景' },
+                          ]
+                        : [
+                            { value: 'main', label: '主视频（模糊）' },
+                            { value: 'color', label: '纯色背景' },
+                          ]
+                    }
+                    onChange={(v) =>
+                      updateRow(
+                        activeRow.id,
+                        v === 'color'
+                          ? { duetBgSource: 'color', duetBgColor: activeRow.duetBgColor || '#000000' }
+                          : { duetBgSource: v as 'main' | 'sub' }
+                      )
+                    }
                   />
                 </IxRow>
-                <IxRow label="常用纯色">
-                  <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
-                    {['#000000', '#ffffff', '#0f172a', '#1e3a8a', '#14532d', '#7f1d1d', '#f5f5f4'].map((hex) => {
-                      const currentColor = (activeRow.duetBgColor || '#000000').toLowerCase();
-                      const isActive = currentColor === hex.toLowerCase();
-                      return (
-                        <button
-                          key={hex}
-                          type="button"
-                          onClick={() => updateRow(activeRow.id, { duetBgColor: hex })}
-                          title={hex}
-                          style={{
-                            width: 20,
-                            height: 20,
-                            borderRadius: 4,
-                            padding: 0,
-                            background: hex,
-                            border: isActive ? '2px solid var(--ix-ac)' : '1px solid var(--ix-bd2)',
-                            boxShadow: isActive ? '0 0 0 1px rgba(56, 189, 248, 0.35)' : 'none',
-                            cursor: 'pointer',
-                          }}
-                        />
-                      );
-                    })}
-                  </div>
-                </IxRow>
-              </>
-            )}
 
-            {!isGridLayout && !isDirectDuetWin && (
-              <IxNote>
-                拖动视窗高度或点「居中/留顶/留底」会自动无损转为多格视窗，支持自由留白与保存为自定义预设
-              </IxNote>
+                {effectiveWinBg === 'color' && (
+                  <>
+                    <IxRow label="背景颜色">
+                      <IxColor
+                        value={activeRow.duetBgColor || '#000000'}
+                        onChange={(c) => updateRow(activeRow.id, { duetBgColor: c })}
+                      />
+                    </IxRow>
+                    <IxRow label="常用纯色">
+                      <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                        {['#000000', '#ffffff', '#0f172a', '#1e3a8a', '#14532d', '#7f1d1d', '#f5f5f4'].map((hex) => {
+                          const currentColor = (activeRow.duetBgColor || '#000000').toLowerCase();
+                          const isActive = currentColor === hex.toLowerCase();
+                          return (
+                            <button
+                              key={hex}
+                              type="button"
+                              onClick={() => updateRow(activeRow.id, { duetBgColor: hex })}
+                              title={hex}
+                              style={{
+                                width: 20,
+                                height: 20,
+                                borderRadius: 4,
+                                padding: 0,
+                                background: hex,
+                                border: isActive ? '2px solid var(--ix-ac)' : '1px solid var(--ix-bd2)',
+                                boxShadow: isActive ? '0 0 0 1px rgba(56, 189, 248, 0.35)' : 'none',
+                                cursor: 'pointer',
+                              }}
+                            />
+                          );
+                        })}
+                      </div>
+                    </IxRow>
+                  </>
+                )}
+              </>
             )}
           </IxSection>
         );

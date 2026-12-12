@@ -10,7 +10,10 @@ import { resolveRow } from '../../../shared/resolve.js';
 import {
   compactSubVideoSlotsAfterTreeChange,
   DEFAULT_GRID_LAYOUT,
+  getCanvasDimensions,
   primaryHorizontalSplitPx,
+  rescaleGridWindowForCanvas,
+  resolveGridWindow,
   resolveLayerY,
   splitGridLeaf,
   splitPxFor,
@@ -1125,15 +1128,12 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       };
     }
     const finalTree = extraCut ? splitGridLeaf(baseTree, extraCut.leafId, extraCut.dir, 0.5) : baseTree;
-    // 对播（9:16 / 4:5 等）原本只占画布中间的视窗区域：转为多格时保留同一视窗与背景，避免一加线就铺满全屏
-    const duetWin =
-      isDuet && spec.duet && spec.duet.windowH < canvasH
-        ? { gridWindowY: spec.duet.windowY, gridWindowH: spec.duet.windowH }
-        : { gridWindowY: null, gridWindowH: null };
+    // 默认不允许自动开启视窗模式，转为多格时保持全幅铺满（需手动打开视窗开关）
     updateRow(activeRow.id, {
       layout: 'grid',
       gridLayout: finalTree,
-      ...duetWin,
+      gridWindowY: null,
+      gridWindowH: null,
     });
   };
 
@@ -1395,17 +1395,28 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     const h = spec.height;
     const current = w === h ? '1:1' : w > h ? '16:9' : Math.abs(w / h - 0.8) < 0.02 ? '4:5' : '9:16';
     const nextRatio: CanvasRatio = current === '9:16' ? '4:5' : current === '4:5' ? '1:1' : '9:16';
+    const nextDims = getCanvasDimensions(nextRatio);
     const patch: Partial<Row> = { canvasRatio: nextRatio, canvasWidth: null, canvasHeight: null };
     if (isDuet) {
-      patch.duetWindowH = 1080;
-      patch.duetWindowY = nextRatio === '1:1' ? 0 : nextRatio === '4:5' ? 135 : 360;
-    } else if (isGrid && activeRow.gridWindowH != null) {
-      if (nextRatio === '4:5') {
-        patch.gridWindowY = 135;
-        patch.gridWindowH = 1080;
-      } else if (nextRatio === '9:16') {
-        patch.gridWindowY = 360;
-        patch.gridWindowH = 1080;
+      // 仅当当前已手动开启视窗模式时按比例延续；否则新画幅保持全幅铺满，不自动开启视窗模式
+      const wasDuetWinActive = current !== '1:1' && Boolean(spec.duet && spec.duet.windowH < h);
+      if (nextRatio === '1:1' || !wasDuetWinActive) {
+        patch.duetWindowY = 0;
+        patch.duetWindowH = nextDims.height;
+      } else {
+        const scaled = rescaleGridWindowForCanvas(spec.duet!.windowY, spec.duet!.windowH, h, nextDims.height);
+        patch.duetWindowY = scaled.y;
+        patch.duetWindowH = scaled.h;
+      }
+    } else if (isGrid) {
+      const curGridWin = resolveGridWindow(activeRow.gridWindowY, activeRow.gridWindowH, h);
+      if (curGridWin) {
+        const scaled = rescaleGridWindowForCanvas(curGridWin.y, curGridWin.h, h, nextDims.height);
+        patch.gridWindowY = scaled.y;
+        patch.gridWindowH = scaled.h;
+      } else {
+        patch.gridWindowY = null;
+        patch.gridWindowH = null;
       }
     }
     updateRow(activeRow.id, patch);
@@ -1796,7 +1807,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
           />
 
           {/* AI 水印 */}
-          <WatermarkOverlay watermarks={watermarks} scale={previewScale} />
+          <WatermarkOverlay watermarks={watermarks} width={canvasW} height={canvasH} scale={previewScale} />
 
           {/* 平台安全区参考（仅预览，pointer-events: none，不进入导出） */}
           <SafeZoneOverlay mode={safeZone} />

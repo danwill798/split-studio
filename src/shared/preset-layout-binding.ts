@@ -11,6 +11,7 @@ import type {
 } from './types.js';
 import {
   BUILTIN_GRID_PRESETS,
+  DEFAULT_GRID_LAYOUT,
   getCanvasDimensions,
   matchGridPresetForRow,
   primaryHorizontalSplitPx,
@@ -547,18 +548,26 @@ export function captureRowLayoutSnapshot(
     if (typeof row.duetWindowY === 'number') snapshot.duetWindowY = row.duetWindowY;
     if (typeof row.duetWindowH === 'number') snapshot.duetWindowH = row.duetWindowH;
     if (typeof row.duetSwapVideos === 'boolean') snapshot.duetSwapVideos = row.duetSwapVideos;
-    if (row.duetBgSource) snapshot.duetBgSource = row.duetBgSource;
-    if (row.duetBgColor) snapshot.duetBgColor = row.duetBgColor;
+    snapshot.duetBgSource = row.duetBgSource || 'main';
+    if (snapshot.duetBgSource === 'color') {
+      snapshot.duetBgColor = row.duetBgColor || '#000000';
+    } else if (row.duetBgColor) {
+      snapshot.duetBgColor = row.duetBgColor;
+    }
   }
   if (layout === 'grid') {
     if (row.gridPresetId) snapshot.gridPresetId = row.gridPresetId;
-    const tree = row.gridLayout || tab?.gridLayout || null;
-    if (tree) snapshot.gridLayout = structuredClone(tree);
+    const tree = row.gridLayout || tab?.gridLayout || DEFAULT_GRID_LAYOUT;
+    snapshot.gridLayout = structuredClone(tree);
     if (typeof row.gridWindowY === 'number') snapshot.gridWindowY = row.gridWindowY;
     if (typeof row.gridWindowH === 'number') snapshot.gridWindowH = row.gridWindowH;
     if (typeof row.gridWindowH === 'number') {
-      if (row.duetBgSource) snapshot.duetBgSource = row.duetBgSource;
-      if (row.duetBgColor) snapshot.duetBgColor = row.duetBgColor;
+      snapshot.duetBgSource = row.duetBgSource || 'main';
+      if (snapshot.duetBgSource === 'color') {
+        snapshot.duetBgColor = row.duetBgColor || '#000000';
+      } else if (row.duetBgColor) {
+        snapshot.duetBgColor = row.duetBgColor;
+      }
     }
   }
   if (layout === 'pip') {
@@ -612,8 +621,11 @@ export function buildLayoutPatchFromPreset(
       patch.gridLayout = snap.gridLayout ? structuredClone(snap.gridLayout) : null;
       patch.gridWindowY = typeof snap.gridWindowY === 'number' ? snap.gridWindowY : null;
       patch.gridWindowH = typeof snap.gridWindowH === 'number' ? snap.gridWindowH : null;
-      if (snap.duetBgSource) patch.duetBgSource = snap.duetBgSource;
-      if (snap.duetBgColor) patch.duetBgColor = snap.duetBgColor;
+      if (typeof snap.gridWindowH === 'number') {
+        patch.duetBgSource = snap.duetBgSource ?? 'main';
+        patch.duetBgColor =
+          snap.duetBgColor ?? (patch.duetBgSource === 'color' ? '#000000' : null);
+      }
     } else {
       patch.gridPresetId = null;
       patch.gridLayout = null;
@@ -625,8 +637,9 @@ export function buildLayoutPatchFromPreset(
       patch.duetWindowY = typeof snap.duetWindowY === 'number' ? snap.duetWindowY : null;
       patch.duetWindowH = typeof snap.duetWindowH === 'number' ? snap.duetWindowH : null;
       if (typeof snap.duetSwapVideos === 'boolean') patch.duetSwapVideos = snap.duetSwapVideos;
-      if (snap.duetBgSource) patch.duetBgSource = snap.duetBgSource;
-      if (snap.duetBgColor) patch.duetBgColor = snap.duetBgColor;
+      patch.duetBgSource = snap.duetBgSource ?? 'main';
+      patch.duetBgColor =
+        snap.duetBgColor ?? (patch.duetBgSource === 'color' ? '#000000' : null);
     }
     if (snap.layout === 'pip') {
       if (typeof snap.pipX === 'number') patch.pipX = snap.pipX;
@@ -749,7 +762,23 @@ export function resolvePresetPreviewSpec(
     const finalRatio: CanvasRatio = snap.canvasRatio || '9:16';
     const { width, height } = getCanvasDimensions(finalRatio);
     const snapLayout: TabLayout = snap.layout || 'split2';
-    const snapGrid = snapLayout === 'grid' ? snap.gridLayout || null : null;
+    let snapGrid: GridNode | null = null;
+    if (snapLayout === 'grid') {
+      if (snap.gridLayout) {
+        snapGrid = snap.gridLayout;
+      } else if (snap.gridPresetId) {
+        const fromChoices = layoutChoices.find(
+          (c) =>
+            c.id === `custom:${snap.gridPresetId}` ||
+            c.id === `builtin:${snap.gridPresetId}` ||
+            c.gridPresetId === snap.gridPresetId
+        );
+        const fromBuiltin = BUILTIN_GRID_PRESETS.find((b) => b.id === snap.gridPresetId);
+        snapGrid = fromChoices?.gridLayout || fromBuiltin?.tree || DEFAULT_GRID_LAYOUT;
+      } else {
+        snapGrid = DEFAULT_GRID_LAYOUT;
+      }
+    }
     const gridWin =
       snapLayout === 'grid' && snap.gridWindowY != null && snap.gridWindowH != null
         ? resolveGridWindow(snap.gridWindowY, snap.gridWindowH, height)

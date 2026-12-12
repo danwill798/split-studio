@@ -174,13 +174,18 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
       adjustZoom: axes.adjustZoom,
     });
     if (!res) return;
-    const missed = Math.max(0, res.slotsTotal - res.slotsOk);
+    const failed = Math.max(0, res.slotsTotal - res.slotsOk);
+    const oob = res.outOfBoundsCount || 0;
+    const noface = Math.max(0, failed - oob);
+    const parts: string[] = [];
+    if (oob > 0) parts.push(`${oob} 个越界/切头`);
+    if (noface > 0) parts.push(`${noface} 个未检出脸`);
     setDoneTip(
-      missed > 0
-        ? `完成 ${res.slotsOk}/${res.slotsTotal} 个视频（${missed} 个未检出人脸）`
+      parts.length > 0
+        ? `完成 ${res.slotsOk}/${res.slotsTotal} 个（${parts.join('，')}）`
         : `完成 ${res.rowsOk}/${res.rowsTotal} 行 · ${res.slotsOk}/${res.slotsTotal} 个视频 ✔`
     );
-    setTimeout(() => setDoneTip(''), missed > 0 ? 4500 : 3000);
+    setTimeout(() => setDoneTip(''), parts.length > 0 ? 4800 : 3000);
   };
 
   const handleNudge = (

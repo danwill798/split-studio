@@ -11,6 +11,7 @@ import { AssignMode, planColumnAssign, shuffleArray } from '../../shared/assign.
 import { getRequiredSubVideoSlots, SubVideoSlotKey, ALL_SUB_SLOTS } from '../../shared/batch-assign.js';
 import { parseTemplateFile, TextStyleTemplate } from '../../shared/templates.js';
 import { parseRangeString } from '../../shared/range.js';
+import { findRowIdsByMainVideo } from '../../shared/main-video-selection.js';
 import {
   cleanTitleFromFilename,
   ensureQuestionPunctuation,
@@ -318,6 +319,8 @@ interface AppStore {
   selectRowsByLayout: (layout: TabLayout, mode?: 'replace' | 'add' | 'toggle') => number;
   selectRowsByRatio: (ratio: CanvasRatio, mode?: 'replace' | 'add' | 'toggle') => number;
   selectRowsByRange: (rangeStr: string, mode?: 'replace' | 'add') => number;
+  /** 仅在当前批次表内批量勾选使用同一主视频的任务行（绝不跨表） */
+  selectRowsByMainVideo: (longVideoPath: string, mode?: 'replace' | 'add' | 'toggle') => number;
   invertSelection: () => void;
   fillDownSelected: () => void;
   setActiveRow: (id: string | null) => void;
@@ -3099,6 +3102,37 @@ export const useStore = create<AppStore>()(
           }
         } else {
           // replace
+          state.selectedRowIds = matchedIds;
+        }
+
+        if (state.selectedRowIds.length > 0 && !state.selectedRowIds.includes(state.activeRowId || '')) {
+          state.activeRowId = state.selectedRowIds[0];
+          state.lastSelectedRowId = state.selectedRowIds[0];
+        }
+      });
+      return matchedCount;
+    },
+
+    selectRowsByMainVideo: (longVideoPath, mode = 'replace') => {
+      let matchedCount = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab || !tab.rows.length) return;
+        const matchedIds = findRowIdsByMainVideo(tab.rows, longVideoPath);
+        matchedCount = matchedIds.length;
+        if (matchedIds.length === 0) return;
+
+        if (mode === 'add') {
+          state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...matchedIds]));
+        } else if (mode === 'toggle') {
+          const currentSet = new Set(state.selectedRowIds);
+          const allSelected = matchedIds.every((id) => currentSet.has(id));
+          if (allSelected) {
+            state.selectedRowIds = state.selectedRowIds.filter((id) => !matchedIds.includes(id));
+          } else {
+            state.selectedRowIds = Array.from(new Set([...state.selectedRowIds, ...matchedIds]));
+          }
+        } else {
           state.selectedRowIds = matchedIds;
         }
 

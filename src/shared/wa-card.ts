@@ -3,7 +3,12 @@
  * 纯函数，前后端共用、可单测。
  */
 import type { WaCardLayer, WaCardVariant, Layer } from './types.js';
-import { splitRichLines, hasInlineColorTags, stripInlineColorTags } from './rich-runs.js';
+import {
+  applyUniformRichStyleToPlainText,
+  splitRichLines,
+  hasInlineColorTags,
+  stripInlineColorTags,
+} from './rich-runs.js';
 
 export const WA_DEFAULT_PHONES = '+';
 export const WA_SANDWICH_DEFAULT_PHONES = '+';
@@ -326,7 +331,7 @@ export function makeWaCardLayer(id: string, overrides: Partial<WaCardLayer> = {}
     w: 880,
     h: 224,
     opacity: 1,
-    start: 10,
+    start: 15,
     end: null,
     fadeIn: 0.3,
     fadeOut: 0,
@@ -532,9 +537,17 @@ export function resolveWaContent(layer: Pick<WaCardLayer, 'phones' | 'defaultTex
     return { phones: fallbackPhones, body: baseBody };
   }
   const lines = splitRichLines(rawText);
-  const phoneLines = lines.filter((l) => WA_PHONE_LINE_RE.test(stripTags(l).trim())).map((l) => l.trim());
+  const rawPhoneLines = lines.filter((l) => WA_PHONE_LINE_RE.test(stripTags(l).trim())).map((l) => l.trim());
+  const phoneLines = rawPhoneLines.map((l) =>
+    hasInlineColorTags(l) ? l : applyUniformRichStyleToPlainText(layer.phones, l)
+  );
   const bodyLines = lines.filter((l) => !WA_PHONE_LINE_RE.test(stripTags(l).trim()));
-  const body = bodyLines.join('\n').trim();
+  const rawBody = bodyLines.join('\n').trim();
+  const body = rawBody
+    ? hasInlineColorTags(rawBody)
+      ? rawBody
+      : applyUniformRichStyleToPlainText(layer.defaultText, rawBody)
+    : '';
   return {
     phones: phoneLines.length > 0 ? phoneLines : fallbackPhones,
     body: body || baseBody,

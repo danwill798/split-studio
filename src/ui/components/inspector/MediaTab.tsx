@@ -21,6 +21,7 @@ import {
   useFocusedFaceSlot,
 } from '../../ai/faceFramingRunner.js';
 import { PINGPONG_MAX_SNIPPET_SEC } from '../../../shared/loop-mode.js';
+import { findRowIdsByMainVideo } from '../../../shared/main-video-selection.js';
 import { Framing, Row, ShortMultiMode, TabLayout, VideoEnhanceOptions } from '../../../shared/types.js';
 import {
   IxButton,
@@ -513,6 +514,21 @@ export const MediaTab: React.FC = () => {
                   onClick: () => {
                     const dir = dirname(activeRow.longVideo);
                     if (dir) void api.openFolderInExplorer(dir);
+                  },
+                },
+                {
+                  key: 'select-same-main',
+                  label: (() => {
+                    const cnt = activeRow.longVideo
+                      ? findRowIdsByMainVideo(currentTab.rows, activeRow.longVideo).length
+                      : 0;
+                    return cnt > 0 ? `勾选本表同主视频 (${cnt}条)` : '勾选本表同主视频';
+                  })(),
+                  disabled: !activeRow.longVideo,
+                  onClick: () => {
+                    if (!activeRow.longVideo) return;
+                    const cnt = useStore.getState().selectRowsByMainVideo(activeRow.longVideo, 'replace');
+                    flash(cnt > 0 ? `已勾选本表同主视频 ${cnt} 条任务` : '未找到同主视频任务');
                   },
                 },
                 {

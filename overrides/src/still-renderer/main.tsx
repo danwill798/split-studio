@@ -128,7 +128,7 @@ const StillScene: React.FC<{ req: StillRenderRequest }> = ({ req }) => {
           overflow: 'hidden',
         }}
       >
-        <WatermarkOverlay watermarks={req.payload.watermarks || []} scale={1.0} />
+        <WatermarkOverlay watermarks={req.payload.watermarks || []} width={w} height={h} scale={1.0} />
       </div>
     );
   }

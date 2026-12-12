@@ -6,6 +6,7 @@ import { resolveMediaDiskPath } from '../routes/media.js';
 import { sanitizeSvgMarkup } from '../routes/stickers.js';
 import { sanitizePrimaryFontFamily } from '../security.js';
 import { cacheDir as baseCacheDir, resourcesDir } from './storage.js';
+import { trimTransparentPng, type PngCropRect } from './png-trim.js';
 
 const ALLOWED_STILL_IMAGE_EXTS = new Set([
   '.png',
@@ -176,6 +177,66 @@ export interface RenderCardStillResult {
   filePath: string;
   cacheHit: boolean;
   hash: string;
+  crop?: { x: number; y: number; w: number; h: number } | null;
+}
+
+const trimMetaMemoryCache = new Map<
+  string,
+  { filePath: string; crop: { x: number; y: number; w: number; h: number } | null }
+>();
+
+function resolveTrimmedStill(fullPngPath: string): {
+  filePath: string;
+  crop: { x: number; y: number; w: number; h: number } | null;
+} {
+  const mem = trimMetaMemoryCache.get(fullPngPath);
+  if (mem && fs.existsSync(mem.filePath)) {
+    return mem;
+  }
+  const baseNoExt = fullPngPath.replace(/\.png$/i, '');
+  const trimPngPath = `${baseNoExt}_trim.png`;
+  const cropMetaPath = `${baseNoExt}.crop.json`;
+
+  if (fs.existsSync(cropMetaPath)) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(cropMetaPath, 'utf8'));
+      if (parsed && parsed.none === true) {
+        const res = { filePath: fullPngPath, crop: null };
+        trimMetaMemoryCache.set(fullPngPath, res);
+        return res;
+      }
+      if (
+        parsed &&
+        typeof parsed.x === 'number' &&
+        typeof parsed.y === 'number' &&
+        typeof parsed.w === 'number' &&
+        typeof parsed.h === 'number' &&
+        fs.existsSync(trimPngPath) &&
+        fs.statSync(trimPngPath).size > 0
+      ) {
+        const res = {
+          filePath: trimPngPath,
+          crop: { x: parsed.x, y: parsed.y, w: parsed.w, h: parsed.h },
+        };
+        trimMetaMemoryCache.set(fullPngPath, res);
+        return res;
+      }
+    } catch {}
+  }
+
+  const rect: PngCropRect | null = trimTransparentPng(fullPngPath, trimPngPath);
+  try {
+    fs.writeFileSync(
+      cropMetaPath,
+      JSON.stringify(rect ? { x: rect.x, y: rect.y, w: rect.w, h: rect.h } : { none: true }),
+      'utf8'
+    );
+  } catch {}
+  const res = rect
+    ? { filePath: trimPngPath, crop: { x: rect.x, y: rect.y, w: rect.w, h: rect.h } }
+    : { filePath: fullPngPath, crop: null };
+  trimMetaMemoryCache.set(fullPngPath, res);
+  return res;
 }
 
 function enqueueStillCapture(task: () => Promise<void>): Promise<void> {
@@ -234,7 +295,8 @@ export async function renderCardStill(
   const filePath = path.join(stillsCacheDir, `${hash}.png`);
 
   if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
-    return { filePath, cacheHit: true, hash };
+    const trimmed = resolveTrimmedStill(filePath);
+    return { filePath: trimmed.filePath, crop: trimmed.crop, cacheHit: true, hash };
   }
 
   let cacheHit = false;
@@ -286,7 +348,8 @@ export async function renderCardStill(
     writeFileAtomic(filePath, pngBuf);
   });
 
-  return { filePath, cacheHit, hash };
+  const trimmed = resolveTrimmedStill(filePath);
+  return { filePath: trimmed.filePath, crop: trimmed.crop, cacheHit, hash };
 }
 
 export async function renderWatermarkStill(
@@ -316,13 +379,14 @@ export async function renderWatermarkStill(
 
   const hash = crypto
     .createHash('sha256')
-    .update(JSON.stringify({ watermarks: preparedWatermarks, canvas: [canvasW, canvasH] }))
+    .update(JSON.stringify({ renderVersion: 2, watermarks: preparedWatermarks, canvas: [canvasW, canvasH] }))
     .digest('hex')
     .slice(0, 40);
 
   const filePath = path.join(stillsCacheDir, `wm_${hash}.png`);
   if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
-    return { filePath, cacheHit: true, hash };
+    const trimmed = resolveTrimmedStill(filePath);
+    return { filePath: trimmed.filePath, crop: trimmed.crop, cacheHit: true, hash };
   }
 
   let cacheHit = false;
@@ -345,7 +409,8 @@ export async function renderWatermarkStill(
     writeFileAtomic(filePath, pngBuf);
   });
 
-  return { filePath, cacheHit, hash };
+  const trimmed = resolveTrimmedStill(filePath);
+  return { filePath: trimmed.filePath, crop: trimmed.crop, cacheHit, hash };
 }
 
 export async function rasterizeSvgToPng(

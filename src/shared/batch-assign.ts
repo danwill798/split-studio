@@ -1,4 +1,4 @@
-import { TabLayout, GridNode, GridPreset, Row, CanvasRatio } from './types.js';
+import { TabLayout, GridNode, GridPreset, Row, CanvasRatio, MediaGender } from './types.js';
 import {
   BUILTIN_GRID_PRESETS,
   defaultGridWindowForCanvas,
@@ -105,6 +105,10 @@ export interface SubVideoDistributeOptions {
   mainVideoMode?: 'shared' | 'shuffle_existing' | 'dedicated';
   /** 独立 1号主视频素材池 */
   mainVideoPool?: string[];
+  /** 是否开启双副屏（恰好 2 个反应视频：三分屏 / 1:1左2右1 等）同性别配对（两男或两女）；4分屏及以上自由男女混搭 */
+  sameGenderPairing?: boolean;
+  /** 副视频路径 -> 性别映射表（male / female / unknown） */
+  mediaGenderMap?: Record<string, MediaGender>;
   rng?: () => number;
 }
 
@@ -216,11 +220,29 @@ export function distributeSubVideosToRows(
     includeMainVideo = false,
     mainVideoMode = 'shared',
     mainVideoPool = [],
+    sameGenderPairing = false,
+    mediaGenderMap,
     rng = Math.random,
   } = options;
   const updates: Record<string, SubVideoRowUpdate> = {};
 
   const deck = new SubVideoDeck(mediaPool, rng);
+  // 同性别配对分桶发牌器（按 male / female 分桶，确保 3分屏/多格同行抽到全男或全女，兼容统一池与按槽位池）
+  const malePool =
+    sameGenderPairing && mediaGenderMap
+      ? mediaPool.filter((p) => mediaGenderMap[p] === 'male')
+      : [];
+  const femalePool =
+    sameGenderPairing && mediaGenderMap
+      ? mediaPool.filter((p) => mediaGenderMap[p] === 'female')
+      : [];
+  const maleDeck = malePool.length > 0 ? new SubVideoDeck(malePool, rng) : null;
+  const femaleDeck = femalePool.length > 0 ? new SubVideoDeck(femalePool, rng) : null;
+  const slotGenderDecks: Partial<
+    Record<SubVideoSlotKey, { male: SubVideoDeck | null; female: SubVideoDeck | null; malePool: string[]; femalePool: string[] }>
+  > = {};
+  // 交替指针：让多行 3分屏自然均衡出「两男 / 两女」（起始随机决定先男还是先女）
+  let nextPairGender: 'male' | 'female' = rng() < 0.5 ? 'male' : 'female';
   const slotDecks: Partial<Record<SubVideoSlotKey, SubVideoDeck>> = {};
   let hasAnySlotPool = false;
   if (slotPools) {
@@ -229,6 +251,16 @@ export function distributeSubVideosToRows(
       if (sp && sp.length > 0) {
         slotDecks[k] = new SubVideoDeck(sp, rng);
         hasAnySlotPool = true;
+        if (sameGenderPairing && mediaGenderMap) {
+          const sm = sp.filter((p) => mediaGenderMap[p] === 'male');
+          const sf = sp.filter((p) => mediaGenderMap[p] === 'female');
+          slotGenderDecks[k] = {
+            male: sm.length > 0 ? new SubVideoDeck(sm, rng) : null,
+            female: sf.length > 0 ? new SubVideoDeck(sf, rng) : null,
+            malePool: sm,
+            femalePool: sf,
+          };
+        }
       }
     }
   }
@@ -354,8 +386,64 @@ export function distributeSubVideosToRows(
 
     if (slotsToFill.length > 0 && (mediaPool.length > 0 || hasAnySlotPool)) {
       if (hasAnySlotPool) {
+        let chosenSlotGender: 'male' | 'female' | null = null;
+        if (sameGenderPairing && requiredSlots.length === 2 && mediaGenderMap) {
+          let lockedGender: 'male' | 'female' | null = null;
+          if (mode === 'fillEmptyOnly') {
+            for (const slotKey of requiredSlots) {
+              const existing = row[slotKey]?.trim() || '';
+              if (!existing) continue;
+              const g = mediaGenderMap[existing];
+              if (g === 'male' || g === 'female') {
+                lockedGender = g;
+                break;
+              }
+            }
+          }
+          // 检查该性别能否为本行全部待填槽位提供去重后的候选素材
+          const canFillSlotsWithGender = (g: 'male' | 'female') => {
+            const union = new Set<string>();
+            for (const slotKey of slotsToFill) {
+              const pool = slotGenderDecks[slotKey]
+                ? g === 'male'
+                  ? slotGenderDecks[slotKey]!.malePool
+                  : slotGenderDecks[slotKey]!.femalePool
+                : g === 'male'
+                ? malePool
+                : femalePool;
+              const avail = pool.filter((p) => !alreadyUsedInRow.has(p));
+              if (avail.length === 0) return false;
+              avail.forEach((p) => union.add(p));
+            }
+            return union.size >= slotsToFill.length;
+          };
+          const maleOk = canFillSlotsWithGender('male');
+          const femaleOk = canFillSlotsWithGender('female');
+          if (lockedGender === 'male' && maleOk) {
+            chosenSlotGender = 'male';
+          } else if (lockedGender === 'female' && femaleOk) {
+            chosenSlotGender = 'female';
+          } else if (maleOk && femaleOk) {
+            chosenSlotGender = nextPairGender;
+            nextPairGender = nextPairGender === 'male' ? 'female' : 'male';
+          } else if (maleOk) {
+            chosenSlotGender = 'male';
+          } else if (femaleOk) {
+            chosenSlotGender = 'female';
+          }
+        }
+
         for (const slotKey of slotsToFill) {
-          const sDeck = slotDecks[slotKey] || (mediaPool.length > 0 ? deck : null);
+          const genderDeck = chosenSlotGender
+            ? slotGenderDecks[slotKey]
+              ? chosenSlotGender === 'male'
+                ? slotGenderDecks[slotKey]!.male
+                : slotGenderDecks[slotKey]!.female
+              : chosenSlotGender === 'male'
+              ? maleDeck
+              : femaleDeck
+            : null;
+          const sDeck = genderDeck || slotDecks[slotKey] || (mediaPool.length > 0 ? deck : null);
           if (sDeck) {
             const [picked] = sDeck.drawDistinct(1, alreadyUsedInRow);
             if (picked) {
@@ -365,9 +453,53 @@ export function distributeSubVideosToRows(
           }
         }
       } else if (mediaPool.length > 0) {
-        const drawn = deck.drawDistinct(slotsToFill.length, alreadyUsedInRow);
+        let drawn: string[] | null = null;
+        if (sameGenderPairing && requiredSlots.length === 2 && mediaGenderMap) {
+          // 若是「仅填空白槽位」且同行已有副视频，优先沿用已有副视频的性别
+          let lockedGender: 'male' | 'female' | null = null;
+          if (mode === 'fillEmptyOnly') {
+            for (const slotKey of requiredSlots) {
+              const existing = row[slotKey]?.trim() || '';
+              if (!existing) continue;
+              const g = mediaGenderMap[existing];
+              if (g === 'male' || g === 'female') {
+                lockedGender = g;
+                break;
+              }
+            }
+          }
+
+          const countAvailable = (pool: string[]) =>
+            pool.reduce((acc, p) => (alreadyUsedInRow.has(p) ? acc : acc + 1), 0);
+          const maleAvail = countAvailable(malePool);
+          const femaleAvail = countAvailable(femalePool);
+          const needed = slotsToFill.length;
+
+          let chosenGender: 'male' | 'female' | null = null;
+          if (lockedGender === 'male' && maleAvail >= needed) {
+            chosenGender = 'male';
+          } else if (lockedGender === 'female' && femaleAvail >= needed) {
+            chosenGender = 'female';
+          } else if (maleAvail >= needed && femaleAvail >= needed) {
+            chosenGender = nextPairGender;
+            nextPairGender = nextPairGender === 'male' ? 'female' : 'male';
+          } else if (maleAvail >= needed) {
+            chosenGender = 'male';
+          } else if (femaleAvail >= needed) {
+            chosenGender = 'female';
+          }
+
+          if (chosenGender === 'male' && maleDeck) {
+            drawn = maleDeck.drawDistinct(needed, alreadyUsedInRow);
+          } else if (chosenGender === 'female' && femaleDeck) {
+            drawn = femaleDeck.drawDistinct(needed, alreadyUsedInRow);
+          }
+        }
+        if (!drawn) {
+          drawn = deck.drawDistinct(slotsToFill.length, alreadyUsedInRow);
+        }
         slotsToFill.forEach((slotKey, idx) => {
-          rowUpdate[slotKey] = drawn[idx] || '';
+          rowUpdate[slotKey] = drawn![idx] || '';
         });
       }
     }

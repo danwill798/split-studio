@@ -214,7 +214,13 @@ export async function runBatchFaceFraming(
     adjustY?: boolean;
     adjustZoom?: boolean;
   }
-): Promise<{ rowsOk: number; rowsTotal: number; slotsOk: number; slotsTotal: number } | null> {
+): Promise<{
+  rowsOk: number;
+  rowsTotal: number;
+  slotsOk: number;
+  slotsTotal: number;
+  outOfBoundsCount: number;
+} | null> {
   if (busyLabel || targetRows.length === 0) return null;
   const s = useStore.getState();
   const axes = getSavedFaceFramingAxes();

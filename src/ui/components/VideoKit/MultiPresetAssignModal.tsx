@@ -1,6 +1,16 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
 import { useStore } from '../../store/index.js';
-import { Preset, TextCardLayer, Row, TabRandomAssignConfig, CanvasRatio, PhoneGroupPreset } from '../../../shared/types.js';
+import {
+  Preset,
+  TextCardLayer,
+  Row,
+  TabRandomAssignConfig,
+  CanvasRatio,
+  PhoneGroupPreset,
+  MediaGender,
+  MediaGenderEntry,
+} from '../../../shared/types.js';
+import { ensureMediaGenders, summarizeGenderCounts } from '../../ai/genderDetect.js';
 import { isBuiltinPreset, BUILTIN_STYLE_GROUPS, getPresetStyleGroupMeta } from '../../../shared/defaults.js';
 import * as api from '../../api/index.js';
 import {
@@ -369,6 +379,14 @@ export const MultiPresetAssignModal: React.FC = () => {
   const [clearUnusedSlots, setClearUnusedSlots] = useState<boolean>(
     savedCfg?.clearUnusedSlots ?? true
   );
+  const [sameGenderPairing, setSameGenderPairing] = useState<boolean>(
+    Boolean(savedCfg?.sameGenderPairing)
+  );
+  const [genderCache, setGenderCache] = useState<Record<string, MediaGenderEntry>>({});
+  const [genderScanProgress, setGenderScanProgress] = useState<{ done: number; total: number } | null>(null);
+  const [showGenderReview, setShowGenderReview] = useState(false);
+  const genderScanAbortRef = useRef<AbortController | null>(null);
+  useEffect(() => () => genderScanAbortRef.current?.abort(), []);
   const [batchTrimMode, setBatchTrimMode] = useState<'none' | 'skip2' | 'first5' | 'custom'>(
     savedCfg?.batchTrimMode || 'none'
   );
@@ -701,6 +719,8 @@ export const MultiPresetAssignModal: React.FC = () => {
     if (cfg?.subPoolMode) setSubPoolMode(cfg.subPoolMode);
     if (cfg?.fillMode) setFillMode(cfg.fillMode);
     if (cfg?.clearUnusedSlots !== undefined) setClearUnusedSlots(cfg.clearUnusedSlots);
+    if (cfg?.sameGenderPairing !== undefined) setSameGenderPairing(cfg.sameGenderPairing);
+    api.fetchMediaGenderCache().then((entries) => setGenderCache(entries)).catch(() => {});
     if (cfg?.batchTrimMode) setBatchTrimMode(cfg.batchTrimMode);
     if (cfg?.batchTrimStart !== undefined) setBatchTrimStart(cfg.batchTrimStart);
     if (cfg?.batchTrimEnd !== undefined) setBatchTrimEnd(cfg.batchTrimEnd);
@@ -1718,6 +1738,48 @@ export const MultiPresetAssignModal: React.FC = () => {
       };
     });
 
+    // 2.5 若开启「同性别配对」，先对当前副视频池（兼容统一池与按槽位池）尚未缓存的素材跑一遍本地离线性别识别（已缓存的秒过）
+    let activeGenderCache = genderCache;
+    const genderPoolFiles =
+      subPoolMode === 'unified'
+        ? poolSubFiles
+        : Array.from(
+            new Set([
+              ...ALL_SUB_SLOTS.flatMap((k) => poolSlotFiles[k] || []),
+              ...poolSubFiles,
+            ])
+          );
+    if (enableSubVideo && sameGenderPairing && genderPoolFiles.length > 0) {
+      const countsBefore = summarizeGenderCounts(genderPoolFiles, activeGenderCache);
+      if (countsBefore.unscanned > 0) {
+        const ctrl = new AbortController();
+        genderScanAbortRef.current = ctrl;
+        setGenderScanProgress({ done: 0, total: countsBefore.unscanned });
+        try {
+          activeGenderCache = await ensureMediaGenders(genderPoolFiles, activeGenderCache, {
+            signal: ctrl.signal,
+            onProgress: (done, total, nextCache) => {
+              setGenderScanProgress({ done, total });
+              setGenderCache(nextCache);
+            },
+          });
+          setGenderCache(activeGenderCache);
+        } catch (err: any) {
+          console.warn('[GenderDetect] 自动识别失败，将回退普通随机配片:', err?.message || err);
+        } finally {
+          setGenderScanProgress(null);
+          genderScanAbortRef.current = null;
+        }
+      }
+    }
+
+    const mediaGenderMap: Record<string, MediaGender> | undefined =
+      enableSubVideo && sameGenderPairing
+        ? Object.fromEntries(
+            Object.entries(activeGenderCache).map(([k, v]) => [k, v.gender])
+          )
+        : undefined;
+
     // 3. 若开启主/副视频填充：计算各行主/副视频槽位更新（同行内主视频与全部副视频绝不重复）
     const subVideoUpdates = enableSubVideo
       ? distributeSubVideosToRows(
@@ -1730,6 +1792,8 @@ export const MultiPresetAssignModal: React.FC = () => {
             includeMainVideo,
             mainVideoMode: effectiveMainMode,
             mainVideoPool: poolMainFiles,
+            sameGenderPairing,
+            mediaGenderMap,
           }
         )
       : {};
@@ -1915,6 +1979,7 @@ export const MultiPresetAssignModal: React.FC = () => {
       subPoolMode,
       fillMode,
       clearUnusedSlots,
+      sameGenderPairing,
       batchTrimMode,
       batchTrimStart,
       batchTrimEnd,
@@ -1964,8 +2029,8 @@ export const MultiPresetAssignModal: React.FC = () => {
         : '';
       summaryParts.push(
         subPoolMode === 'perSlot'
-          ? `${mainLabel}副视频按槽位独立路径填充 (同行无重)`
-          : `${mainLabel}副视频随机填充 (${activeSubVideoCount}个素材·同行无重)`
+          ? `${mainLabel}副视频按槽位独立路径填充 (同行无重${sameGenderPairing ? '·同性别配对' : ''})`
+          : `${mainLabel}副视频随机填充 (${activeSubVideoCount}个素材·同行无重${sameGenderPairing ? '·同性别配对' : ''})`
       );
     }
     if (enablePreset) {
@@ -2040,6 +2105,7 @@ export const MultiPresetAssignModal: React.FC = () => {
       subPoolMode,
       fillMode,
       clearUnusedSlots,
+      sameGenderPairing,
       batchTrimMode,
       batchTrimStart,
       batchTrimEnd,
@@ -3903,6 +3969,226 @@ export const MultiPresetAssignModal: React.FC = () => {
                   </label>
                 </div>
 
+                {/* 同性别配对（同时支持统一随机池与按槽位分路径模式，3分屏/多格自动两男或两女，绝不混搭） */}
+                {(() => {
+                  const activeGenderFiles =
+                    subPoolMode === 'unified'
+                      ? subVideoFiles
+                      : Array.from(
+                          new Set([
+                            ...ALL_SUB_SLOTS.flatMap((k) => slotFiles[k] || []),
+                            ...subVideoFiles,
+                          ])
+                        );
+                  const gStats = summarizeGenderCounts(activeGenderFiles, genderCache);
+                  const isScanning = genderScanProgress !== null;
+                  const handleRunGenderScan = async (forceRescanAi = false) => {
+                    if (isScanning || activeGenderFiles.length === 0) return;
+                    const total = forceRescanAi
+                      ? activeGenderFiles.filter((p) => genderCache[p]?.source !== 'manual').length
+                      : gStats.unscanned;
+                    if (total === 0) return;
+                    const ctrl = new AbortController();
+                    genderScanAbortRef.current = ctrl;
+                    setGenderScanProgress({ done: 0, total });
+                    try {
+                      const next = await ensureMediaGenders(activeGenderFiles, genderCache, {
+                        forceRescanAi,
+                        signal: ctrl.signal,
+                        onProgress: (done, t, c) => {
+                          setGenderScanProgress({ done, total: t });
+                          setGenderCache(c);
+                        },
+                      });
+                      setGenderCache(next);
+                    } catch (err: any) {
+                      alert(`本地性别识别失败：${err?.message || err}`);
+                    } finally {
+                      setGenderScanProgress(null);
+                      genderScanAbortRef.current = null;
+                    }
+                  };
+                  const cycleManualGender = async (filePath: string) => {
+                    const cur = genderCache[filePath]?.gender || 'unknown';
+                    const nextG: MediaGender =
+                      cur === 'male' ? 'female' : cur === 'female' ? 'unknown' : 'male';
+                    const entry: MediaGenderEntry = {
+                      gender: nextG,
+                      confidence: 1,
+                      source: 'manual',
+                      updatedAt: new Date().toISOString(),
+                    };
+                    setGenderCache((prev) => ({ ...prev, [filePath]: entry }));
+                    try {
+                      await api.saveMediaGenderEntries({ [filePath]: entry });
+                    } catch {}
+                  };
+                  return (
+                    <div
+                      style={{
+                        borderTop: '1px dashed #1e2235',
+                        paddingTop: 8,
+                        display: 'flex',
+                        flexDirection: 'column',
+                        gap: 6,
+                        fontSize: 11,
+                      }}
+                    >
+                      <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 8 }}>
+                        <label
+                          style={{ display: 'inline-flex', alignItems: 'center', gap: 6, cursor: 'pointer' }}
+                          title="仅对单个画面恰好使用 2 个副视频的版式生效（如三分屏、1:1左2右1/左1右2、三段横切），自动两男或两女；四分屏及更多格数保持自由男女混搭"
+                        >
+                          <input
+                            type="checkbox"
+                            checked={sameGenderPairing}
+                            onChange={(e) => setSameGenderPairing(e.target.checked)}
+                            style={{ accentColor: '#38bdf8' }}
+                          />
+                          <span style={{ color: sameGenderPairing ? '#38bdf8' : '#cbd5e1', fontWeight: 600 }}>
+                            同性别配对（仅限2个副视频：两男/两女，4分屏+自由混搭）
+                          </span>
+                        </label>
+
+                        {sameGenderPairing && activeGenderFiles.length > 0 && (
+                          <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' }}>
+                            {isScanning ? (
+                              <span style={{ color: '#38bdf8', fontWeight: 600 }}>
+                                本地识别中 {genderScanProgress.done}/{genderScanProgress.total}…
+                              </span>
+                            ) : (
+                              <>
+                                <span
+                                  style={{
+                                    padding: '1px 7px',
+                                    borderRadius: 99,
+                                    background: 'rgba(56, 189, 248, 0.12)',
+                                    border: '1px solid rgba(56, 189, 248, 0.3)',
+                                    color: '#bae6fd',
+                                    fontSize: 10.5,
+                                  }}
+                                >
+                                  男 {gStats.male} · 女 {gStats.female}
+                                  {gStats.unknown > 0 ? ` · 未知 ${gStats.unknown}` : ''}
+                                  {gStats.unscanned > 0 ? ` · 待识 ${gStats.unscanned}` : ''}
+                                </span>
+                                {gStats.unscanned > 0 && (
+                                  <button
+                                    type="button"
+                                    onClick={() => handleRunGenderScan(false)}
+                                    style={{
+                                      padding: '2px 8px',
+                                      fontSize: 10.5,
+                                      fontWeight: 600,
+                                      borderRadius: 4,
+                                      border: '1px solid rgba(56,189,248,0.45)',
+                                      background: 'rgba(56,189,248,0.16)',
+                                      color: '#7dd3fc',
+                                      cursor: 'pointer',
+                                    }}
+                                  >
+                                    立即识别
+                                  </button>
+                                )}
+                                <button
+                                  type="button"
+                                  onClick={() => setShowGenderReview((v) => !v)}
+                                  style={{
+                                    padding: '2px 7px',
+                                    fontSize: 10.5,
+                                    borderRadius: 4,
+                                    border: '1px solid #334155',
+                                    background: showGenderReview ? '#1e293b' : 'transparent',
+                                    color: '#94a3b8',
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {showGenderReview ? '收起核对' : '核对/改标'}
+                                </button>
+                              </>
+                            )}
+                          </div>
+                        )}
+                      </div>
+
+                      {sameGenderPairing && showGenderReview && activeGenderFiles.length > 0 && (
+                        <div
+                          style={{
+                            maxHeight: 150,
+                            overflowY: 'auto',
+                            background: '#0d101b',
+                            border: '1px solid #1e263b',
+                            borderRadius: 6,
+                            padding: '6px 8px',
+                            display: 'grid',
+                            gridTemplateColumns: 'repeat(auto-fill, minmax(210px, 1fr))',
+                            gap: 5,
+                          }}
+                        >
+                          {activeGenderFiles.map((fp) => {
+                            const entry = genderCache[fp];
+                            const g = entry?.gender;
+                            const baseName = fp.split(/[\\/]/).pop() || fp;
+                            const badgeStyle =
+                              g === 'male'
+                                ? { bg: 'rgba(59,130,246,0.2)', border: '#3b82f6', color: '#93c5fd', label: '男' }
+                                : g === 'female'
+                                ? { bg: 'rgba(236,72,153,0.2)', border: '#ec4899', color: '#f9a8d4', label: '女' }
+                                : g === 'unknown'
+                                ? { bg: 'rgba(148,163,184,0.15)', border: '#64748b', color: '#cbd5e1', label: '未知' }
+                                : { bg: 'rgba(100,116,139,0.1)', border: '#334155', color: '#64748b', label: '待识' };
+                            return (
+                              <div
+                                key={fp}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  justifyContent: 'space-between',
+                                  gap: 6,
+                                  padding: '3px 6px',
+                                  borderRadius: 4,
+                                  background: '#131726',
+                                }}
+                                title={`${fp}\n点击右侧标签可手动切换：男 → 女 → 未知（永久记住）`}
+                              >
+                                <span
+                                  style={{
+                                    overflow: 'hidden',
+                                    textOverflow: 'ellipsis',
+                                    whiteSpace: 'nowrap',
+                                    color: '#cbd5e1',
+                                    fontSize: 10.5,
+                                  }}
+                                >
+                                  {baseName}
+                                </span>
+                                <button
+                                  type="button"
+                                  onClick={() => cycleManualGender(fp)}
+                                  style={{
+                                    flexShrink: 0,
+                                    padding: '1px 7px',
+                                    borderRadius: 99,
+                                    fontSize: 10,
+                                    fontWeight: 700,
+                                    background: badgeStyle.bg,
+                                    border: `1px solid ${badgeStyle.border}`,
+                                    color: badgeStyle.color,
+                                    cursor: 'pointer',
+                                  }}
+                                >
+                                  {badgeStyle.label}
+                                  {entry?.source === 'manual' ? '·改' : ''}
+                                </button>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      )}
+                    </div>
+                  );
+                })()}
+
                 {/* 统一批量截取选项 */}
                 <div style={{ display: 'flex', alignItems: 'center', gap: 12, borderTop: '1px dashed #1e2235', paddingTop: 8, fontSize: 11 }}>
                   <span style={{ color: '#34d399', fontWeight: 600 }}>✂️ 统一截取：</span>
@@ -5715,27 +6001,33 @@ export const MultiPresetAssignModal: React.FC = () => {
             </button>
             <button
               onClick={handleExecute}
-              disabled={!isAnyEnabled}
+              disabled={!isAnyEnabled || genderScanProgress !== null}
               style={{
                 padding: '7px 18px',
                 fontSize: 12,
                 fontWeight: 700,
                 borderRadius: 6,
                 border: 'none',
-                cursor: isAnyEnabled ? 'pointer' : 'not-allowed',
-                background: isAnyEnabled
-                  ? 'linear-gradient(135deg, #f59e0b, #a855f7)'
-                  : '#232738',
-                color: isAnyEnabled ? '#fff' : '#64748b',
+                cursor: isAnyEnabled && genderScanProgress === null ? 'pointer' : 'not-allowed',
+                background:
+                  isAnyEnabled && genderScanProgress === null
+                    ? 'linear-gradient(135deg, #f59e0b, #a855f7)'
+                    : '#232738',
+                color: isAnyEnabled && genderScanProgress === null ? '#fff' : '#64748b',
                 display: 'flex',
                 alignItems: 'center',
                 gap: 6,
-                boxShadow: isAnyEnabled ? '0 4px 12px rgba(168, 85, 247, 0.3)' : 'none',
+                boxShadow:
+                  isAnyEnabled && genderScanProgress === null
+                    ? '0 4px 12px rgba(168, 85, 247, 0.3)'
+                    : 'none',
               }}
             >
               <Sparkles size={14} />
               <span>
-                {!isAnyEnabled
+                {genderScanProgress !== null
+                  ? `正在识别性别 ${genderScanProgress.done}/${genderScanProgress.total}…`
+                  : !isAnyEnabled
                   ? '请勾选上方功能'
                   : `一键应用到当前 ${targetRows.length} 行`}
               </span>

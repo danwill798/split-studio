@@ -1,5 +1,7 @@
 import React, { useEffect, useState } from 'react';
-import { ArrowLeftRight, ArrowUpDown, Ban, FolderOpen, MoreHorizontal, ScanFace, Shuffle, Trash2 } from 'lucide-react';
+import { ArrowLeftRight, ArrowUpDown, Ban, CheckSquare, FolderOpen, MoreHorizontal, ScanFace, Shuffle, Trash2 } from 'lucide-react';
+import { useStore } from '../../../store/index.js';
+import { findRowIdsByMainVideo } from '../../../../shared/main-video-selection.js';
 import {
   GridNode,
   GridSlotRole,
@@ -328,118 +330,7 @@ export const GridStage: React.FC<GridStageProps> = ({
             ))}
         </div>
       )}
-      {!gridWin && showGuides && !previewLocked && (
-        <>
-          {/* 全幅状态下悬停画布顶边即可向下拉出顶部留白 */}
-          <div
-            onPointerDown={(e) => handleGridWinPointerDown('top', e)}
-            onPointerMove={handleGridWinPointerMove}
-            onPointerUp={handleGridWinPointerUp}
-            onMouseEnter={() => setHoveredWinEdge('top')}
-            onMouseLeave={() => setHoveredWinEdge((cur) => (cur === 'top' ? null : cur))}
-            style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              width: '100%',
-              height: 10,
-              cursor: 'ns-resize',
-              zIndex: gridWinDrag?.mode === 'top' ? 58 : 54,
-              display: 'flex',
-              alignItems: 'flex-start',
-              justifyContent: 'center',
-              userSelect: 'none',
-            }}
-            title="向下拖动开启视窗顶部留白"
-          >
-            {(hoveredWinEdge === 'top' || gridWinDrag?.mode === 'top') && (
-              <div
-                style={{
-                  width: '100%',
-                  height: 3,
-                  background: '#38bdf8',
-                  boxShadow: '0 0 8px #38bdf8',
-                  position: 'relative',
-                }}
-              >
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: '50%',
-                    top: 6,
-                    transform: 'translateX(-50%)',
-                    padding: '1px 7px',
-                    borderRadius: 999,
-                    background: 'rgba(15, 23, 42, 0.9)',
-                    border: '1px solid rgba(56, 189, 248, 0.65)',
-                    color: '#bae6fd',
-                    fontSize: 9.5,
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  ▼ 向下拖动拉出顶部留白
-                </span>
-              </div>
-            )}
-          </div>
-          {/* 全幅状态下悬停画布底边即可向上拉出底部留白 */}
-          <div
-            onPointerDown={(e) => handleGridWinPointerDown('bottom', e)}
-            onPointerMove={handleGridWinPointerMove}
-            onPointerUp={handleGridWinPointerUp}
-            onMouseEnter={() => setHoveredWinEdge('bottom')}
-            onMouseLeave={() => setHoveredWinEdge((cur) => (cur === 'bottom' ? null : cur))}
-            style={{
-              position: 'absolute',
-              left: 0,
-              bottom: 0,
-              width: '100%',
-              height: 10,
-              cursor: 'ns-resize',
-              zIndex: gridWinDrag?.mode === 'bottom' ? 58 : 54,
-              display: 'flex',
-              alignItems: 'flex-end',
-              justifyContent: 'center',
-              userSelect: 'none',
-            }}
-            title="向上拖动开启视窗底部留白"
-          >
-            {(hoveredWinEdge === 'bottom' || gridWinDrag?.mode === 'bottom') && (
-              <div
-                style={{
-                  width: '100%',
-                  height: 3,
-                  background: '#38bdf8',
-                  boxShadow: '0 0 8px #38bdf8',
-                  position: 'relative',
-                }}
-              >
-                <span
-                  style={{
-                    position: 'absolute',
-                    left: '50%',
-                    bottom: 6,
-                    transform: 'translateX(-50%)',
-                    padding: '1px 7px',
-                    borderRadius: 999,
-                    background: 'rgba(15, 23, 42, 0.9)',
-                    border: '1px solid rgba(56, 189, 248, 0.65)',
-                    color: '#bae6fd',
-                    fontSize: 9.5,
-                    fontWeight: 600,
-                    whiteSpace: 'nowrap',
-                    pointerEvents: 'none',
-                  }}
-                >
-                  ▲ 向上拖动拉出底部留白
-                </span>
-              </div>
-            )}
-          </div>
-        </>
-      )}
+      {/* 默认不允许从画布顶/底边拖拽自动开启视窗模式，仅在用户手动打开「视窗模式」开关后显示上下边线手柄 */}
       {gridWin && showGuides && (
         <>
           {/* 视窗上边线：直接上下拖动独立调整顶边位置（底边保持不动） */}
@@ -1433,6 +1324,24 @@ export const GridStage: React.FC<GridStageProps> = ({
                 <Ban size={11} />
                 <span>排除并换下个</span>
               </button>
+              {cell.role === 'long' && activeRow.longVideo && (() => {
+                const st = useStore.getState();
+                const tab = st.project.tabs.find((t) => t.id === st.activeTabId);
+                const sameCnt = tab ? findRowIdsByMainVideo(tab.rows, activeRow.longVideo).length : 0;
+                if (sameCnt < 2) return null;
+                return (
+                  <button
+                    type="button"
+                    style={{ ...itemStyle, color: '#7dd3fc' }}
+                    onClick={closeAnd(() => {
+                      useStore.getState().selectRowsByMainVideo(activeRow.longVideo, 'replace');
+                    })}
+                  >
+                    <CheckSquare size={11} />
+                    <span>勾选本表同主视频 ({sameCnt}条)</span>
+                  </button>
+                );
+              })()}
               <button
                 type="button"
                 style={itemStyle}

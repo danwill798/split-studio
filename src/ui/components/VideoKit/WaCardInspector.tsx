@@ -22,6 +22,7 @@ import {
   WA_PHONE_LINE_RE,
 } from '../../../shared/wa-card.js';
 import {
+  extractUniformRichColor,
   hasInlineColorTags,
   stripInlineColorTags,
 } from '../../../shared/rich-runs.js';
@@ -131,12 +132,20 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
   };
 
   const handleChangePhones = (nextPhones: string) => {
-    onPatch({ phones: nextPhones });
+    const uniformColor = extractUniformRichColor(nextPhones);
+    onPatch({
+      phones: nextPhones,
+      ...(uniformColor ? { phoneColor: uniformColor } : {}),
+    });
     syncRowSlotText(nextPhones, effectiveBody);
   };
 
   const handleChangeDefaultText = (nextBody: string) => {
-    onPatch({ defaultText: nextBody });
+    const uniformColor = extractUniformRichColor(nextBody);
+    onPatch({
+      defaultText: nextBody,
+      ...(uniformColor ? { textColor: uniformColor } : {}),
+    });
     syncRowSlotText(effectivePhones, nextBody);
   };
 

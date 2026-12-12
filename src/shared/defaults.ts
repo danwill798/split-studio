@@ -78,7 +78,7 @@ export function getPresetStyleGroupMeta(
  * 统一规范（针对欧美与非洲圣经查经/见证/问答爆款短视频调优）：
  * 1. 所有常规官方预设默认关闭「背景发光 (boxShadows)」与「双色边框发光 (borderGlow)」，仅在需要时按需开启。
  * 2. 默认跟随分界线居中：所有标题卡 (0~8s) 与邀约号码卡默认开启 anchor: 'split', anchorBias: 'center'，2~3 行 autoHeight 自适应高度。
- * 3. 邀约号码卡统一 10s 渐入：start: 10, end: null, fadeIn: 0.3, fadeOut: 0。
+ * 3. 邀约号码卡统一 15s 渐入：start: 15, end: null, fadeIn: 0.3, fadeOut: 0。
  */
 const BUILTIN_TS = '2026-01-01T00:00:00.000Z';
 const T = makeTextLayer;
@@ -355,7 +355,7 @@ function makeStandardInviteLayer(
     name,
     defaultText: resolvedDefaultText,
     phones: WA_DEFAULT_PHONES,
-    start: options?.start ?? 10,
+    start: options?.start ?? 15,
     variant,
     sizing: options?.sizing ?? (isSandwich ? 'fullWidth' : 'auto'),
     w,

@@ -14,13 +14,24 @@ export function hexToRgba(hex: string = '#000000', alpha: number = 1): string {
 
 interface WatermarkOverlayProps {
   watermarks: WatermarkItem[];
-  /** 预览缩放比例，默认 1.0 (即 1080x1920 原生尺寸) */
+  /** 真实画布宽度，默认 1080（支持 9:16 / 1:1 / 4:5 / 16:9 全部画幅） */
+  width?: number;
+  /** 真实画布高度，默认 1920（支持 9:16 / 1:1 / 4:5 / 16:9 全部画幅） */
+  height?: number;
+  /** 预览缩放比例，默认 1.0 */
   scale?: number;
 }
 
-export const WatermarkOverlay: React.FC<WatermarkOverlayProps> = ({ watermarks, scale = 1.0 }) => {
+export const WatermarkOverlay: React.FC<WatermarkOverlayProps> = ({
+  watermarks,
+  width = 1080,
+  height = 1920,
+  scale = 1.0,
+}) => {
   const activeWatermarks = (watermarks || []).filter((wm) => wm.enabled);
   if (activeWatermarks.length === 0) return null;
+  const canvasW = width > 0 ? width : 1080;
+  const canvasH = height > 0 ? height : 1920;
 
   return (
     <div
@@ -28,8 +39,8 @@ export const WatermarkOverlay: React.FC<WatermarkOverlayProps> = ({ watermarks, 
         position: 'absolute',
         top: 0,
         left: 0,
-        width: 1080,
-        height: 1920,
+        width: canvasW,
+        height: canvasH,
         transform: `scale(${scale})`,
         transformOrigin: 'top left',
         pointerEvents: 'none',
@@ -169,6 +180,7 @@ export const WatermarkOverlay: React.FC<WatermarkOverlayProps> = ({ watermarks, 
               lineHeight: 1.25,
               padding: `${padV}px ${padH}px`,
               borderRadius: `${radius}px`,
+              maxWidth: Math.max(80, canvasW - margin * 2),
               whiteSpace: 'pre-wrap',
               wordBreak: 'break-word',
               userSelect: 'none',

@@ -1,4 +1,12 @@
-import { Project, Preset, MediaInfo, LayerGroupTemplate, GridPreset, PhoneGroupPreset } from '../../shared/types.js';
+import {
+  Project,
+  Preset,
+  MediaInfo,
+  MediaGenderEntry,
+  LayerGroupTemplate,
+  GridPreset,
+  PhoneGroupPreset,
+} from '../../shared/types.js';
 import type {
   ExportNameSource,
   ExportDateFormat,
@@ -1157,4 +1165,24 @@ export async function fetchHistoryReleases(
   const res = await fetch(`${API_BASE}/api/update/releases${qs}`);
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return res.json();
+}
+
+export async function fetchMediaGenderCache(): Promise<Record<string, MediaGenderEntry>> {
+  const res = await fetch(`${API_BASE}/api/media-gender`);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.entries || {};
+}
+
+export async function saveMediaGenderEntries(
+  entries: Record<string, Partial<MediaGenderEntry>>
+): Promise<Record<string, MediaGenderEntry>> {
+  const res = await fetch(`${API_BASE}/api/media-gender`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ entries }),
+  });
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const json = await res.json();
+  return json.entries || {};
 }

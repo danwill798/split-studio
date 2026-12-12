@@ -130,6 +130,30 @@ export function moveLayerInStack<T extends Layer = Layer>(
 }
 
 /**
+ * 判断图层在画布预览区是否应自动「鼠标穿透」（不拦截底层视频拖拽、分界线与下方图层的点选）：
+ * 1. 显式锁定 (`layer.locked === true`) 的任意图层；
+ * 2. 覆盖画布 >= 85% 面积的全画布氛围/边框类媒体覆层（如飘雪 GIF、暖金散景、全屏细金框等）。
+ *
+ * 注意：鼠标穿透仅影响画布区直接点选，用户仍可随时在右侧「图层」列表中点击选中、调透明度、改时间、隐藏或删除该图层。
+ */
+export function shouldLayerPassThroughPointer(
+  layer: { type?: Layer['type']; w?: number; h?: number; locked?: boolean } | null | undefined,
+  canvasW = 1080,
+  canvasH = 1920
+): boolean {
+  if (!layer) return false;
+  if (layer.locked) return true;
+  if (layer.type === 'media') {
+    const cw = canvasW > 0 ? canvasW : 1080;
+    const ch = canvasH > 0 ? canvasH : 1920;
+    if ((layer.w || 0) >= cw * 0.85 && (layer.h || 0) >= ch * 0.85) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * 计算视频类覆层媒体在当前预览时间点 (`previewTime`) 应定格或播放的内部秒数
  */
 export function computeMediaVideoTargetTime(

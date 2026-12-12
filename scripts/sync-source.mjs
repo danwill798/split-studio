@@ -63,6 +63,13 @@ if (fs.existsSync(stickersBackup)) {
   console.log('[sync-source] Preserved packager MIT public/stickers (source public/stickers is empty)');
 }
 
+// Per release preference, exclude bundled public/fonts to keep desktop installers compact
+const packagerFontsDir = path.join(packagerRoot, 'public', 'fonts');
+if (fs.existsSync(packagerFontsDir)) {
+  fs.rmSync(packagerFontsDir, { recursive: true, force: true });
+  console.log('[sync-source] Excluded public/fonts from packaged release');
+}
+
 const remotionFilesToRemove = [
   'src/remotion/CardStill.tsx',
   'src/remotion/WatermarkStill.tsx',
@@ -251,6 +258,9 @@ patchTextFile('src/server/routes/stickers.ts', [
 ]);
 
 // 5. Desktop updater compatibility (reads app.getVersion() & avoids unpacking source over app.asar)
+const packagerPkg = JSON.parse(fs.readFileSync(path.join(packagerRoot, 'package.json'), 'utf8'));
+const appVersion = packagerPkg.version || '1.1.1';
+
 patchTextFile('src/server/services/updater.ts', [
   [
     "  const pkgPath = path.join(rootDir, 'package.json');",
@@ -268,6 +278,17 @@ patchTextFile('src/server/services/updater.ts', [
   }`,
   ],
 ]);
+
+for (const uiVerFile of ['src/ui/components/TopMenuBar.tsx', 'src/ui/components/UpdatePanelCard.tsx']) {
+  const full = path.join(packagerRoot, uiVerFile);
+  if (fs.existsSync(full)) {
+    const raw = fs.readFileSync(full, 'utf8');
+    if (raw.includes("'1.1.0'")) {
+      fs.writeFileSync(full, raw.replaceAll("'1.1.0'", `'${appVersion}'`), 'utf8');
+      console.log(`[sync-source] Updated fallback version in ${uiVerFile} -> ${appVersion}`);
+    }
+  }
+}
 
 // 6. UI updates (types, FFmpeg setup modal, clean placeholders)
 patchTextFile('src/ui/api/index.ts', [

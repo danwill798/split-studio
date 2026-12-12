@@ -11,6 +11,7 @@ import {
 export { buildFeatherMask, colorWithAlpha };
 import { renderInlineIconHtml } from '../../shared/inline-icons';
 import { parseRuns, serializeRuns, splitRunsByNewline, RichRun } from '../../shared/rich-runs';
+import { isSingleWeightFontFamily, resolveEffectiveFontWeight } from '../../shared/fonts';
 
 export interface TextCardProps {
   layer: TextCardLayer;
@@ -336,6 +337,7 @@ export function measureTextFit(
       };
     }
     const cleanFamily = family.includes(',') ? family : `"${family}", sans-serif`;
+    const effectiveWeight = resolveEffectiveFontWeight(family, weight);
 
     const evaluateAt = (baseS: number) => {
       let totalLines = 0;
@@ -345,7 +347,7 @@ export function measureTextFit(
         const lineScale = lineScales[i] ?? 1;
         const inlineMax = inlineMaxScaleForLine(lineRuns[i] || [], baseS);
         const paraFs = baseS * lineScale * inlineMax;
-        ctx.font = `${n.text.italic ? 'italic ' : ''}${weight} ${paraFs}px ${cleanFamily}`;
+        ctx.font = `${n.text.italic ? 'italic ' : ''}${effectiveWeight} ${paraFs}px ${cleanFamily}`;
         if ('letterSpacing' in ctx) (ctx as any).letterSpacing = `${letterSpacing}px`;
         const paraLines = toks ? countLinesForTokens(ctx, toks, availW) : 1;
         totalLines += paraLines;
@@ -775,14 +777,17 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [displayText, n, fontsTick]
   );
+  const singleWeightFont = isSingleWeightFontFamily(n.text.family);
+  const effectiveWeight = resolveEffectiveFontWeight(n.text.family, n.text.weight);
+
   const richHtml = useMemo(
     () =>
       compileRichTextToHtml(applyLineScalesToText(displayText, n.text.lineScales), {
-        baseWeight: n.text.weight,
+        baseWeight: effectiveWeight,
         hasTextStroke: Boolean(n.text.stroke),
         useGradientText: Boolean(n.text.gradient),
       }),
-    [displayText, n.text.lineScales, n.text.weight, n.text.stroke, n.text.gradient]
+    [displayText, n.text.lineScales, effectiveWeight, n.text.stroke, n.text.gradient]
   );
 
   const { box, text: t, textBg, brush, deco, sizing, growFrom } = n;
@@ -885,7 +890,8 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
     transform: t.offsetX || t.offsetY ? `translate(${t.offsetX}px, ${t.offsetY}px)` : undefined,
     fontFamily: t.family,
     fontSize: `${fontSize}px`,
-    fontWeight: t.weight,
+    fontWeight: effectiveWeight,
+    fontSynthesis: singleWeightFont ? 'style' : undefined,
     fontStyle: t.italic ? 'italic' : 'normal',
     textDecoration: decorations || 'none',
     textTransform: t.transform,

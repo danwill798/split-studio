@@ -113,6 +113,7 @@ export class RenderQueue extends EventEmitter {
   private retryContexts: Map<string, QueueItemContext> = new Map();
   private isProcessing = false;
   private cancelledIds = new Set<string>();
+  private prewarmedIds = new Set<string>();
   private currentOpts: EnqueueOptions = {};
   private activeOutputDir?: string;
   private progressTimer: NodeJS.Timeout | null = null;
@@ -463,6 +464,7 @@ export class RenderQueue extends EventEmitter {
       const savedCtx = this.retryContexts.get(id);
       if (!savedCtx) continue;
       this.cancelledIds.delete(id);
+      this.prewarmedIds.delete(id);
       this.contexts.set(id, savedCtx);
       item.status = 'pending';
       item.percent = 0;
@@ -506,6 +508,7 @@ export class RenderQueue extends EventEmitter {
         }
       }
       killFfmpegProcess();
+      this.prewarmedIds.clear();
     }
     this.emitChange();
   }
@@ -520,10 +523,89 @@ export class RenderQueue extends EventEmitter {
 
   private emitProgressThrottled(): void {
     if (this.progressTimer) return;
+    // 大批量（>25 条）时适度拉长 SSE 推送间隔，减少前端 React 高频全表重绘导致的卡顿
+    const intervalMs = this.items.size > 25 ? 550 : 280;
     this.progressTimer = setTimeout(() => {
       this.progressTimer = null;
       this.emit('change', this.getState());
-    }, 280);
+    }, intervalMs);
+  }
+
+  /**
+   * 静帧提前预热流水线：当前任务进入 FFmpeg 编码阶段后，后台利用空闲的无头 Chrome 提前渲染后续 1~2 个排队任务的卡片与水印静帧，
+   * 下个任务被 worker 认领时可直接命中磁盘缓存（0ms 等待）。全程异步不阻塞主编码流程。
+   */
+  private prewarmUpcomingStills(
+    fallbackProject: Project,
+    fallbackPresets: Preset[],
+    limit = 2
+  ): void {
+    const candidates: QueueItem[] = [];
+    for (const next of this.items.values()) {
+      if (candidates.length >= limit) break;
+      if (
+        next.status === 'pending' &&
+        !this.cancelledIds.has(next.id) &&
+        !this.prewarmedIds.has(next.id)
+      ) {
+        this.prewarmedIds.add(next.id);
+        candidates.push(next);
+      }
+    }
+    if (candidates.length === 0) return;
+
+    void (async () => {
+      for (const next of candidates) {
+        if (this.cancelledIds.has(next.id) || next.status !== 'pending') continue;
+        try {
+          const ctx = this.contexts.get(next.id);
+          const proj = ctx?.project || fallbackProject;
+          const presets = ctx?.presets || fallbackPresets;
+          const opts = ctx?.opts || this.currentOpts;
+          const spec = resolveRow(
+            next.row,
+            next.index,
+            proj,
+            presets,
+            {},
+            {
+              includeIndex: opts.includeIndex,
+              indexFormat: opts.indexFormat,
+              startIndex: opts.startIndex,
+              nameSource: opts.nameSource,
+              customTemplate: opts.customTemplate,
+              customPrefix: opts.customPrefix,
+              customSuffix: opts.customSuffix,
+              includeLayoutTag: opts.includeLayoutTag,
+              dateFormat: opts.dateFormat,
+              scheduleStartDate: opts.scheduleStartDate,
+              schedulePerDay: opts.schedulePerDay,
+              maxTitleLength: opts.maxTitleLength,
+              illegalCharMode: opts.illegalCharMode,
+              subfolderMode: opts.subfolderMode,
+              importTitleRule: opts.importTitleRule,
+            },
+            next.tabLayout,
+            next.tabGridLayout
+          );
+          const textLayers = spec.layers.filter((l) => l.type === 'textCard' || l.type === 'waCard');
+          for (const layer of textLayers) {
+            if (this.cancelledIds.has(next.id) || next.status !== 'pending') break;
+            await renderCardStill(layer as any, layer.text, spec.width, spec.height);
+          }
+          const activeWatermarks = (proj.watermarks || []).filter((w) => w.enabled);
+          if (
+            activeWatermarks.length > 0 &&
+            !this.cancelledIds.has(next.id) &&
+            next.status === 'pending'
+          ) {
+            await renderWatermarkStill(activeWatermarks, spec.width, spec.height);
+          }
+        } catch {
+          // 预热为最佳努力优化，任何异常静默忽略，由正式执行阶段兜底处理
+        }
+      }
+    })();
   }
 
   private hasPendingItems(): boolean {
@@ -547,7 +629,7 @@ export class RenderQueue extends EventEmitter {
         const settings = getSettings();
         const requestedConcurrency = Math.max(
           1,
-          Math.min(4, this.currentOpts.concurrency || settings.concurrency || 2)
+          Math.min(4, this.currentOpts.concurrency || settings.concurrency || 3)
         );
         // 纯 CPU 编码（无 NVIDIA 显卡或手动指定 libx264）时自动限制安全并发上限（1~2 路），避免低配/办公笔记本同时跑 4 路 x264 卡死
         let isCpuOnly = settings.encoder === 'libx264';
@@ -793,25 +875,33 @@ export class RenderQueue extends EventEmitter {
       }
 
       const stillPaths: Record<string, string> = {};
+      const stillCrops: Record<string, { x: number; y: number; w: number; h: number }> = {};
       const textLayers = spec.layers.filter((l) => l.type === 'textCard' || l.type === 'waCard');
       const stillResults = await Promise.all(
         textLayers.map(async (layer) => {
           const res = await renderCardStill(layer as any, layer.text, spec.width, spec.height);
-          return { id: layer.id, filePath: res.filePath };
+          return { id: layer.id, filePath: res.filePath, crop: res.crop };
         })
       );
       for (const r of stillResults) {
         stillPaths[r.id] = r.filePath;
+        if (r.crop) {
+          stillCrops[r.id] = r.crop;
+        }
       }
 
       // 渲染启用中的 AI 水印 (VideoKit 架构移植)
       let watermarkPath: string | undefined;
+      let watermarkCrop: { x: number; y: number; w: number; h: number } | undefined;
       const activeWatermarks = (project.watermarks || []).filter((w) => w.enabled);
       if (activeWatermarks.length > 0) {
         try {
           const wmRes = await renderWatermarkStill(activeWatermarks, spec.width, spec.height);
           if (wmRes?.filePath) {
             watermarkPath = wmRes.filePath;
+            if (wmRes.crop) {
+              watermarkCrop = wmRes.crop;
+            }
           }
         } catch (err) {
           console.warn('[Queue] 水印渲染异常，跳过水印合成:', (err as Error).message);
@@ -820,14 +910,17 @@ export class RenderQueue extends EventEmitter {
 
       if (this.cancelledIds.has(item.id)) return;
 
-      // 6. FFmpeg 合成（应用静默低占用 / 全力极速模式）
+      // 6. FFmpeg 合成（应用静默低占用 / 全力极速模式，同时后台预热后续 2 个排队任务的静帧）
       item.status = 'encoding';
       this.emitChange();
+      this.prewarmUpcomingStills(project, presets, 2);
 
       const res = await renderRowWithFfmpeg(spec, {
         taskId: item.id,
         stillPaths,
+        stillCrops,
         watermarkPath,
+        watermarkCrop,
         performanceMode: opts.performanceMode || 'full',
         videoQuality: opts.videoQuality,
         maxFileSizeMB: opts.maxFileSizeMB,
@@ -855,6 +948,7 @@ export class RenderQueue extends EventEmitter {
       this.emitChange();
     } finally {
       this.contexts.delete(item.id);
+      this.prewarmedIds.delete(item.id);
       if (item.status === 'done' || item.status === 'skipped') {
         this.retryContexts.delete(item.id);
       }

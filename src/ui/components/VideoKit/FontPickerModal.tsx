@@ -415,6 +415,8 @@ export const FontPickerModal: React.FC<FontPickerModalProps> = ({
                     style={{
                       fontFamily: font.value,
                       fontSize: `${previewSize}px`,
+                      fontWeight: 400,
+                      fontSynthesis: 'style',
                       color: active ? '#fcd34d' : '#f1f5f9',
                       lineHeight: 1.25,
                       wordBreak: 'break-word',

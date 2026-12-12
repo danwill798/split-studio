@@ -9,6 +9,7 @@ import {
   computeMediaVideoTargetTime,
   getLayerContentZIndex,
   isVideoMediaPath,
+  shouldLayerPassThroughPointer,
 } from '../../../shared/media-layer.js';
 import { TextCard } from '../../../remotion/components/TextCard';
 import { WaCard } from '../../../remotion/components/WaCard';
@@ -261,6 +262,11 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
 
         const isSelected = layer.id === selectedLayerId;
         const autoText = isAutoTextLayer(layer);
+        const passThrough = shouldLayerPassThroughPointer(
+          layer,
+          effectiveCanvasW,
+          effectiveCanvasH
+        );
         const leftPx = layer.x * previewScale;
         const topPx = layer.y * previewScale;
         const widthPx = layer.w * previewScale;
@@ -293,7 +299,7 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
               height: heightPx,
               zIndex: getLayerContentZIndex(layerIdx),
               mixBlendMode: activeBlend as any,
-              pointerEvents: autoText ? 'none' : 'auto',
+              pointerEvents: autoText || passThrough ? 'none' : 'auto',
               cursor: isSelected && showGuides ? 'move' : 'pointer',
               userSelect: 'none',
             }}
@@ -690,6 +696,11 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
         isSelectedVisible &&
         (() => {
           const useVisualBox = isAutoTextLayer(selectedLayer) && selectedBoxOffset !== null;
+          const selectedPassThrough = shouldLayerPassThroughPointer(
+            selectedLayer,
+            effectiveCanvasW,
+            effectiveCanvasH
+          );
           const leftPx = selectedLayer.x * previewScale;
           const topPx = useVisualBox
             ? selectedLayer.y * previewScale + selectedBoxOffset!.top
@@ -737,14 +748,20 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
                 style={{
                   position: 'absolute',
                   inset: -2,
-                  border: '1.5px solid #38bdf8',
-                  boxShadow: '0 0 10px rgba(56, 189, 248, 0.55)',
+                  border: selectedPassThrough
+                    ? '1.5px dashed rgba(56, 189, 248, 0.72)'
+                    : '1.5px solid #38bdf8',
+                  boxShadow: selectedPassThrough
+                    ? 'none'
+                    : '0 0 10px rgba(56, 189, 248, 0.55)',
                   borderRadius: 3,
-                  pointerEvents: 'auto',
-                  cursor: 'move',
+                  pointerEvents: selectedPassThrough ? 'none' : 'auto',
+                  cursor: selectedPassThrough ? 'default' : 'move',
                 }}
                 title={
-                  activeGroupBounds
+                  selectedPassThrough
+                    ? '全画布氛围/锁定层已自动开启鼠标穿透，可在右侧图层列表微调或删除'
+                    : activeGroupBounds
                     ? '按住拖拽整组移动（按住 Alt 可单独微调本层），双击水平居中'
                     : '按住拖拽移动图层坐标，双击水平居中'
                 }
@@ -781,6 +798,19 @@ export const PreviewLayerOverlays: React.FC<PreviewLayerOverlaysProps> = ({
                   {stackBadge}
                 </span>
                 <span>{selectedLayer.name || '图层'}</span>
+                {selectedPassThrough && (
+                  <span
+                    style={{
+                      background: 'rgba(16, 185, 129, 0.35)',
+                      padding: '0 4px',
+                      borderRadius: 2,
+                      fontSize: 8,
+                      color: '#d1fae5',
+                    }}
+                  >
+                    画布穿透
+                  </span>
+                )}
                 <span style={{ opacity: 0.85, fontSize: 8 }}>
                   {Math.round(selectedLayer.w)}×
                   {Math.round(useVisualBox ? selectedBoxOffset!.height / previewScale : selectedLayer.h)}

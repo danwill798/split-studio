@@ -2361,6 +2361,24 @@ const VkMediaCell: React.FC<{
           </button>
         )}
 
+        {/* 1号主视频：一键勾选本表共用同一主视频的所有任务 */}
+        {colKey === 'longVideo' && val && sameCount > 1 && (
+          <button
+            type="button"
+            className="ghost"
+            style={{ padding: 1, zIndex: 2, color: '#7dd3fc' }}
+            onClick={(e) => {
+              e.stopPropagation();
+              useStore
+                .getState()
+                .selectRowsByMainVideo(val, e.ctrlKey || e.metaKey || e.shiftKey ? 'add' : 'replace');
+            }}
+            title={`一键勾选本表使用同一主视频的 ${sameCount} 行任务（按住 Ctrl/Shift 追加勾选）`}
+          >
+            <CheckSquare size={11} />
+          </button>
+        )}
+
         {/* 批量替换相同素材按钮：当全表有多行使用了该素材时展示 */}
         {val && sameCount > 1 && (
           <button

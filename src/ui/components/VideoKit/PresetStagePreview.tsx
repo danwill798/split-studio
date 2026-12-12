@@ -8,6 +8,7 @@ import type {
   WaCardLayer,
 } from '../../../shared/types.js';
 import {
+  DEFAULT_GRID_LAYOUT,
   getCanvasDimensions,
   primaryHorizontalSplitPx,
   resolveGridWindow,
@@ -202,8 +203,8 @@ export const PresetStagePreview: React.FC<PresetStagePreviewProps> = React.memo(
         layout === 'grid' && gridWindowY != null && gridWindowH != null
           ? resolveGridWindow(gridWindowY, gridWindowH, canvasH)
           : null;
-      if (layout === 'grid' && gridLayout && !gridWin) {
-        return primaryHorizontalSplitPx(gridLayout, canvasH);
+      if (layout === 'grid' && !gridWin) {
+        return primaryHorizontalSplitPx(gridLayout || DEFAULT_GRID_LAYOUT, canvasH);
       }
       return splitPxFor(effectiveSplitY, canvasH);
     }, [rowSplitPx, layout, gridLayout, gridWindowY, gridWindowH, effectiveSplitY, canvasH]);
@@ -648,7 +649,10 @@ export const PresetStagePreview: React.FC<PresetStagePreviewProps> = React.memo(
           const fadeIn = layer.fadeIn ?? 0;
           const fadeOut = layer.fadeOut ?? 0;
           if (fadeIn > 0 && reviewTime < start + fadeIn) {
-            opacity *= Math.max(0, (reviewTime - start) / fadeIn);
+            // 静态预设预览刚好停在入场秒数（例如 start=15s、点击「15s 邀约」）时保持可见，避免因 (15-15)/fadeIn = 0 导致卡片“消失”
+            if (Math.abs(reviewTime - start) > 0.001) {
+              opacity *= Math.max(0, (reviewTime - start) / fadeIn);
+            }
           } else if (fadeOut > 0 && layer.end != null && reviewTime > end - fadeOut) {
             opacity *= Math.max(0, (end - reviewTime) / fadeOut);
           }

@@ -185,7 +185,7 @@ export const TopMenuBar: React.FC = () => {
   };
   const moreTitle = `更多操作：${[...collapsed.map((k) => collapsedLabel[k]), '大量制作', '添加任务行', '粘贴文案'].join(' / ')}`;
 
-  const [appVersion, setAppVersion] = useState('1.1.0');
+  const [appVersion, setAppVersion] = useState('1.1.1');
   const [hasUpdateDot, setHasUpdateDot] = useState(false);
 
   useEffect(() => {

@@ -130,7 +130,7 @@ function getDefaultSettings(): AppSettings {
     ffprobePath: detectBinaryPath('ffprobe'),
     encoder: 'auto',
     videoQuality: 'high',
-    concurrency: 2,
+    concurrency: 3,
     performanceMode: 'silent',
     autoDateFolder: true,
     includeIndex: true,
@@ -145,7 +145,7 @@ function getDefaultSettings(): AppSettings {
     exportScheduleStartDate: '',
     exportSchedulePerDay: 0,
     exportMaxTitleLength: 0,
-    exportIllegalCharMode: 'underscore',
+    exportIllegalCharMode: 'smart',
     exportSubfolderMode: 'date',
     importTitleRule: {
       ...DEFAULT_IMPORT_TITLE_RULE,

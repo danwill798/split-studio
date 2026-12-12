@@ -53,6 +53,7 @@ import {
 import {
   getSameTemplateRows,
   LayerEditScope,
+  propagateAddedLayerToRow,
   propagateLayerPatchToRow,
   propagateLayersListToRow,
   readLayerEditScope,
@@ -340,6 +341,11 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
     writeLayerEditScope(next);
   };
 
+  // 切换工程或标签页时自动重置回「仅本条」，防止在其他批次误触发「同模板全部」同步串行
+  useEffect(() => {
+    setEditScopeState('row');
+  }, [project.name, currentTab?.id]);
+
   const defaultPresetId = project.defaults.presetId || presets[0]?.id || 'orange-default';
   const sameTemplateRows = useMemo(
     () => getSameTemplateRows(currentTab?.rows || [], activeRow, defaultPresetId),
@@ -360,14 +366,12 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
   }, [currentLayers, selectedLayerIds, setSelectedLayerIds]);
 
   useEffect(() => {
-    if (currentLayers.length > 0) {
-      if (!selectedLayerId || !currentLayers.some((l) => l.id === selectedLayerId)) {
-        setSelectedLayerId(currentLayers[0].id);
-      }
-    } else {
+    // 仅当之前选中的图层已不存在（如被删除或切换任务）时清空选中；
+    // 绝不把用户主动取消选中（selectedLayerId === null，如点浮窗 ✕ 或画布空白处）强行重选回第一层
+    if (selectedLayerId && !currentLayers.some((l) => l.id === selectedLayerId)) {
       setSelectedLayerId(null);
     }
-  }, [currentLayers, selectedLayerId]);
+  }, [currentLayers, selectedLayerId, setSelectedLayerId]);
 
   const selectedLayer = useMemo(() => {
     return currentLayers.find((l) => l.id === selectedLayerId) || null;
@@ -385,6 +389,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       return;
     }
     updateRow(activeRow.id, { customLayers: newLayers });
+  };
+
+  const appendTaskLayer = (newLayer: Layer) => {
+    if (!activeRow) return;
+    updateRow(activeRow.id, { customLayers: [...currentLayers, newLayer] });
+    if (editScope === 'template' && sameTemplateRows.length > 1) {
+      for (const sibling of sameTemplateRows) {
+        if (sibling.id === activeRow.id) continue;
+        const synced = propagateAddedLayerToRow(sibling, activePreset?.layers, newLayer);
+        updateRow(sibling.id, { customLayers: synced });
+      }
+    }
   };
 
   const handleUpdateSelected = (
@@ -480,7 +496,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
   };
 
   const addTextLayer = (layer: TextCardLayer) => {
-    updateTaskLayers([...currentLayers, layer]);
+    appendTaskLayer(layer);
     setSelectedLayerId(layer.id);
   };
 
@@ -510,7 +526,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       name: count > 0 ? `WhatsApp 邀约卡 ${count + 1}` : 'WhatsApp 邀约卡',
       ...overrides,
     });
-    updateTaskLayers([...currentLayers, layer]);
+    appendTaskLayer(layer);
     setSelectedLayerId(layer.id);
   };
 
@@ -577,7 +593,7 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
           fit: 'contain',
           blendMode: 'source-over',
         };
-        updateTaskLayers([...currentLayers, newLayer]);
+        appendTaskLayer(newLayer);
         setSelectedLayerId(newId);
       };
 
@@ -652,13 +668,18 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       fit: 'contain',
       blendMode: 'source-over',
     };
-    updateTaskLayers([...currentLayers, newLayer]);
+    appendTaskLayer(newLayer);
     setSelectedLayerId(newId);
     if (typeof sticker.defaultEnd === 'number' && useStore.getState().previewTime >= sticker.defaultEnd) {
       setPreviewTime(0);
     }
-    setAddedStickerTip(`已添加「${sticker.name}」`);
-    setTimeout(() => setAddedStickerTip(''), 2200);
+    const syncedCount = editScope === 'template' && sameTemplateRows.length > 1 ? sameTemplateRows.length : 1;
+    setAddedStickerTip(
+      syncedCount > 1
+        ? `已同步添加「${sticker.name}」到同模板 ${syncedCount} 条任务`
+        : `已添加「${sticker.name}」`
+    );
+    setTimeout(() => setAddedStickerTip(''), 2600);
   };
 
   const showGroupToast = (msg: string) => {
@@ -1587,8 +1608,41 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
           </div>
         </div>
         {editScope === 'template' && sameTemplateRows.length > 1 && (
-          <div style={{ fontSize: 10.5, color: '#7dd3fc', lineHeight: 1.35 }}>
-            当前修改将同步到本表同模板的 {sameTemplateRows.length} 条任务（保留各行独立标题文案）
+          <div
+            style={{
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              gap: 6,
+              padding: '5px 8px',
+              borderRadius: 6,
+              background: 'rgba(245, 158, 11, 0.14)',
+              border: '1px solid rgba(245, 158, 11, 0.4)',
+              fontSize: 10.5,
+              color: '#fcd34d',
+              lineHeight: 1.35,
+            }}
+          >
+            <span>
+              ⚠️ 联动模式：增删改图层（含贴纸/emoji）将同步到同模板 {sameTemplateRows.length} 条任务
+            </span>
+            <button
+              type="button"
+              onClick={() => setEditScope('row')}
+              style={{
+                flexShrink: 0,
+                padding: '2px 6px',
+                borderRadius: 4,
+                border: '1px solid rgba(252, 211, 77, 0.45)',
+                background: 'rgba(245, 158, 11, 0.2)',
+                color: '#fef3c7',
+                fontSize: 10,
+                fontWeight: 600,
+                cursor: 'pointer',
+              }}
+            >
+              切回仅本条
+            </button>
           </div>
         )}
       </div>

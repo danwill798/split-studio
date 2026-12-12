@@ -1,0 +1,53 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 520 192" width="520" height="192">
+  <defs>
+    <linearGradient id="likeBgGrad" x1="0%" y1="35%" x2="100%" y2="65%">
+      <stop offset="0%" stop-color="#E40012" />
+      <stop offset="58%" stop-color="#EE0422" />
+      <stop offset="100%" stop-color="#FF0A43" />
+    </linearGradient>
+    <linearGradient id="likeTopGloss" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#FFFFFF" stop-opacity="0.16" />
+      <stop offset="52%" stop-color="#FFFFFF" stop-opacity="0.02" />
+      <stop offset="100%" stop-color="#FFFFFF" stop-opacity="0" />
+    </linearGradient>
+    <clipPath id="likeCardClip">
+      <rect x="24" y="22" width="472" height="148" rx="22" ry="22" />
+    </clipPath>
+    <filter id="likeShadow" x="-10%" y="-18%" width="120%" height="145%">
+      <feDropShadow dx="0" dy="5" stdDeviation="7" flood-color="#000000" flood-opacity="0.30" />
+    </filter>
+  </defs>
+  <g transform="translate(260, 96) scale(1.0000) translate(-260, -96)" filter="url(#likeShadow)">
+    
+    <g clip-path="url(#likeCardClip)">
+      <rect x="24" y="22" width="472" height="148" fill="url(#likeBgGrad)" />
+      <rect x="24" y="22" width="472" height="148" fill="url(#likeTopGloss)" />
+      
+      <!-- 竖直白分割线（分隔左侧大拇指区与右侧 LIKE 文字区） -->
+      <rect x="196" y="22" width="5" height="148" fill="#FFFFFF" fill-opacity="0.92" />
+      <!-- 左侧纯白翘起大拇指 -->
+      <g transform="translate(110, 96) rotate(-15.00) scale(1.060)">
+        
+  <rect x="-35" y="-5" width="14" height="35" rx="3.5" fill="#FFFFFF" />
+  <path
+    d="M -16 -5 C -11 -9 -7 -16 -5 -26 C -4 -33 0 -37 5 -36 C 9 -35 10 -29 8 -21 L 6 -11 L 26 -11 C 32 -11 36 -7 36 -1 C 36 2 35 4 33 6 C 35 8 35 12 32 15 C 33 18 32 22 29 24 C 29 27 26 30 21 30 L -12 30 C -15 30 -16 28 -16 25 Z"
+    fill="#FFFFFF"
+  />
+
+      </g>
+      
+      <!-- 右侧粗体几何感 LIKE 文案 -->
+      <text
+        x="348"
+        y="99"
+        text-anchor="middle"
+        dominant-baseline="central"
+        font-family="'Segoe UI Black', 'Arial Black', Arial, Helvetica, sans-serif"
+        font-weight="900"
+        font-size="64"
+        letter-spacing="3.5"
+        fill="#FFFFFF"
+      >LIKE</text>
+    </g>
+  </g>
+</svg>

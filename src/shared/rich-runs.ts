@@ -572,3 +572,42 @@ export function extractDarkInlineColor(raw: string | undefined): boolean {
     return lum !== null && lum < 95;
   });
 }
+
+/**
+ * 若整段可见富文本全部被同一种行内字体颜色包裹（如 `[color=#ca1212]+44...\n+44...[/color]`），
+ * 返回该统一色值；混色或未着色时返回 null。
+ */
+export function extractUniformRichColor(raw: string | undefined): string | null {
+  if (!raw || !/\[(?:color|c)=|<c\s+/i.test(raw)) return null;
+  const visible = parseRuns(raw).filter((r) => !r.icon && r.text.trim().length > 0);
+  if (visible.length === 0) return null;
+  const firstColor = visible[0].color?.trim();
+  if (!firstColor) return null;
+  const norm = firstColor.toLowerCase();
+  for (let i = 1; i < visible.length; i++) {
+    if ((visible[i].color?.trim() || '').toLowerCase() !== norm) return null;
+  }
+  return firstColor;
+}
+
+/**
+ * 若模板富文本的所有可见段共享同一套外层样式（如统一红色/加粗/字号），
+ * 将该统一样式继承到替换后的纯文本上，防止换号/换文案时丢失预设富文本配色。
+ */
+export function applyUniformRichStyleToPlainText(
+  templateRaw: string | undefined,
+  nextPlainText: string
+): string {
+  if (!templateRaw || !nextPlainText || !nextPlainText.trim()) return nextPlainText;
+  if (/\[(?:color|c|bg|mark|size|b|i|u|s)(?:=|\])|<c\s+/i.test(nextPlainText)) {
+    return nextPlainText;
+  }
+  const visible = parseRuns(templateRaw).filter((r) => !r.icon && r.text.trim().length > 0);
+  if (visible.length === 0) return nextPlainText;
+  const common = extractStyle(visible[0]);
+  if (Object.keys(common).length === 0) return nextPlainText;
+  for (let i = 1; i < visible.length; i++) {
+    if (!sameRunStyle(common, extractStyle(visible[i]))) return nextPlainText;
+  }
+  return serializeRuns([{ text: nextPlainText, ...common }]);
+}

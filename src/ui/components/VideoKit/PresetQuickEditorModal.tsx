@@ -214,7 +214,7 @@ function buildStarterLayers(canvasW: number, canvasH: number): Layer[] {
     y: waY,
     w: waW,
     h: waH,
-    start: 10,
+    start: 15,
     end: null,
     anchor: 'canvas',
     variant: 'dual-pill',
@@ -301,6 +301,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
   const [selectedRatios, setSelectedRatios] = useState<CanvasRatio[]>(
     initialBinding.ratios.length > 0 ? initialBinding.ratios : [currentRatio]
   );
+  const [bindingTouched, setBindingTouched] = useState<boolean>(false);
 
   const computeAutoCategory = (
     nextMode: 'layouts' | 'ratios' | 'any',
@@ -352,6 +353,15 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
       category: category.trim() || '未分类',
       layers,
       updatedAt: new Date().toISOString(),
+      ...(sourcePreset && (mode === 'edit' || mode === 'clone')
+        ? {
+            isBuiltin: false,
+            ...(sourcePreset.styleGroup ? { styleGroup: sourcePreset.styleGroup } : {}),
+            ...(sourcePreset.tags ? { tags: [...sourcePreset.tags] } : {}),
+            ...(sourcePreset.layoutTag ? { layoutTag: sourcePreset.layoutTag } : {}),
+            ...(typeof sourcePreset.order === 'number' ? { order: sourcePreset.order } : {}),
+          }
+        : {}),
     };
     if (bindMode === 'any') {
       base.layoutBindingMode = 'any';
@@ -360,8 +370,53 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
     } else if (bindMode === 'ratios' && selectedRatios.length > 0) {
       base.boundRatios = selectedRatios;
     }
+
+    // 完整保留或同步 layoutSnapshot：确保编辑弹窗里的预览与画廊外卡、主画布 1:1 一致，保存时绝不丢失画布快照
+    if (sourcePreset?.layoutSnapshot && (mode === 'edit' || mode === 'clone')) {
+      if (!bindingTouched) {
+        base.layoutSnapshot = structuredClone(sourcePreset.layoutSnapshot);
+      } else if (bindMode === 'layouts' && selectedLayoutIds.length > 0) {
+        const chosen = layoutChoices.find((c) => c.id === selectedLayoutIds[0]);
+        if (chosen) {
+          const prevSnap = sourcePreset.layoutSnapshot;
+          const nextRatio: CanvasRatio = chosen.boundCanvasRatio || prevSnap.canvasRatio || '9:16';
+          base.layoutSnapshot = {
+            ...(prevSnap.layout === chosen.layout ? structuredClone(prevSnap) : {}),
+            canvasRatio: nextRatio,
+            layout: chosen.layout,
+            ...(chosen.layout === 'grid'
+              ? {
+                  gridPresetId: chosen.gridPresetId ?? null,
+                  gridLayout: chosen.gridLayout ? structuredClone(chosen.gridLayout) : prevSnap.gridLayout ?? null,
+                  gridWindowY: chosen.windowEnabled ? chosen.windowY ?? null : null,
+                  gridWindowH: chosen.windowEnabled ? chosen.windowH ?? null : null,
+                }
+              : {}),
+          };
+        } else {
+          base.layoutSnapshot = structuredClone(sourcePreset.layoutSnapshot);
+        }
+      } else if (bindMode === 'ratios' && selectedRatios.length > 0) {
+        base.layoutSnapshot = {
+          ...structuredClone(sourcePreset.layoutSnapshot),
+          canvasRatio: selectedRatios[0],
+        };
+      }
+      // 若用户主动切到「不限排版」(bindMode === 'any')，不再强制绑定旧画布快照
+    }
     return base;
-  }, [mode, sourcePreset, name, category, layers, bindMode, selectedLayoutIds, selectedRatios]);
+  }, [
+    mode,
+    sourcePreset,
+    name,
+    category,
+    layers,
+    bindMode,
+    selectedLayoutIds,
+    selectedRatios,
+    bindingTouched,
+    layoutChoices,
+  ]);
 
   const previewSpec = useMemo(
     () => resolvePresetPreviewSpec(draftPreset, layoutChoices),
@@ -393,11 +448,20 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
 
   const mainCellSlot = useMemo(() => {
     const slots = slotsFor(
-      0.5,
-      'top',
+      typeof previewSpec.splitY === 'number' ? previewSpec.splitY : 0.5,
+      previewSpec.longPosition === 'bottom' ? 'bottom' : 'top',
       previewSpec.height,
       previewSpec.layout,
       {
+        windowY: previewSpec.layout === 'duet' ? previewSpec.duetWindowY : null,
+        windowH: previewSpec.layout === 'duet' ? previewSpec.duetWindowH : null,
+        splitX: previewSpec.layout === 'duet' ? previewSpec.duetSplitX : null,
+        duetSwapVideos: previewSpec.layout === 'duet' ? previewSpec.duetSwapVideos : null,
+        pipX: previewSpec.layout === 'pip' ? previewSpec.pipX : null,
+        pipY: previewSpec.layout === 'pip' ? previewSpec.pipY : null,
+        pipW: previewSpec.layout === 'pip' ? previewSpec.pipW : null,
+        pipH: previewSpec.layout === 'pip' ? previewSpec.pipH : null,
+        pipSwapVideos: previewSpec.layout === 'pip' ? previewSpec.pipSwapVideos : null,
         gridLayout: previewSpec.gridLayout,
         gridWindowY: previewSpec.gridWindowY,
         gridWindowH: previewSpec.gridWindowH,
@@ -453,6 +517,12 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
     });
   };
 
+  const getWaPreviewTime = (layer?: Pick<WaCardLayer, 'start' | 'fadeIn'> | null): number => {
+    const start = layer?.start ?? 15;
+    const fadeIn = layer?.fadeIn ?? 0;
+    return Math.min(35, Math.max(16, Math.ceil(start + fadeIn + 1)));
+  };
+
   const toggleTitleEnabled = () => {
     if (titleLayer) {
       updateTitleLayer({ enabled: titleLayer.enabled === false });
@@ -467,11 +537,11 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
   const toggleWaEnabled = () => {
     if (waLayer) {
       updateWaLayer({ enabled: waLayer.enabled === false });
-      if (waLayer.enabled === false) setReviewTime(15);
+      if (waLayer.enabled === false) setReviewTime(getWaPreviewTime(waLayer));
     } else {
       const starter = buildStarterLayers(previewSpec.width, previewSpec.height)[1];
       setLayers((prev) => [...prev, starter]);
-      setReviewTime(15);
+      setReviewTime(getWaPreviewTime(waLayer));
     }
   };
 
@@ -519,7 +589,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
         anchor: 'canvas',
         anchorOffsetY: undefined,
       });
-      setReviewTime(15);
+      setReviewTime(getWaPreviewTime(waLayer));
     }
   };
 
@@ -537,6 +607,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
     const next = selectedLayoutIds.includes(id)
       ? selectedLayoutIds.filter((x) => x !== id)
       : [...selectedLayoutIds, id];
+    setBindingTouched(true);
     setBindMode('layouts');
     setSelectedLayoutIds(next);
     if (!categoryTouched && next.length > 0) {
@@ -548,6 +619,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
     const next = selectedRatios.includes(r)
       ? selectedRatios.filter((x) => x !== r)
       : [...selectedRatios, r];
+    setBindingTouched(true);
     setBindMode('ratios');
     setSelectedRatios(next);
     if (!categoryTouched && next.length > 0) {
@@ -728,7 +800,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                 </button>
                 <button
                   type="button"
-                  onClick={() => setReviewTime(15)}
+                  onClick={() => setReviewTime(getWaPreviewTime(waLayer))}
                   style={{
                     height: 22,
                     padding: '0 8px',
@@ -960,6 +1032,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                         key={m.id}
                         type="button"
                         onClick={() => {
+                          setBindingTouched(true);
                           setBindMode(m.id);
                           if (!categoryTouched) {
                             setCategory(computeAutoCategory(m.id, selectedLayoutIds, selectedRatios));
@@ -1362,7 +1435,11 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                 flexDirection: 'column',
                 gap: 9,
               }}
-              onMouseDown={() => reviewTime < 10 && waLayer?.enabled !== false && setReviewTime(15)}
+              onMouseDown={() =>
+                waLayer?.enabled !== false &&
+                reviewTime < (waLayer?.start ?? 15) + (waLayer?.fadeIn ?? 0) + 0.1 &&
+                setReviewTime(getWaPreviewTime(waLayer))
+              }
             >
               <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
                 <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, fontWeight: 700, color: '#f1f5f9' }}>
@@ -1407,7 +1484,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                           type="button"
                           onClick={() => {
                             updateWaLayer(buildWaVariantPatch(waLayer, v.value, previewSpec.width));
-                            setReviewTime(15);
+                            setReviewTime(getWaPreviewTime(waLayer));
                           }}
                           style={{
                             padding: '3px 8px',
@@ -1439,7 +1516,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                             type="button"
                             onClick={() => {
                               updateWaLayer(buildWaPillThemePatch(waLayer, t.id));
-                              setReviewTime(15);
+                              setReviewTime(getWaPreviewTime(waLayer));
                             }}
                             style={{
                               display: 'inline-flex',
@@ -1477,7 +1554,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                           type="button"
                           onClick={() => {
                             updateWaLayer(buildWaCardThemePatch(waLayer, t));
-                            setReviewTime(15);
+                            setReviewTime(getWaPreviewTime(waLayer));
                           }}
                           style={{
                             display: 'inline-flex',
@@ -1522,7 +1599,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                             type="button"
                             onClick={() => {
                               updateWaLayer({ phoneLayout: dir });
-                              setReviewTime(15);
+                              setReviewTime(getWaPreviewTime(waLayer));
                             }}
                             style={{
                               padding: '2px 8px',
@@ -1560,7 +1637,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                               } else {
                                 updateWaLayer({ sizing: modeOpt.id });
                               }
-                              setReviewTime(15);
+                              setReviewTime(getWaPreviewTime(waLayer));
                             }}
                             style={{
                               padding: '2px 8px',
@@ -1593,7 +1670,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                             const nextPhones = reversePhoneLines(waLayer.phones || '');
                             if (nextPhones !== (waLayer.phones || '')) {
                               updateWaLayer({ phones: nextPhones });
-                              setReviewTime(15);
+                              setReviewTime(getWaPreviewTime(waLayer));
                             }
                           }}
                           disabled={reversePhoneLines(waLayer.phones || '') === (waLayer.phones || '')}
@@ -1619,7 +1696,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                         value={waLayer.phones || ''}
                         onChange={(val) => {
                           updateWaLayer({ phones: val });
-                          setReviewTime(15);
+                          setReviewTime(getWaPreviewTime(waLayer));
                         }}
                         placeholder="+44 7xxx xxxxxx"
                         minRows={2}
@@ -1633,7 +1710,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                         value={waLayer.defaultText || ''}
                         onChange={(val) => {
                           updateWaLayer({ defaultText: val });
-                          setReviewTime(15);
+                          setReviewTime(getWaPreviewTime(waLayer));
                         }}
                         placeholder="Want to Grow Closer to God?..."
                         minRows={2}
@@ -1698,7 +1775,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                           const cx = (waLayer.x ?? 0) + (waLayer.w ?? w) / 2;
                           const nextX = Math.max(0, Math.min(previewSpec.width - w, Math.round(cx - w / 2)));
                           updateWaLayer({ w, x: nextX, sizing: 'fixed' });
-                          setReviewTime(15);
+                          setReviewTime(getWaPreviewTime(waLayer));
                         }}
                         style={{ flex: 1 }}
                       />
@@ -1716,7 +1793,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                         onChange={(e) => {
                           const s = Number(e.target.value);
                           updateWaLayer({ start: s });
-                          setReviewTime(Math.max(s + 1, 15));
+                          setReviewTime(getWaPreviewTime({ start: s, fadeIn: waLayer.fadeIn }));
                         }}
                         style={{ flex: 1 }}
                       />
@@ -1733,7 +1810,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                         value={Math.max(0, Math.round(waLayer.x ?? 0))}
                         onChange={(e) => {
                           updateWaLayer({ x: Number(e.target.value) });
-                          setReviewTime(15);
+                          setReviewTime(getWaPreviewTime(waLayer));
                         }}
                         style={{ flex: 1 }}
                       />
@@ -1754,7 +1831,7 @@ export const PresetQuickEditorModal: React.FC<PresetQuickEditorModalProps> = ({
                             anchor: 'canvas',
                             anchorOffsetY: undefined,
                           });
-                          setReviewTime(15);
+                          setReviewTime(getWaPreviewTime(waLayer));
                         }}
                         style={{ flex: 1 }}
                       />

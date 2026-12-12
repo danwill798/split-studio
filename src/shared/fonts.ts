@@ -916,3 +916,51 @@ export const FONT_CATEGORY_GROUPS = [
   { id: 'serif', title: '🏛️ VideoKit 经典衬线体 (Serif)' },
   { id: 'sans', title: '📐 VideoKit 现代无衬线体 (Sans-Serif)' },
 ];
+
+/**
+ * 原生仅提供 400 单字重的展示/标题/手写体集合（小写匹配）。
+ * 这类字体本身已是设计好的最终粗细（如 Impact / Anton / Bebas Neue / Archivo Black / Lilita One 等）；
+ * 若继续向 Chromium 传 font-weight: 700~900，DirectWrite 会强制合成「伪粗体 (Faux Bold)」，
+ * 把笔画横向涂胖、吃掉字距、导致字母粘连发糊。统一归回原生 400 并关闭伪粗体合成即可保持与预览 100% 一致的锐利字形。
+ */
+const EXPLICIT_SINGLE_WEIGHT_FAMILIES = [
+  'impact',
+  'anton',
+  'bebas neue',
+  'lilita one',
+  'permanent marker',
+];
+
+export const SINGLE_WEIGHT_FONT_FAMILIES: ReadonlySet<string> = new Set<string>([
+  ...EXPLICIT_SINGLE_WEIGHT_FAMILIES,
+  ...VIDEOKIT_IMPORTED_FONTS.filter(
+    (f) => Array.isArray(f.weights) && f.weights.length === 1 && f.weights[0] === '400'
+  ).map((f) => f.family.trim().toLowerCase()),
+]);
+
+/** 从 CSS font-family 栈中提取首位主字体名（去掉引号与回退字体） */
+export function extractPrimaryFontFamily(familyStr: string | undefined | null): string {
+  if (!familyStr) return '';
+  const first = String(familyStr).split(',')[0] || '';
+  return first.replace(/['"]/g, '').trim();
+}
+
+/** 判断首位主字体是否属于原生单字重（400-only）展示字体 */
+export function isSingleWeightFontFamily(familyStr: string | undefined | null): boolean {
+  const primary = extractPrimaryFontFamily(familyStr).toLowerCase();
+  return primary !== '' && SINGLE_WEIGHT_FONT_FAMILIES.has(primary);
+}
+
+/**
+ * 计算实际渲染与 Canvas 测量应使用的安全字重：
+ * - 单字重字体（如 Impact / Anton / Bebas Neue）强制回到 400，杜绝浏览器 Faux Bold 涂抹发糊
+ * - 多字重/可变字体（如 Montserrat / Roboto / Oswald / Playfair Display）完整保留用户设定字重
+ */
+export function resolveEffectiveFontWeight(
+  familyStr: string | undefined | null,
+  weight: number | undefined | null
+): number {
+  const fallback = typeof weight === 'number' && Number.isFinite(weight) ? weight : 700;
+  if (isSingleWeightFontFamily(familyStr)) return 400;
+  return fallback;
+}

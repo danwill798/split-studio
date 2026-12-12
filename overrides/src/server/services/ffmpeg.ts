@@ -47,7 +47,9 @@ export interface RenderRowProgress {
 export interface RenderRowOptions {
   taskId?: string;
   stillPaths?: Record<string, string>;
+  stillCrops?: Record<string, { x: number; y: number; w: number; h: number }>;
   watermarkPath?: string;
+  watermarkCrop?: { x: number; y: number; w: number; h: number } | null;
   performanceMode?: 'silent' | 'full';
   videoQuality?: VideoQualityPreset;
   maxFileSizeMB?: number | null;
@@ -107,10 +109,6 @@ function runFfmpegProcess(
     let lastFps = 0;
     let lastSpeed = '';
 
-    proc.stdout.on('data', (data) => {
-      logStream.write(data);
-    });
-
     const parseTime = (str: string): number => {
       const m = str.match(/(\d{2}):(\d{2}):(\d{2})\.(\d+)/);
       if (!m) return 0;
@@ -122,7 +120,12 @@ function runFfmpegProcess(
     };
 
     const parseLine = (line: string) => {
-      if (line.startsWith('out_time=')) {
+      if (line.startsWith('out_time_us=')) {
+        const us = parseInt(line.slice(12).trim(), 10);
+        if (!isNaN(us) && us >= 0) {
+          lastTime = us / 1_000_000;
+        }
+      } else if (line.startsWith('out_time=')) {
         lastTime = parseTime(line.slice(9).trim());
       } else if (line.includes('time=')) {
         const t = parseTime(line);
@@ -145,6 +148,13 @@ function runFfmpegProcess(
         onProgress({ percent: pct, outTimeSec: lastTime, fps: lastFps, speed: lastSpeed });
       }
     };
+
+    proc.stdout.on('data', (data) => {
+      const text = data.toString();
+      for (const line of text.split(/\r?\n/)) {
+        if (line.trim()) parseLine(line.trim());
+      }
+    });
 
     proc.stderr.on('data', (data) => {
       const text = data.toString();
@@ -283,7 +293,9 @@ export async function renderRowWithFfmpeg(
       encoder: activeEncoder,
       quality: activeQuality,
       stillPaths: options.stillPaths,
+      stillCrops: options.stillCrops,
       watermarkPath: options.watermarkPath,
+      watermarkCrop: options.watermarkCrop,
       threads,
       inputThreads: 1,
       filterThreads,

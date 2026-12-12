@@ -1,7 +1,12 @@
 import { Layer, PhoneGroupPreset, Preset, Row, TextCardLayer, WaCardLayer } from './types.js';
 import { getRowLayers } from './row-layers.js';
 import { shuffleArray } from './cycle-assign.js';
-import { splitRichLines } from './rich-runs.js';
+import {
+  applyUniformRichStyleToPlainText,
+  extractUniformRichColor,
+  hasInlineColorTags,
+  splitRichLines,
+} from './rich-runs.js';
 import type { AssignAlgoMode } from './batch-assign.js';
 
 /**
@@ -236,14 +241,36 @@ export function applyPhoneGroupToRow(
   const nextLayers = baseLayers.map((layer) => {
     if (layer.type === 'waCard') {
       const wa = layer as WaCardLayer;
+      const uniformPhoneColor = extractUniformRichColor(wa.phones);
+      let nextPhones = cleanPhones;
+      if (wa.phones && /\[(?:color|c|bg|mark|size|b|i|u|s)(?:=|\])|<c\s+/i.test(wa.phones)) {
+        const uniformStyled = applyUniformRichStyleToPlainText(wa.phones, cleanPhones);
+        if (uniformStyled !== cleanPhones) {
+          nextPhones = uniformStyled;
+        } else {
+          const prevCount = parsePhoneLines(wa.phones).length;
+          if (prevCount === phoneLines.length) {
+            const replaced = replacePhonesInRichText(wa.phones, cleanPhones);
+            if (replaced.replaced) nextPhones = replaced.text;
+          }
+        }
+      }
       const updated: WaCardLayer = {
         ...wa,
-        phones: cleanPhones,
+        phones: nextPhones,
+        ...(uniformPhoneColor ? { phoneColor: uniformPhoneColor } : {}),
       };
       if (nextInviteText) {
-        updated.defaultText = nextInviteText;
+        const uniformTextColor = extractUniformRichColor(wa.defaultText);
+        const styledInvite = hasInlineColorTags(nextInviteText)
+          ? nextInviteText
+          : applyUniformRichStyleToPlainText(wa.defaultText, nextInviteText);
+        updated.defaultText = styledInvite;
+        if (uniformTextColor && !hasInlineColorTags(nextInviteText)) {
+          updated.textColor = uniformTextColor;
+        }
         if (!wa.fixedText && wa.slot) {
-          nextTexts[wa.slot] = nextInviteText;
+          nextTexts[wa.slot] = styledInvite;
           textsChanged = true;
         }
       }
