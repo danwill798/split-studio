@@ -46,6 +46,7 @@ export const RenderPanel: React.FC = () => {
     selectedRowIds,
     queueState,
     setOutputDir,
+    updateProjectDefaults,
   } = useStore(
     useShallow((s) => ({
       dialogs: s.dialogs,
@@ -58,6 +59,7 @@ export const RenderPanel: React.FC = () => {
       selectedRowIds: s.selectedRowIds,
       queueState: s.queueState,
       setOutputDir: s.setOutputDir,
+      updateProjectDefaults: s.updateProjectDefaults,
     }))
   );
 
@@ -87,17 +89,10 @@ export const RenderPanel: React.FC = () => {
     return (saved as any) || 'silent';
   });
 
-  // 视频画质档位：'ultra' (原画超清) | 'high' (高清标准 · 默认) | 'fast' (轻量极速)
+  // 视频画质档位：'ultra' (原画超清) | 'high' (高清标准 · 默认) | 'fast' (轻量极速 · 最小不糊体积)
   const [videoQuality, setVideoQuality] = useState<'ultra' | 'high' | 'fast'>(() => {
     const saved = localStorage.getItem('split_studio_video_quality');
     return saved === 'ultra' || saved === 'high' || saved === 'fast' ? saved : 'high';
-  });
-
-  // 导出体积上限（null = 不限，128 = 严格控制在 128MB 以内，优先保 1080P 清晰度 + 超标自动二次精压）
-  const [maxFileSizeMB, setMaxFileSizeMB] = useState<number | null>(() => {
-    const saved = localStorage.getItem('split_studio_max_file_size_mb');
-    const n = saved ? Number(saved) : 0;
-    return Number.isFinite(n) && n > 0 ? n : null;
   });
 
   const [nextDateFolder, setNextDateFolder] = useState<string>('');
@@ -304,7 +299,7 @@ export const RenderPanel: React.FC = () => {
         subfolderMode: exportConfig.subfolderMode,
         performanceMode,
         videoQuality,
-        maxFileSizeMB,
+        maxFileSizeMB: null,
         autoDateFolder,
       });
       setEnqueueNotice(
@@ -694,7 +689,7 @@ export const RenderPanel: React.FC = () => {
                       color: '#34d399',
                       border: '1px solid #10b981',
                       bg: 'rgba(16, 185, 129, 0.22)',
-                      tip: '1080×1920 · Bicubic 采样 · CQ21/CRF21 (最高 12Mbps) + 2s 关键帧 + 两遍前瞻 · 音频 160kbps — 提速且全程清晰，适合矩阵批量极速上传',
+                      tip: '1080×1920 · CQ26 + 峰值 3.5Mbps + AQ 画质保护 + 128k 音频 — 约 15~22MB/分钟，体积最小且不糊画质',
                     },
                   ] as const
                 ).map((q) => {
@@ -725,60 +720,68 @@ export const RenderPanel: React.FC = () => {
                     </button>
                   );
                 })}
-
-                <button
-                  type="button"
-                  onClick={() => {
-                    const next = maxFileSizeMB ? null : 128;
-                    setMaxFileSizeMB(next);
-                    if (next) {
-                      localStorage.setItem('split_studio_max_file_size_mb', String(next));
-                    } else {
-                      localStorage.removeItem('split_studio_max_file_size_mb');
-                    }
-                  }}
-                  disabled={isStarting}
-                  style={{
-                    padding: '3px 10px',
-                    fontSize: 11,
-                    fontWeight: maxFileSizeMB ? 700 : 500,
-                    borderRadius: 4,
-                    cursor: isStarting ? 'not-allowed' : 'pointer',
-                    border: maxFileSizeMB
-                      ? '1px solid #f59e0b'
-                      : '1px solid var(--border-subtle)',
-                    background: maxFileSizeMB
-                      ? 'rgba(245, 158, 11, 0.22)'
-                      : 'rgba(255, 255, 255, 0.04)',
-                    color: maxFileSizeMB ? '#fbbf24' : 'var(--text-muted)',
-                    transition: 'all 0.15s ease',
-                  }}
-                  title="开启后严格将单条成片控制在 128MB 以内：保持 1080P 原分辨率，动态优化码率分配，若首遍偶发超标自动二次保清晰度精压"
-                >
-                  {maxFileSizeMB ? `📦 体积 ≤ ${maxFileSizeMB}MB ✓` : '📦 限制 ≤ 128MB'}
-                </button>
               </div>
             </div>
 
             <span
               style={{
                 fontSize: 11,
-                color: maxFileSizeMB
-                  ? '#fbbf24'
-                  : videoQuality === 'ultra'
-                  ? '#c084fc'
-                  : videoQuality === 'fast'
-                  ? '#34d399'
-                  : '#38bdf8',
+                color:
+                  videoQuality === 'ultra'
+                    ? '#c084fc'
+                    : videoQuality === 'fast'
+                    ? '#34d399'
+                    : '#38bdf8',
               }}
             >
-              {maxFileSizeMB
-                ? `📦 已开启 ≤ ${maxFileSizeMB}MB 体积控制：保留 1080P 原清晰度与 AQ 画质优化，长视频动态控码率，超标自动二次精压`
-                : videoQuality === 'ultra'
+              {videoQuality === 'ultra'
                 ? '💎 1080P Lanczos + CQ16 全前瞻超高码率 (约 25~45MB/15s · 抗平台二压)'
                 : videoQuality === 'fast'
-                ? '🚀 1080P Bicubic + CQ21 + 2s 关键帧 · 两遍前瞻 (约 8~14MB/15s · 提速且全程清晰)'
+                ? '🚀 1080P 小体积保清晰度 · CQ26 + 峰值 3.5Mbps + 128k 音频 (约 15~22MB/分钟 · 省体积不发糊)'
                 : '✨ 1080P Bicubic + CQ19 + 2s 关键帧 · 前瞻码率 (约 14~24MB/15s · 主力推荐)'}
+            </span>
+          </div>
+
+          {/* 5. 时长控制开关（默认关闭：开启后仅对超过 3 分钟的主视频自动提速压至 2:59 内，副视频保持 1.0× 原速） */}
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: 12 }}>
+            <div style={{ display: 'flex', alignItems: 'center', gap: 10 }}>
+              <span style={{ color: 'var(--text-secondary)', display: 'flex', alignItems: 'center', gap: 6, minWidth: 90, fontWeight: 600 }}>
+                <Clock size={14} color="#34d399" />
+                <span>时长控制:</span>
+              </span>
+              {(() => {
+                const capOn = Boolean(project.defaults?.longAutoCapThreeMin ?? false);
+                return (
+                  <button
+                    type="button"
+                    disabled={isStarting}
+                    onClick={() => updateProjectDefaults({ longAutoCapThreeMin: !capOn })}
+                    style={{
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      gap: 6,
+                      padding: '3px 12px',
+                      fontSize: 11,
+                      fontWeight: capOn ? 700 : 500,
+                      borderRadius: 4,
+                      cursor: isStarting ? 'not-allowed' : 'pointer',
+                      border: capOn ? '1px solid #10b981' : '1px solid var(--border-subtle)',
+                      background: capOn ? 'rgba(16, 185, 129, 0.20)' : 'rgba(255, 255, 255, 0.04)',
+                      color: capOn ? '#34d399' : 'var(--text-muted)',
+                      transition: 'all 0.15s ease',
+                    }}
+                    title="默认关闭；开启后仅对超过 3 分钟的主视频自动调速（不限 2 倍）压到 2:59 以内，反应副视频保持 1.0× 原速"
+                  >
+                    <span>{capOn ? '☑' : '☐'}</span>
+                    <span>⏱️ 自动调速 / 不超过3分钟</span>
+                  </button>
+                );
+              })()}
+            </div>
+            <span style={{ fontSize: 11, color: project.defaults?.longAutoCapThreeMin ? '#34d399' : 'var(--text-muted)' }}>
+              {project.defaults?.longAutoCapThreeMin
+                ? '⏱️ 已开启：仅超过 3 分钟的主视频自动提速压至 2:59 内（保音调），≤3 分钟与反应视频保持原速'
+                : '默认关闭：所有主视频按原始或手动设定倍速导出'}
             </span>
           </div>
         </div>

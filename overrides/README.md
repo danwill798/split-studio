@@ -10,7 +10,7 @@
 [![Platform](https://img.shields.io/badge/Platform-Windows%20%7C%20macOS-6366f1)](https://github.com/danwill798/split-studio/releases)
 [![License](https://img.shields.io/badge/License-MIT-10b981)](LICENSE)
 
-[📥 立即下载安装包](https://github.com/danwill798/split-studio/releases) · [📝 更新日志 (v1.1.1)](CHANGELOG.md) · [📖 详细使用说明书](docs/USER_GUIDE.md) · [🛡️ 首次运行放行指南](#-首次打开遇到系统安全提示怎么办)
+[📥 立即下载安装包](https://github.com/danwill798/split-studio/releases) · [📝 更新日志 (v1.1.2)](CHANGELOG.md) · [📖 详细使用说明书](docs/USER_GUIDE.md) · [🛡️ 首次运行放行指南](#-首次打开遇到系统安全提示怎么办)
 
 </div>
 

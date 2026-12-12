@@ -330,6 +330,22 @@ export function usePreviewPlaybackController({
     const vols = resolvePreviewElementVolumes(spec, previewTimeRef.current, muted);
 
     applyVol(longVid, vols.longVolume, vols.longMuted);
+    if (longVid) {
+      const targetRate =
+        typeof spec.long.speed === 'number' && Number.isFinite(spec.long.speed)
+          ? Math.max(0.25, Math.min(16, spec.long.speed))
+          : 1;
+      if (Math.abs(longVid.playbackRate - targetRate) > 0.005) {
+        try {
+          longVid.playbackRate = targetRate;
+        } catch {}
+      }
+    }
+    if (shortVid && Math.abs(shortVid.playbackRate - 1) > 0.005) {
+      try {
+        shortVid.playbackRate = 1;
+      } catch {}
+    }
     Object.values(longExtraClipVideoRefs.current).forEach((el) => {
       applyVol(el, vols.longVolume, vols.longMuted);
     });

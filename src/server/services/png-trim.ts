@@ -11,6 +11,8 @@ export interface PngCropRect {
 }
 
 const PNG_SIG = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+const MAX_PNG_FILE_BYTES = 64 * 1024 * 1024;
+const MAX_PNG_DIMENSION = 8192;
 
 // 标准 CRC32 查找表（PNG 块校验用）
 const CRC_TABLE = (() => {
@@ -54,7 +56,9 @@ function paethPredictor(a: number, b: number, c: number): number {
 }
 
 function decodeRgbaPng(buf: Buffer): { width: number; height: number; rgba: Buffer } | null {
-  if (buf.length < 33 || !buf.subarray(0, 8).equals(PNG_SIG)) return null;
+  if (buf.length < 33 || buf.length > MAX_PNG_FILE_BYTES || !buf.subarray(0, 8).equals(PNG_SIG)) {
+    return null;
+  }
 
   let offset = 8;
   let width = 0;
@@ -62,6 +66,7 @@ function decodeRgbaPng(buf: Buffer): { width: number; height: number; rgba: Buff
   let bitDepth = 0;
   let colorType = 0;
   let interlace = 0;
+  let idatBytes = 0;
   const idatParts: Buffer[] = [];
 
   while (offset + 12 <= buf.length) {
@@ -77,11 +82,21 @@ function decodeRgbaPng(buf: Buffer): { width: number; height: number; rgba: Buff
       bitDepth = buf[dataStart + 8];
       colorType = buf[dataStart + 9];
       interlace = buf[dataStart + 12];
-      // 仅处理标准 8-bit 非隔行 RGBA PNG（Remotion renderStill 100% 输出该格式）
-      if (bitDepth !== 8 || colorType !== 6 || interlace !== 0 || width <= 0 || height <= 0) {
+      // 仅处理标准 8-bit 非隔行 RGBA PNG（限制最大尺寸防畸形 IHDR 内存溢出）
+      if (
+        bitDepth !== 8 ||
+        colorType !== 6 ||
+        interlace !== 0 ||
+        width <= 0 ||
+        height <= 0 ||
+        width > MAX_PNG_DIMENSION ||
+        height > MAX_PNG_DIMENSION
+      ) {
         return null;
       }
     } else if (type === 'IDAT') {
+      idatBytes += length;
+      if (idatBytes > MAX_PNG_FILE_BYTES) return null;
       idatParts.push(buf.subarray(dataStart, dataEnd));
     } else if (type === 'IEND') {
       break;
@@ -90,10 +105,13 @@ function decodeRgbaPng(buf: Buffer): { width: number; height: number; rgba: Buff
   }
 
   if (!width || !height || idatParts.length === 0) return null;
-  const raw = zlib.inflateSync(Buffer.concat(idatParts));
   const bpp = 4;
   const stride = width * bpp;
-  if (raw.length < (stride + 1) * height) return null;
+  const expectedRawBytes = (stride + 1) * height;
+  const raw = zlib.inflateSync(Buffer.concat(idatParts), {
+    maxOutputLength: expectedRawBytes + 4096,
+  });
+  if (raw.length < expectedRawBytes) return null;
 
   const rgba = Buffer.allocUnsafe(stride * height);
   for (let y = 0; y < height; y++) {
@@ -172,6 +190,8 @@ export function trimTransparentPng(
   options?: { padding?: number; minSavingsRatio?: number }
 ): PngCropRect | null {
   try {
+    const st = fs.statSync(srcPath);
+    if (!st.isFile() || st.size <= 0 || st.size > MAX_PNG_FILE_BYTES) return null;
     const buf = fs.readFileSync(srcPath);
     const decoded = decodeRgbaPng(buf);
     if (!decoded) return null;

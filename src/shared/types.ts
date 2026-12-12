@@ -59,6 +59,8 @@ export interface Row {
   longPosition: 'top' | 'bottom' | null;
   longFraming: Framing;
   longVolume: number | null; // 0–2, 1 = 100%, null = 默认
+  longSpeed?: number | null; // 主视频播放倍速 (0.5 ~ 2.0, 默认 1.0，仅作用于主视频，绝不影响反应副视频)
+  longAutoCapThreeMin?: boolean | null; // 单行覆盖「自动调速不超过3分钟」(null 跟随项目默认，默认 false 关闭)
   longEnhance?: VideoEnhanceOptions | null; // 主视频画质与色彩增强（智能通透/柔和提亮/鲜艳/自定义）
   enableIntroOutro?: boolean | null; // 是否开启前置开场/后置收尾衔接模式（开启时：前置播放期间主视频暂停在首帧，后置播放期间主视频定格在尾帧，总时长 = 前置 + 主视频 + 后置）
   enableIntro?: boolean | null; // 独立开关：是否启用前置开场 (null/true = 启用，false = 隐藏跳过)
@@ -182,6 +184,8 @@ export interface ProjectDefaults {
   longFraming: Required<{ [K in keyof Framing]: number }>;
   shortFraming: Required<{ [K in keyof Framing]: number }>;
   longVolume: number;
+  longSpeed?: number | null; // 全局默认主视频倍速 (默认 1.0，仅作用于主视频)
+  longAutoCapThreeMin?: boolean; // 全局默认「自动调速/不超过3分钟」开关（默认 false 关闭）
   shortVolume: number;
   shortIntroOutroVolume?: number; // 默认前置开场独立原声音量 (默认 1.0 = 100%)
   shortLoopMode?: 'forward' | 'pingpong'; // 全局默认副视频循环模式 (默认 'forward')
@@ -899,6 +903,8 @@ export interface RenderSpec {
   long: ClipSpec & {
     slot: SlotSpec;
     enhance?: VideoEnhanceOptions | null;
+    speed?: number; // 最终生效的主视频倍速 (0.5~2.0, 默认 1；已综合手动倍速与不超过3分钟自动调速)
+    autoCappedThreeMin?: boolean; // 是否触发了「超过3分钟自动提速」
     delaySec?: number; // 前置开场期间，主视频在 0~delaySec 处于首帧暂停状态
     playSec?: number; // 主视频实际播放时长
     padEndSec?: number; // 后置收尾期间，主视频在结尾定格等待时长

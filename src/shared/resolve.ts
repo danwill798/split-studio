@@ -36,6 +36,50 @@ import {
 } from './naming.js';
 import { BUILTIN_PRESETS, DEFAULT_PROJECT_DEFAULTS } from './defaults.js';
 
+export const LONG_SPEED_MIN = 0.25;
+export const LONG_SPEED_MAX = 100;
+/** 「自动调速/不超过3分钟」目标上限秒数：2分59秒 (179s)，留 1 秒封装容差确保平台严格 ≤ 3:00 */
+export const LONG_AUTO_CAP_THREE_MIN_SEC = 179;
+
+export function clampLongSpeed(raw: number | null | undefined): number {
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) return 1;
+  return Math.round(Math.max(LONG_SPEED_MIN, Math.min(LONG_SPEED_MAX, raw)) * 1000) / 1000;
+}
+
+/**
+ * 计算主视频最终生效倍速（仅作用于主视频，绝不影响反应副视频）：
+ * - 手动倍速：无 2 倍上限（支持 0.25× ~ 100×，默认 1.0×）
+ * - 开启「不超过3分钟」后：仅当主视频调速后仍超过 179s 时，自动提高倍速压到 ≤ 179s；原本 ≤ 3 分钟的视频保持原速。
+ */
+export function resolveEffectiveLongSpeed(opts: {
+  baseLongDur: number;
+  manualSpeed?: number | null;
+  autoCapThreeMin?: boolean;
+  introPlaySec?: number;
+  outroPlaySec?: number;
+  isImage?: boolean;
+  hasCustomDuration?: boolean;
+}): { speed: number; autoCappedThreeMin: boolean } {
+  if (opts.isImage || !Number.isFinite(opts.baseLongDur) || opts.baseLongDur <= 0) {
+    return { speed: 1, autoCappedThreeMin: false };
+  }
+  const manual = clampLongSpeed(opts.manualSpeed);
+  let speed = manual;
+  let autoCappedThreeMin = false;
+
+  if (opts.autoCapThreeMin && !opts.hasCustomDuration) {
+    const overhead = Math.max(0, opts.introPlaySec || 0) + Math.max(0, opts.outroPlaySec || 0);
+    const availForLong = Math.max(10, LONG_AUTO_CAP_THREE_MIN_SEC - overhead);
+    const scaledDur = opts.baseLongDur / manual;
+    if (scaledDur > availForLong + 0.05) {
+      const needed = opts.baseLongDur / availForLong;
+      speed = Math.round(Math.max(manual, Math.min(LONG_SPEED_MAX, needed)) * 1000) / 1000;
+      autoCappedThreeMin = true;
+    }
+  }
+  return { speed, autoCappedThreeMin };
+}
+
 export function isImagePath(filePath?: string | null): boolean {
   if (!filePath) return false;
   const clean = filePath.split('?')[0].trim().toLowerCase();
@@ -340,8 +384,27 @@ export function resolveRow(
   let longPlaySec = baseLongDur;
   let duration: number;
 
-  if (row.duration !== undefined && row.duration !== null && row.duration > 0) {
-    duration = row.duration;
+  const hasCustomDuration = row.duration !== undefined && row.duration !== null && row.duration > 0;
+  const rawAutoCapThreeMin = Boolean(row.longAutoCapThreeMin ?? defaults.longAutoCapThreeMin ?? false);
+  const rawManualSpeed = row.longSpeed ?? defaults.longSpeed ?? 1;
+  const preliminaryIntro = introEnabled ? availableIntroDur : 0;
+  const preliminaryOutro = outroEnabled ? availableOutroDur : 0;
+  const { speed: effectiveLongSpeed, autoCappedThreeMin } = resolveEffectiveLongSpeed({
+    baseLongDur,
+    manualSpeed: rawManualSpeed,
+    autoCapThreeMin: rawAutoCapThreeMin,
+    introPlaySec: preliminaryIntro,
+    outroPlaySec: preliminaryOutro,
+    isImage: longInfo.isImage,
+    hasCustomDuration,
+  });
+  const scaledBaseLongDur =
+    Math.abs(effectiveLongSpeed - 1) >= 0.002
+      ? Math.max(0.1, Number((baseLongDur / effectiveLongSpeed).toFixed(3)))
+      : baseLongDur;
+
+  if (hasCustomDuration) {
+    duration = row.duration!;
     if (introEnabled) {
       introPlaySec = Math.min(availableIntroDur, duration);
       if (availableIntroDur >= duration) {
@@ -354,9 +417,9 @@ export function resolveRow(
     }
     longPlaySec = Math.max(0, Number((remAfterIntro - outroPlaySec).toFixed(3)));
   } else {
-    introPlaySec = introEnabled ? availableIntroDur : 0;
-    outroPlaySec = outroEnabled ? availableOutroDur : 0;
-    longPlaySec = baseLongDur;
+    introPlaySec = preliminaryIntro;
+    outroPlaySec = preliminaryOutro;
+    longPlaySec = scaledBaseLongDur;
     duration = Number((introPlaySec + longPlaySec + outroPlaySec).toFixed(3));
   }
 
@@ -966,7 +1029,11 @@ export function resolveRow(
     height: totalH,
     fps: project.fps || 30,
     duration,
-    long: longClip,
+    long: {
+      ...longClip,
+      speed: effectiveLongSpeed,
+      autoCappedThreeMin,
+    },
     short: shortSchedule,
     shortRight: shortRightSchedule,
     extraShorts,

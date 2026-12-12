@@ -259,7 +259,7 @@ patchTextFile('src/server/routes/stickers.ts', [
 
 // 5. Desktop updater compatibility (reads app.getVersion() & avoids unpacking source over app.asar)
 const packagerPkg = JSON.parse(fs.readFileSync(path.join(packagerRoot, 'package.json'), 'utf8'));
-const appVersion = packagerPkg.version || '1.1.1';
+const appVersion = packagerPkg.version || '1.1.2';
 
 patchTextFile('src/server/services/updater.ts', [
   [

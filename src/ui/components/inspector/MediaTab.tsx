@@ -22,6 +22,7 @@ import {
 } from '../../ai/faceFramingRunner.js';
 import { PINGPONG_MAX_SNIPPET_SEC } from '../../../shared/loop-mode.js';
 import { findRowIdsByMainVideo } from '../../../shared/main-video-selection.js';
+import { resolveEffectiveLongSpeed } from '../../../shared/resolve.js';
 import { Framing, Row, ShortMultiMode, TabLayout, VideoEnhanceOptions } from '../../../shared/types.js';
 import {
   IxButton,
@@ -149,6 +150,34 @@ export const MediaTab: React.FC = () => {
       ? activeRow.longVolume
       : defaults.longVolume ?? 1.0;
   const longVolPct = Math.round(effLongVol * 100);
+  const manualLongSpeed = activeRow.longSpeed ?? defaults.longSpeed ?? 1;
+  const autoCapThreeMin = Boolean(defaults.longAutoCapThreeMin ?? false);
+  const longTrimRawSpan = (() => {
+    const full = longDur || 0;
+    if (full <= 0) return 0;
+    const st = Math.max(0, activeRow.longVideoStart ?? 0);
+    const ed =
+      activeRow.longVideoEnd != null && activeRow.longVideoEnd > st
+        ? Math.min(full, activeRow.longVideoEnd)
+        : full;
+    return Math.max(0.1, ed - st);
+  })();
+  const { speed: effectiveLongSpeed, autoCappedThreeMin } = resolveEffectiveLongSpeed({
+    baseLongDur: longTrimRawSpan,
+    manualSpeed: manualLongSpeed,
+    autoCapThreeMin,
+    hasCustomDuration: Boolean(activeRow.duration && activeRow.duration > 0),
+  });
+  const fmtClock = (sec: number) => {
+    const s = Math.max(0, Math.round(sec));
+    const m = Math.floor(s / 60);
+    return `${m}:${String(s % 60).padStart(2, '0')}`;
+  };
+  const longSpeedSummary = autoCappedThreeMin
+    ? `${effectiveLongSpeed.toFixed(2)}× (自动≤3分)`
+    : autoCapThreeMin
+    ? `${effectiveLongSpeed.toFixed(2)}× · ≤3分开`
+    : `${Number(manualLongSpeed).toFixed(2).replace(/\.00$/, '.0')}×`;
   const longEnhance: VideoEnhanceOptions =
     activeRow.longEnhance ?? defaults.longEnhance ?? { mode: 'none' };
   const longExtraClips = Array.isArray(activeRow.longExtraClips) ? activeRow.longExtraClips : [];
@@ -539,6 +568,7 @@ export const MediaTab: React.FC = () => {
                     updateRow(activeRow.id, {
                       longFraming: { focusX: 50, focusY: 50, zoom: 1.0 },
                       longVolume: 1.0,
+                      longSpeed: null,
                       longEnhance: { mode: 'none' },
                       longVideoStart: null,
                       longVideoEnd: null,
@@ -857,6 +887,86 @@ export const MediaTab: React.FC = () => {
                 );
               })}
             </>
+          )}
+        </IxDisclosure>
+
+        <IxDisclosure
+          id="main-speed"
+          title="主视频倍速"
+          summary={longSpeedSummary}
+          defaultOpen
+        >
+          <IxRow label="快捷倍速" title="仅调整主视频画面与原声倍速（自动保音调不变声），反应副视频始终保持 1.0× 原速">
+            {[1, 1.1, 1.2, 1.5, 2].map((spd) => {
+              const active = Math.abs(manualLongSpeed - spd) < 0.005;
+              return (
+                <IxButton
+                  key={spd}
+                  variant={active ? 'active' : undefined}
+                  style={{ flex: 1, padding: '0 3px', fontSize: 10.5 }}
+                  onClick={() => updateRow(activeRow.id, { longSpeed: spd === 1 ? null : spd })}
+                >
+                  {spd}×
+                </IxButton>
+              );
+            })}
+          </IxRow>
+          <IxSlider
+            label="精细倍速"
+            value={Number(Math.min(4, manualLongSpeed).toFixed(2))}
+            min={0.5}
+            max={4.0}
+            step={0.05}
+            unit="×"
+            defaultValue={1.0}
+            onChange={(v) => updateRow(activeRow.id, { longSpeed: Math.abs(v - 1) < 0.005 ? null : v })}
+          />
+          <IxRow label="自定义倍速" title="支持任意正数倍速（不限 2×），如 2.5、3.0">
+            <input
+              type="number"
+              min={0.25}
+              max={16}
+              step={0.05}
+              value={Number(manualLongSpeed.toFixed(2))}
+              onChange={(e) => {
+                const n = Number(e.target.value);
+                if (Number.isFinite(n) && n >= 0.25 && n <= 100) {
+                  updateRow(activeRow.id, { longSpeed: Math.abs(n - 1) < 0.005 ? null : Number(n.toFixed(2)) });
+                }
+              }}
+              style={{
+                width: 64,
+                height: 24,
+                padding: '0 6px',
+                borderRadius: 4,
+                border: '1px solid var(--border-subtle)',
+                background: 'rgba(15, 23, 42, 0.55)',
+                color: 'var(--text-primary)',
+                fontSize: 11,
+                fontWeight: 600,
+              }}
+            />
+            <span style={{ fontSize: 11, color: 'var(--text-muted)' }}>×（不限上限）</span>
+            <IxButton
+              style={{ marginLeft: 'auto' }}
+              onClick={() => {
+                applyPatchToTabRows({
+                  longSpeed: Math.abs(manualLongSpeed - 1) < 0.005 ? null : manualLongSpeed,
+                });
+                flash(`已将本表所有任务的主视频倍速设为 ${manualLongSpeed.toFixed(2)}×`);
+              }}
+            >
+              应用到本表全部
+            </IxButton>
+          </IxRow>
+          {longTrimRawSpan > 0 && (
+            <IxNote>
+              {autoCappedThreeMin
+                ? `导出已开「≤3分钟」：自动提速至 ${effectiveLongSpeed.toFixed(2)}×（${fmtClock(longTrimRawSpan)} → ${fmtClock(longTrimRawSpan / effectiveLongSpeed)}，副视频保持 1.0×）`
+                : Math.abs(effectiveLongSpeed - 1) >= 0.005
+                ? `主视频 ${effectiveLongSpeed.toFixed(2)}×（${fmtClock(longTrimRawSpan)} → ${fmtClock(longTrimRawSpan / effectiveLongSpeed)}，反应视频保持 1.0×）`
+                : '仅对主视频生效，反应副视频始终保持 1.0× 原速'}
+            </IxNote>
           )}
         </IxDisclosure>
 

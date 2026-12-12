@@ -6,13 +6,16 @@ directories:
   app: app
   output: release
 asar: true
-compression: normal
+compression: maximum
 electronLanguages:
   - zh-CN
   - en-US
 extraResources:
   - from: public
     to: public
+    filter:
+      - "**/*"
+      - "!models/face-detector/wasm/vision_wasm_module_internal.*"
   - from: LICENSE
     to: LICENSE
   - from: THIRD-PARTY-LICENSES.txt

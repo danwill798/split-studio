@@ -13,6 +13,28 @@ const FPS = 30;
 const SAMPLES_PER_FRAME = 1600; // 48000 / 30
 const f3 = (x: number) => Number(x.toFixed(3));
 
+/**
+ * 构建兼容全版本 FFmpeg 的保音调音频倍速滤镜链（不限制 2 倍上限）：
+ * 当 speed > 2.0 时自动串联多个 atempo=2.0，speed < 0.5 时串联 atempo=0.5。
+ */
+export function buildAtempoChain(speed: number): string {
+  if (!Number.isFinite(speed) || speed <= 0 || Math.abs(speed - 1) < 0.002) return '';
+  const parts: string[] = [];
+  let rem = Math.max(0.25, Math.min(100, speed));
+  while (rem > 2.0 + 1e-4) {
+    parts.push('atempo=2.0000');
+    rem /= 2.0;
+  }
+  while (rem < 0.5 - 1e-4) {
+    parts.push('atempo=0.5000');
+    rem /= 0.5;
+  }
+  if (Math.abs(rem - 1) >= 0.0005 || parts.length === 0) {
+    parts.push(`atempo=${rem.toFixed(4)}`);
+  }
+  return parts.join(',');
+}
+
 /** 循环片段的帧数 N（音视频共用同一个 N，保证每个循环周期严格等长、长时间播放也不漂移） */
 export function snippetFrameCount(start: number, end: number): number {
   return Math.max(2, Math.round((end - start) * FPS));
@@ -155,6 +177,41 @@ export function computeBitrateCapForMaxSizeMB(
   };
 }
 
+export interface FileSizeQualityAssessment {
+  level: 'good' | 'ok' | 'low';
+  videoKbps: number;
+  recommendedMinMB: number;
+  durationSec: number;
+}
+
+/**
+ * 评估指定体积上限（MB）在给定最长视频时长（秒）下的 1080P 30fps 实际画质档位：
+ * - good (>= 2000 kbps): 肉眼几乎无损，文字锐利、人脸通透
+ * - ok   (1300 ~ 1999 kbps): 手机端清晰可用，暗部/复杂画面略有压缩感
+ * - low  (< 1300 kbps): 码率偏低，暗部与动态细节容易发糊，给出推荐安全下限 MB
+ */
+export function evaluateMaxFileSizeQuality(
+  maxFileSizeMB: number,
+  durationSec: number
+): FileSizeQualityAssessment {
+  const safeDur = Number.isFinite(durationSec) && durationSec > 0 ? Math.max(10, durationSec) : 180;
+  const cap = computeBitrateCapForMaxSizeMB(safeDur, maxFileSizeMB, 999_999, 160);
+  const videoKbps = cap ? cap.videoMaxRateKbps : 22_000;
+  // 按 1800 kbps 视频 + 160 kbps 音频 + 6% 容器余量反算该时长的保清晰度推荐最小 MB
+  const recommendedMinMB = Math.max(
+    10,
+    Math.ceil(((1800 + 160) * safeDur * 1000) / (8 * 1024 * 1024 * 0.94))
+  );
+  const level: 'good' | 'ok' | 'low' =
+    videoKbps >= 2000 ? 'good' : videoKbps >= 1300 ? 'ok' : 'low';
+  return {
+    level,
+    videoKbps,
+    recommendedMinMB,
+    durationSec: safeDur,
+  };
+}
+
 export function buildFfmpegArgs(
   spec: RenderSpec,
   options: FfmpegBuildOptions
@@ -231,11 +288,20 @@ export function buildFfmpegArgs(
         : spec.long.trimEnd
       : longDurSec;
   const longSourceSpan = longDurSec > 0 ? Math.max(0.1, longTrimEnd - longTrimStart) : 0;
+  // 主视频倍速（仅作用于主视频画面与原声，不限制 2 倍上限，绝不影响反应副视频）
+  const longSpeed =
+    !isLongImage &&
+    typeof spec.long.speed === 'number' &&
+    Number.isFinite(spec.long.speed) &&
+    Math.abs(spec.long.speed - 1) >= 0.002
+      ? Math.max(0.25, Math.min(100, spec.long.speed))
+      : 1;
+  const longScaledSpan = longSourceSpan > 0 ? longSourceSpan / longSpeed : 0;
   const needLongLoop =
     !isLongImage &&
     Boolean(spec.long.path) &&
-    longSourceSpan > 0 &&
-    longPlaySec > longSourceSpan + 0.05;
+    longScaledSpan > 0 &&
+    longPlaySec > longScaledSpan + 0.05;
   const hasExtraLongClips = Boolean(spec.long.extraClips && spec.long.extraClips.length > 0);
   const needLongStreamLoop = needLongLoop && !isLongTrimmed && !hasExtraLongClips;
   if (isLongImage) {
@@ -481,31 +547,41 @@ export function buildFfmpegArgs(
   const isPip = spec.layout === 'pip';
   const isGrid = spec.layout === 'grid';
 
-  // 辅助函数：构建主视频时间轴截取、循环与冻结滤镜（支持起始/结束截取、自定义超长输出自动循环，前置期间首帧暂停，后置期间尾帧暂停）
+  // 辅助函数：构建主视频时间轴截取、倍速、循环与冻结滤镜（支持起始/结束截取、主视频倍速、自定义超长输出自动循环，前置期间首帧暂停，后置期间尾帧暂停）
   const buildLongTimingTail = (alwaysTrim: boolean): string => {
     const playDur = Math.max(0.1, longPlaySec);
-    const lEnd = Number((longTrimStart + playDur).toFixed(3));
+    const hasSpeed = longSpeed !== 1;
+    const srcSpanNeeded = Number((playDur * longSpeed).toFixed(3));
+    const lEnd = Number((longTrimStart + srcSpanNeeded).toFixed(3));
+    const speedVideoExpr = hasSpeed ? `,setpts=(PTS-STARTPTS)/${longSpeed.toFixed(4)},fps=30` : '';
     const trimmedLoopExpr =
       needLongLoop && isLongTrimmed
-        ? loopVideoTail('long', longTrimStart, longTrimEnd, playDur, false)
+        ? loopVideoTail('long', longTrimStart, longTrimEnd, srcSpanNeeded, false)
         : null;
     if (delaySec > 0 || padEndSec > 0) {
       const tpadParts: string[] = [];
       if (delaySec > 0) tpadParts.push(`start_mode=clone:start_duration=${delaySec}`);
       if (padEndSec > 0) tpadParts.push(`stop_mode=clone:stop_duration=${padEndSec}`);
       if (trimmedLoopExpr) {
-        return `,${trimmedLoopExpr},tpad=${tpadParts.join(':')},trim=duration=${T},setpts=PTS-STARTPTS`;
+        return `,${trimmedLoopExpr}${speedVideoExpr},trim=duration=${playDur},setpts=PTS-STARTPTS,tpad=${tpadParts.join(':')},trim=duration=${T},setpts=PTS-STARTPTS`;
       }
       const trimExpr = isLongTrimmed
         ? `trim=start=${Number(longTrimStart.toFixed(3))}:end=${lEnd}`
-        : `trim=duration=${playDur}`;
-      return `,${trimExpr},setpts=PTS-STARTPTS,tpad=${tpadParts.join(':')},trim=duration=${T},setpts=PTS-STARTPTS`;
+        : `trim=duration=${srcSpanNeeded}`;
+      return `,${trimExpr},setpts=PTS-STARTPTS${speedVideoExpr},trim=duration=${playDur},setpts=PTS-STARTPTS,tpad=${tpadParts.join(':')},trim=duration=${T},setpts=PTS-STARTPTS`;
     }
     if (trimmedLoopExpr) {
-      return `,${trimmedLoopExpr}`;
+      return hasSpeed
+        ? `,${trimmedLoopExpr}${speedVideoExpr},trim=duration=${playDur},setpts=PTS-STARTPTS`
+        : `,${trimmedLoopExpr}`;
     }
     if (isLongTrimmed) {
-      return `,trim=start=${Number(longTrimStart.toFixed(3))}:end=${lEnd},setpts=PTS-STARTPTS`;
+      return hasSpeed
+        ? `,trim=start=${Number(longTrimStart.toFixed(3))}:end=${lEnd},setpts=PTS-STARTPTS${speedVideoExpr},trim=duration=${playDur},setpts=PTS-STARTPTS`
+        : `,trim=start=${Number(longTrimStart.toFixed(3))}:end=${lEnd},setpts=PTS-STARTPTS`;
+    }
+    if (hasSpeed) {
+      return `,setpts=(PTS-STARTPTS)/${longSpeed.toFixed(4)},fps=30,trim=duration=${T},setpts=PTS-STARTPTS`;
     }
     return alwaysTrim || needLongStreamLoop ? `,trim=duration=${T},setpts=PTS-STARTPTS` : '';
   };
@@ -1814,7 +1890,10 @@ export function buildFfmpegArgs(
   );
   if (spec.long.volume > 0 && (spec.long.info.hasAudio || hasLongMultiAudio) && longPlaySec > 0) {
     const aStart = Number(longTrimStart.toFixed(3));
-    const aEnd = Number((longTrimStart + longPlaySec).toFixed(3));
+    const aSrcSpan = Number((longPlaySec * longSpeed).toFixed(3));
+    const aEnd = Number((longTrimStart + aSrcSpan).toFixed(3));
+    const atempoChain = buildAtempoChain(longSpeed);
+    const longAtempoExpr = atempoChain ? `,${atempoChain},atrim=0:${f3(longPlaySec)},asetpts=PTS-STARTPTS` : '';
     const isHookMuteActive =
       ((isPip && spec.pip?.hookEnabled && spec.pip?.hookMuteBase !== false) ||
        (spec.fullscreenHook?.enabled && spec.fullscreenHook?.muteBase !== false)) &&
@@ -1866,7 +1945,7 @@ export function buildFfmpegArgs(
       audioMixLabels.push('[a_long]');
     } else {
       const longTrimmedLoopAudio =
-        needLongLoop && isLongTrimmed ? loopAudioTail(longTrimStart, longTrimEnd, longPlaySec) : null;
+        needLongLoop && isLongTrimmed ? loopAudioTail(longTrimStart, longTrimEnd, aSrcSpan) : null;
       if (delaySec > 0 || padEndSec > 0) {
         const delayFilter = delaySec > 0 ? `,adelay=${Math.round(delaySec * 1000)}:all=1` : '';
         const fadeIn = delaySec > 0 && longPlaySec > 0.2 ? `,afade=t=in:st=0:d=0.08` : '';
@@ -1876,15 +1955,19 @@ export function buildFfmpegArgs(
             : '';
         const aBody = longTrimmedLoopAudio ?? `atrim=${aStart}:${aEnd},asetpts=PTS-STARTPTS`;
         filterChains.push(
-          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},${aBody}${fadeIn}${fadeOut}${delayFilter}${hookMuteFilter}[a_long]`
+          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},${aBody}${longAtempoExpr}${fadeIn}${fadeOut}${delayFilter}${hookMuteFilter}[a_long]`
         );
       } else if (longTrimmedLoopAudio) {
         filterChains.push(
-          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},${longTrimmedLoopAudio}${hookMuteFilter}[a_long]`
+          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},${longTrimmedLoopAudio}${longAtempoExpr}${hookMuteFilter}[a_long]`
         );
       } else if (isLongTrimmed) {
         filterChains.push(
-          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},atrim=${aStart}:${aEnd},asetpts=PTS-STARTPTS${hookMuteFilter}[a_long]`
+          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},atrim=${aStart}:${aEnd},asetpts=PTS-STARTPTS${longAtempoExpr}${hookMuteFilter}[a_long]`
+        );
+      } else if (longSpeed !== 1) {
+        filterChains.push(
+          `[${idxLong}:a]aresample=48000,aformat=channel_layouts=stereo,volume=${spec.long.volume.toFixed(2)},atrim=0:${aSrcSpan},asetpts=PTS-STARTPTS${longAtempoExpr}${hookMuteFilter}[a_long]`
         );
       } else {
         filterChains.push(
@@ -2149,8 +2232,8 @@ export function buildFfmpegArgs(
     args.push('-threads', String(options.threads));
   }
 
-  const defaultMaxRateKbps = quality === 'ultra' ? 28000 : quality === 'fast' ? 12000 : 18000;
-  const defaultAudioKbps = quality === 'ultra' ? 256 : quality === 'fast' ? 160 : 192;
+  const defaultMaxRateKbps = quality === 'ultra' ? 28000 : quality === 'fast' ? 3500 : 18000;
+  const defaultAudioKbps = quality === 'ultra' ? 256 : quality === 'fast' ? 128 : 192;
   const sizeCap = computeBitrateCapForMaxSizeMB(
     T,
     options.maxFileSizeMB,
@@ -2162,14 +2245,14 @@ export function buildFfmpegArgs(
     : quality === 'ultra'
     ? '28M'
     : quality === 'fast'
-    ? '12M'
+    ? '3500k'
     : '18M';
   const bufSizeArg = sizeCap?.applied
     ? `${sizeCap.videoBufsizeKbps}k`
     : quality === 'ultra'
     ? '56M'
     : quality === 'fast'
-    ? '24M'
+    ? '7000k'
     : '36M';
   const nvencBvArg = sizeCap?.applied && sizeCap.videoTargetKbps ? `${sizeCap.videoTargetKbps}k` : '0';
 
@@ -2196,18 +2279,18 @@ export function buildFfmpegArgs(
         '-pix_fmt', 'yuv420p'
       );
     } else if (quality === 'fast') {
-      // 极速跑量档：单遍 p2 硬件编码（关 multipass / lookahead / temporal-aq），速度提升 40%~70% 且多路并发显存占用大幅下降
+      // 极速小体积保清晰度档：1080P 单遍 p2 硬件编码 + CQ26 + 峰值 3.5Mbps + AQ 保护人脸与文字边缘，约 15~22MB/分钟
       args.push(
         '-c:v', 'h264_nvenc',
         '-preset', 'p2',
         '-rc', 'vbr',
-        '-cq', '22',
+        '-cq', '26',
         '-b:v', nvencBvArg,
         '-maxrate', maxRateArg,
         '-bufsize', bufSizeArg,
         '-g', '60',
         '-spatial-aq', '1',
-        '-aq-strength', '5',
+        '-aq-strength', '6',
         '-profile:v', 'high',
         '-pix_fmt', 'yuv420p'
       );
@@ -2262,7 +2345,7 @@ export function buildFfmpegArgs(
       args.push(
         '-c:v', 'libx264',
         '-preset', 'veryfast',
-        '-crf', '21',
+        '-crf', '25',
         '-maxrate', maxRateArg,
         '-bufsize', bufSizeArg,
         '-g', '60',

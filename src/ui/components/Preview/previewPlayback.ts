@@ -237,10 +237,18 @@ export function getLongVideoState(
     };
   }
 
-  const shouldLoopLong = !s.long.info?.isImage && clipSpan > 0 && playSec > clipSpan + 0.05;
+  const longSpeed =
+    !s.long.info?.isImage && typeof s.long.speed === 'number' && Number.isFinite(s.long.speed) && s.long.speed > 0
+      ? Math.max(0.25, Math.min(100, s.long.speed))
+      : 1;
+  const scaledClipSpan = clipSpan > 0 ? clipSpan / longSpeed : 0;
+  const shouldLoopLong = !s.long.info?.isImage && scaledClipSpan > 0 && playSec > scaledClipSpan + 0.05;
   const safeClipEnd = shouldLoopLong
     ? Math.max(trimStart, clipEnd - 0.04)
-    : trimStart + Math.max(0, playSec - 0.04);
+    : Math.min(
+        clipEnd > trimStart ? clipEnd : trimStart + Math.max(0, playSec * longSpeed),
+        trimStart + Math.max(0, playSec * longSpeed - 0.04)
+      );
 
   if (delaySec > 0 && t < delaySec) {
     return {
@@ -255,8 +263,9 @@ export function getLongVideoState(
   }
 
   if (padEndSec > 0 && t >= delaySec + playSec) {
+    const srcElapsedEnd = Math.max(0, playSec - 0.04) * longSpeed;
     const endTime = shouldLoopLong
-      ? Math.min(safeClipEnd, trimStart + (Math.max(0, playSec - 0.04) % clipSpan))
+      ? Math.min(safeClipEnd, trimStart + (srcElapsedEnd % clipSpan))
       : safeClipEnd;
     return {
       paused: true,
@@ -269,8 +278,8 @@ export function getLongVideoState(
     };
   }
 
-  const rawRel = Math.max(0, t - delaySec);
-  const effectiveRel = shouldLoopLong ? rawRel % clipSpan : rawRel;
+  const rawRelSrc = Math.max(0, t - delaySec) * longSpeed;
+  const effectiveRel = shouldLoopLong ? rawRelSrc % clipSpan : rawRelSrc;
   return {
     paused: false,
     currentTime: Math.min(safeClipEnd, trimStart + effectiveRel),

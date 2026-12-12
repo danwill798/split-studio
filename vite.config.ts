@@ -5,7 +5,13 @@ import path from 'path';
 export default defineConfig({
   root: path.resolve(__dirname),
   base: './',
+  // 桌面版静态资源（/models/、/stickers/）由 Fastify 直接从 resources/public 托管，
+  // 关闭 Vite 默认 publicDir 复制，避免 50+ MB 模型与贴纸重复打入 app.asar/dist
+  publicDir: false,
   plugins: [react()],
+  optimizeDeps: {
+    exclude: ['onnxruntime-web'],
+  },
   resolve: {
     alias: {
       '@shared': path.resolve(__dirname, './src/shared'),

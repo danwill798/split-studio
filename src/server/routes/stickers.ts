@@ -1,6 +1,7 @@
 import { FastifyPluginAsync } from 'fastify';
 import fs from 'fs';
 import path from 'path';
+import zlib from 'zlib';
 import { createRequire } from 'module';
 import { dataDir } from '../services/storage.js';
 import {
@@ -28,7 +29,14 @@ const stickerCacheDir = path.join(dataDir, 'sticker-cache');
 let cachedFluentDataset: IconifyJsonDataset | null = null;
 function getFluentDataset(): IconifyJsonDataset {
   if (!cachedFluentDataset) {
-    cachedFluentDataset = require('@iconify-json/fluent-emoji/icons.json') as IconifyJsonDataset;
+    const fluentPkgDir = path.dirname(require.resolve('@iconify-json/fluent-emoji/package.json'));
+    const gzPath = path.join(fluentPkgDir, 'icons.json.gz');
+    if (fs.existsSync(gzPath)) {
+      const rawBuf = zlib.gunzipSync(fs.readFileSync(gzPath));
+      cachedFluentDataset = JSON.parse(rawBuf.toString('utf8')) as IconifyJsonDataset;
+    } else {
+      cachedFluentDataset = require('@iconify-json/fluent-emoji/icons.json') as IconifyJsonDataset;
+    }
   }
   return cachedFluentDataset;
 }
