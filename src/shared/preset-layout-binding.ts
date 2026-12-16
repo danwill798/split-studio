@@ -117,6 +117,78 @@ export function getRowEffectiveRatio(
   return row.canvasRatio || tab?.canvasRatio || defaults?.canvasRatio || '9:16';
 }
 
+export type PresetSplitBucket = '1' | '2' | '3' | '4' | '5+' | 'any';
+
+export interface PresetSplitFilterMeta {
+  id: PresetSplitBucket;
+  label: string;
+  color: string;
+  bg: string;
+}
+
+/** 简化分屏筛选：直接按画布实际分块数归类（几块就是几分屏），告别按上下/左右/网格拆一堆名字 */
+export const PRESET_SPLIT_COUNT_FILTERS: readonly PresetSplitFilterMeta[] = [
+  { id: '1', label: '单屏', color: '#94a3b8', bg: 'rgba(148, 163, 184, 0.2)' },
+  { id: '2', label: '2分屏', color: '#38bdf8', bg: 'rgba(56, 189, 248, 0.2)' },
+  { id: '3', label: '3分屏', color: '#a855f7', bg: 'rgba(168, 85, 247, 0.22)' },
+  { id: '4', label: '4分屏', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.22)' },
+  { id: '5+', label: '5分屏+', color: '#fb7185', bg: 'rgba(251, 113, 133, 0.22)' },
+  { id: 'any', label: '通用', color: '#2dd4bf', bg: 'rgba(45, 212, 191, 0.2)' },
+];
+
+export function countGridNodeLeaves(node?: GridNode | null): number {
+  if (!node) return 0;
+  if (node.type === 'leaf') return 1;
+  return countGridNodeLeaves(node.first) + countGridNodeLeaves(node.second);
+}
+
+/** 根据预设的真实布局/网格结构计算画布分成了几块视频槽位 */
+export function getPresetSplitCount(
+  preset: Preset,
+  spec?: Pick<PresetPreviewSpec, 'layout' | 'gridLayout'> | null
+): number {
+  const layout = spec?.layout || preset.layoutSnapshot?.layout || (preset.layoutTag as TabLayout | undefined);
+  const grid = spec?.gridLayout || preset.layoutSnapshot?.gridLayout || null;
+  if (layout === 'single') return 1;
+  if (layout === 'split2' || layout === 'duet' || layout === 'pip') return 2;
+  if (layout === 'split3') return 3;
+  if (layout === 'grid') {
+    const leaves = countGridNodeLeaves(grid);
+    if (leaves > 0) return leaves;
+    // 名称兜底识别（例如 4格/5格/6格/7格/左2右1/左3右1）
+    const text = `${preset.name || ''} ${preset.category || ''}`;
+    if (/[七7]格|[七7]分屏|上3中1下3|上1下2×3/.test(text)) return 7;
+    if (/[六6]格|[六6]分屏|上3中1下2/.test(text)) return 6;
+    if (/[五5]格|[五5]分屏|1主4副/.test(text)) return 5;
+    if (/[四4]格|[四4]分屏|左3右1|1主3副/.test(text)) return 4;
+    if (/[三3]格|[三3]分屏|左2右1|左1右2|1主2副/.test(text)) return 3;
+    return 5;
+  }
+  return 0;
+}
+
+/** 将预设归入「单屏 / 2分屏 / 3分屏 / 4分屏 / 5分屏+ / 通用」筛选桶 */
+export function getPresetSplitBucket(
+  preset: Preset,
+  spec?: Pick<PresetPreviewSpec, 'layout' | 'gridLayout' | 'binding'> | null
+): PresetSplitBucket {
+  if (preset.layoutBindingMode === 'any' || (spec?.binding.mode === 'any' && !preset.layoutSnapshot && (!preset.layoutTag || preset.layoutTag === 'all'))) {
+    return 'any';
+  }
+  const cnt = getPresetSplitCount(preset, spec);
+  if (cnt <= 0) return 'any';
+  if (cnt === 1) return '1';
+  if (cnt === 2) return '2';
+  if (cnt === 3) return '3';
+  if (cnt === 4) return '4';
+  return '5+';
+}
+
+export function formatSplitCountLabel(count: number): string {
+  if (count <= 1) return '单屏';
+  return `${count}分屏`;
+}
+
 export function getLayoutChoiceDisplayName(
   layoutChoiceId: string | null | undefined,
   layoutChoices: LayoutChoiceItem[]
@@ -881,7 +953,9 @@ export function resolvePresetPreviewSpec(
       : splitPxFor(0.5, height);
   const defaultSplitPx = splitPxFor(0.5, height);
 
-  let badgeLabel: string = finalRatio;
+  const splitCount = getPresetSplitCount(preset, { layout, gridLayout });
+  let badgeLabel: string =
+    splitCount > 0 ? `${finalRatio} · ${formatSplitCountLabel(splitCount)}` : finalRatio;
   if (choiceCleanName) {
     badgeLabel = choiceCleanName.includes(finalRatio)
       ? choiceCleanName

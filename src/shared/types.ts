@@ -111,6 +111,31 @@ export interface Row {
   short5Framing?: Framing;
   short5Volume?: number | null;
 
+  // 扩展自定义多格分屏第 6~9 路副视频（最高支持 1主+9副 共 10 路）
+  shortLoop6?: string; // 绝对路径 (副视频6 / 7格第7路)
+  shortLoop6Start?: number | null;
+  shortLoop6End?: number | null;
+  short6Framing?: Framing;
+  short6Volume?: number | null;
+
+  shortLoop7?: string; // 绝对路径 (副视频7 / 8格第8路)
+  shortLoop7Start?: number | null;
+  shortLoop7End?: number | null;
+  short7Framing?: Framing;
+  short7Volume?: number | null;
+
+  shortLoop8?: string; // 绝对路径 (副视频8 / 9格第9路)
+  shortLoop8Start?: number | null;
+  shortLoop8End?: number | null;
+  short8Framing?: Framing;
+  short8Volume?: number | null;
+
+  shortLoop9?: string; // 绝对路径 (副视频9 / 10格第10路)
+  shortLoop9Start?: number | null;
+  shortLoop9End?: number | null;
+  short9Framing?: Framing;
+  short9Volume?: number | null;
+
   // 单行独立排版覆盖（null/缺省 = 跟随当前标签页统一排版）
   layout?: TabLayout | null;
   gridLayout?: GridNode | null;
@@ -168,11 +193,34 @@ export interface Row {
   duration: number | null; // 秒数，null = 跟随长视频时长
   splitY?: number | null; // 本行分界线（上部分占比 0.2–0.8），null/缺省 = 跟随默认
   splitFeather?: number | null; // 本行中缝羽化过渡高度（像素 0~240，0=硬切），null/缺省 = 跟随默认
+  /** 任务硬锁定：为 true 时锁死本行，画布拖拽、批量混排、图层批量、同类应用等全部跳过，除非手动解锁 */
+  locked?: boolean;
   customLayers?: Layer[]; // 任务专属独立覆层（若定义则优先于预设）
+  /** 任务级动态高亮字幕覆盖（null/缺省 = 跟随工程默认） */
+  dynamicSubtitles?: DynamicSubtitleConfig | null;
   aiFraming?: {
     long?: 'ok' | 'noface' | 'outofbounds';
     short?: 'ok' | 'noface' | 'outofbounds';
   };
+}
+
+export type DynamicSubtitleStyle = 'yellow' | 'pill' | 'serif';
+
+export interface TranscriptWord {
+  word: string;
+  start: number;
+  end: number;
+}
+
+export interface DynamicSubtitleConfig {
+  enabled: boolean;
+  style: DynamicSubtitleStyle;
+  /** 垂直位置（占画布高度百分比 10~90，默认 36，避免挡住底部邀约卡） */
+  posYPercent?: number;
+  /** 基准字号（像素，默认 48） */
+  fontSize?: number;
+  /** 每行最大词数（默认 4） */
+  maxWordsPerLine?: number;
 }
 
 export interface ProjectDefaults {
@@ -186,6 +234,7 @@ export interface ProjectDefaults {
   longVolume: number;
   longSpeed?: number | null; // 全局默认主视频倍速 (默认 1.0，仅作用于主视频)
   longAutoCapThreeMin?: boolean; // 全局默认「自动调速/不超过3分钟」开关（默认 false 关闭）
+  dynamicSubtitles?: DynamicSubtitleConfig | null; // 全局默认动态高亮英文字幕配置（默认关闭）
   shortVolume: number;
   shortIntroOutroVolume?: number; // 默认前置开场独立原声音量 (默认 1.0 = 100%)
   shortLoopMode?: 'forward' | 'pingpong'; // 全局默认副视频循环模式 (默认 'forward')
@@ -239,8 +288,18 @@ export type TabLayout = 'single' | 'split2' | 'split3' | 'duet' | 'pip' | 'grid'
 /** 画布画幅比例：9:16 (竖屏 1080×1920) | 1:1 (正方形 1080×1080 · 左右对播推荐) | 4:5 (信息流 1080×1350) | 16:9 (横屏 1920×1080) */
 export type CanvasRatio = '9:16' | '1:1' | '4:5' | '16:9';
 
-/** 自由切割多格布局 (BSP 二叉空间分割树，最高支持 1主+5副 共 6 路独立视频轨道) */
-export type GridSlotRole = 'long' | 'short1' | 'short2' | 'short3' | 'short4' | 'short5';
+/** 自由切割多格布局 (BSP 二叉空间分割树，最高支持 1主+9副 共 10 路独立视频轨道) */
+export type GridSlotRole =
+  | 'long'
+  | 'short1'
+  | 'short2'
+  | 'short3'
+  | 'short4'
+  | 'short5'
+  | 'short6'
+  | 'short7'
+  | 'short8'
+  | 'short9';
 
 export interface GridLeafNode {
   id: string;
@@ -349,6 +408,10 @@ export interface TabRandomAssignConfig {
   mainMountedFolders?: TabMountedFolder[];
   /** 独立挂载的 1号主视频文件列表 */
   mainVideoFiles?: string[];
+  /** 1号主视频比例控制维度：file=按单个主视频设%；folder=按已挂载文件夹设% */
+  mainVideoRatioMode?: 'file' | 'folder';
+  /** 1号主视频百分比配比表（key=文件路径或文件夹路径，value=0~100；未设置的项自动均分剩余比例） */
+  mainVideoRatios?: Record<string, number>;
   enableLayout?: boolean;
   selectedLayoutIds?: string[];
   layoutAlgoMode?: 'cycle' | 'shuffle' | 'random' | 'chunk';
@@ -472,6 +535,8 @@ export interface LayerBase {
   opacity: number; // 0–1
   start: number; // 开始秒数
   end: number | null; // 结束秒数，null 表示到视频结尾
+  /** 结尾倒数定时（例如 10 表示自动在视频最后 10 秒出现直到结尾，优先级高于 start；手动改起止秒时清为 null） */
+  tailSec?: number | null;
   fadeIn: number; // 淡入秒数
   fadeOut: number; // 淡出秒数
   /** 入场动画类型（默认 'none' = 仅保留 fadeIn） */
@@ -535,6 +600,8 @@ export interface TextCardLayer extends LayerBase {
   overflow?: 'visible' | 'clip' | 'shrink';
   /** 最大行数（仅 shrink 时生效，0=不限） */
   maxLines?: number;
+  /** 智能行数（方案 C：≤10词优先2行，≥11词或字号被压低于75%自动放宽到3行，超长兜底4行） */
+  smartLines?: boolean;
   /** 旋转角度（deg） */
   rotation?: number;
   /** 锁定：画布上不可拖动 */
@@ -1031,6 +1098,8 @@ export interface RenderSpec {
   /** 中缝羽化过渡高度（像素，0=硬切，>0 为羽化过渡） */
   splitFeather?: number;
   bgm: { path: string; volume: number } | null;
+  /** 动态高亮英文字幕（由主视频音频识别并随倍速/裁剪自动对齐，FFmpeg libass 烧录） */
+  dynamicSubtitles?: DynamicSubtitleConfig | null;
   layers: Array<
     Layer & {
       text?: string;

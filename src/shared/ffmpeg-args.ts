@@ -5,6 +5,7 @@ import { getEnhanceFfmpegFilter } from './video-enhance.js';
 import { isVideoMediaPath, isGifMediaPath, isStaticImageMediaPath } from './media-layer.js';
 import { buildStageFfmpegExprs, StageSegmentSpec } from './stage-segments.js';
 import { buildFfmpegLayerAnimSpec } from './layer-anim.js';
+import { escapeFfmpegFilterPath } from './subtitles-ass.js';
 
 import { loopRange, shouldPingPong } from './loop-mode.js';
 export { shouldPingPong, PINGPONG_MAX_SNIPPET_SEC } from './loop-mode.js';
@@ -124,6 +125,8 @@ export interface FfmpegBuildOptions {
   nvencBRef?: boolean;
   /** 可选导出体积上限（单位 MB，例如 128 表示确保导出 MP4 严格控制在 128MB 以内） */
   maxFileSizeMB?: number | null;
+  /** 可选动态高亮英文字幕 ASS 文件路径（由 libass 原生极速烧录） */
+  subtitleAssPath?: string | null;
 }
 
 export interface FileSizeBitrateCap {
@@ -1698,8 +1701,10 @@ export function buildFfmpegArgs(
     const opacity = Number((layer.opacity ?? 1).toFixed(2));
 
     const isStillCard = layer.type === 'textCard' || layer.type === 'waCard';
-    const hasZoomAnim = layer.enterAnim === 'zoom' || layer.exitAnim === 'zoom';
-    const stillCrop = isStillCard && !hasZoomAnim ? options.stillCrops?.[layer.id] || null : null;
+    // 绝不可在缩放动画 (zoom) 时丢弃 stillCrop：renderCardStill 输出的是已裁掉透明边距的 *_trim.png，
+    // 若此处强行置空 stillCrop 并按 isFullFrame=true 处理，会导致卡片以裁切后的小图直接贴到 (0,0) 或按整画布公式严重偏移。
+    // buildFfmpegLayerAnimSpec 的非全画幅分支已原生支持围绕 (posX + origW/2, posY + origH/2) 精准居中缩放，且性能更高。
+    const stillCrop = isStillCard ? options.stillCrops?.[layer.id] || null : null;
     const isFullFrame = isStillCard && !stillCrop;
     let posX = stillCrop ? stillCrop.x : isFullFrame ? 0 : Math.round(layer.x);
     let posY = stillCrop ? stillCrop.y : isFullFrame ? 0 : Math.round(layer.y);
@@ -1873,6 +1878,14 @@ export function buildFfmpegArgs(
     filterChains.push(`[${idxWatermark}:v]format=yuva420p[ov_wm]`);
     filterChains.push(`${currentBase}[ov_wm]overlay=${wmX}:${wmY}:eof_action=repeat${nextBaseWm}`);
     currentBase = nextBaseWm;
+  }
+
+  if (options.subtitleAssPath) {
+    const subBase = `[b_sub]`;
+    filterChains.push(
+      `${currentBase}ass='${escapeFfmpegFilterPath(options.subtitleAssPath)}'${subBase}`
+    );
+    currentBase = subBase;
   }
 
   filterChains.push(`${currentBase}format=yuv420p[vout]`);

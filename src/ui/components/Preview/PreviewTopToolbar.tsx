@@ -360,20 +360,20 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
         : '文字/贴纸图层：已隐藏（点击恢复显示所有图层）',
       onClick: () => onToggleShowLayers(),
     },
-  ];
-  const secondaryViewItems: ToolItem[] = [
     {
       key: 'lock',
       icon: previewLocked ? <Lock size={12} /> : <Unlock size={12} />,
-      label: '锁定画布',
+      label: '锁定任务',
       shortcut: 'L',
       toggle: true,
       active: previewLocked,
       title: previewLocked
-        ? '画布已锁定：禁止拖动图层与分割线防误触（点击解锁自由移动，快捷键 L）'
-        : '自由移动模式：可拖拽画面与图层（点击锁定画布防误触，快捷键 L）',
+        ? '当前任务已锁死：画布编辑、批量混排、图层批量与同类应用均不可修改（点击解锁，快捷键 L）'
+        : '点击锁死当前任务：锁定后批量混排、图层批量、同类应用均会自动跳过本条（快捷键 L）',
       onClick: () => onTogglePreviewLock(),
     },
+  ];
+  const secondaryViewItems: ToolItem[] = [
     {
       key: 'clamp',
       icon: <Frame size={12} />,
@@ -455,7 +455,7 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
         ? prev
         : next
     );
-  });
+  }, [previewW, isSingle, isGrid, isPip, isDuet, isSplit3, isCurrentlySwapped, isRowCustomGrid, previewLocked, layerClampToCanvas, showGuides, showLayers, safeZone]);
 
   useLayoutEffect(() => {
     const el = rootRef.current;
@@ -639,11 +639,12 @@ export const PreviewTopToolbar: React.FC<PreviewTopToolbarProps> = ({
       role="toolbar"
       aria-label="预览工具栏"
       style={{
-        width: previewW,
+        width: '100%',
+        maxWidth: Math.max(previewW, 620),
         position: 'relative',
         display: 'flex',
         alignItems: 'flex-start',
-        justifyContent: 'flex-start',
+        justifyContent: 'center',
         marginBottom: 8,
         gap: GROUP_GAP,
         minWidth: 0,

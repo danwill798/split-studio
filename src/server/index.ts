@@ -14,6 +14,7 @@ import { stickerRoutes } from './routes/stickers.js';
 import { mcpRoutes } from './routes/mcp.js';
 import { updateRoutes } from './routes/update.js';
 import { mediaGenderRoutes } from './routes/media-gender.js';
+import { subtitleRoutes } from './routes/subtitles.js';
 import { getSettings, resourcesDir as defaultResourcesDir } from './services/storage.js';
 import { ElectronStillRenderFn, setStillRenderer } from './services/stills.js';
 import { detectGpuCapabilities } from './services/gpu-probe.js';
@@ -58,7 +59,7 @@ export async function startServer(
 
   await fastify.register(cors, {
     origin: (origin, cb) => cb(null, !origin || ALLOWED_ORIGINS.has(origin)),
-    methods: ['GET', 'HEAD', 'POST', 'PUT', 'DELETE', 'OPTIONS'],
+    methods: ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
   });
 
   await fastify.register(settingsRoutes);
@@ -72,6 +73,7 @@ export async function startServer(
   await fastify.register(mcpRoutes);
   await fastify.register(updateRoutes);
   await fastify.register(mediaGenderRoutes);
+  await fastify.register(subtitleRoutes);
 
   const resDir = opts.resourcesDir || defaultResourcesDir;
 

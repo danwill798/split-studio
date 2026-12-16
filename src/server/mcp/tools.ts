@@ -342,6 +342,14 @@ function applyRowPatch(row: Row, patch: Record<string, unknown>): void {
   if (nextShort4 !== null) row.shortLoop4 = nextShort4;
   const nextShort5 = sanitizeRowMediaSlotPath(patch.shortLoop5);
   if (nextShort5 !== null) row.shortLoop5 = nextShort5;
+  const nextShort6 = sanitizeRowMediaSlotPath(patch.shortLoop6);
+  if (nextShort6 !== null) row.shortLoop6 = nextShort6;
+  const nextShort7 = sanitizeRowMediaSlotPath(patch.shortLoop7);
+  if (nextShort7 !== null) row.shortLoop7 = nextShort7;
+  const nextShort8 = sanitizeRowMediaSlotPath(patch.shortLoop8);
+  if (nextShort8 !== null) row.shortLoop8 = nextShort8;
+  const nextShort9 = sanitizeRowMediaSlotPath(patch.shortLoop9);
+  if (nextShort9 !== null) row.shortLoop9 = nextShort9;
   const nextBgm = sanitizeRowMediaSlotPath(patch.bgm);
   if (nextBgm !== null) row.bgm = nextBgm;
 
@@ -409,6 +417,10 @@ function applyRowPatch(row: Row, patch: Record<string, unknown>): void {
   if (patch.short3Framing) row.short3Framing = mergeFraming(row.short3Framing, patch.short3Framing);
   if (patch.short4Framing) row.short4Framing = mergeFraming(row.short4Framing, patch.short4Framing);
   if (patch.short5Framing) row.short5Framing = mergeFraming(row.short5Framing, patch.short5Framing);
+  if (patch.short6Framing) row.short6Framing = mergeFraming(row.short6Framing, patch.short6Framing);
+  if (patch.short7Framing) row.short7Framing = mergeFraming(row.short7Framing, patch.short7Framing);
+  if (patch.short8Framing) row.short8Framing = mergeFraming(row.short8Framing, patch.short8Framing);
+  if (patch.short9Framing) row.short9Framing = mergeFraming(row.short9Framing, patch.short9Framing);
 
   if (typeof patch.longVolume === 'number' && Number.isFinite(patch.longVolume)) {
     row.longVolume = Math.max(0, Math.min(2, patch.longVolume));
@@ -449,6 +461,10 @@ async function renderPreviewFrameJpeg(
     row.shortLoop3,
     row.shortLoop4,
     row.shortLoop5,
+    row.shortLoop6,
+    row.shortLoop7,
+    row.shortLoop8,
+    row.shortLoop9,
   ].filter((p): p is string => Boolean(p && p.trim()));
 
   const probeMap = await probeFiles(mediaPaths);
@@ -459,6 +475,7 @@ async function renderPreviewFrameJpeg(
   spec.duration = Math.max(0.5, Number((safeTime + 0.25).toFixed(2)));
 
   const stillPaths: Record<string, string> = {};
+  const stillCrops: Record<string, { x: number; y: number; w: number; h: number }> = {};
   if (includeOverlays) {
     const { rasterizeSvgToPng, renderCardStill } = await import('../services/stills.js');
     for (const layer of spec.layers) {
@@ -484,10 +501,15 @@ async function renderPreviewFrameJpeg(
     const rendered = await Promise.all(
       visibleTextLayers.map(async (layer) => {
         const res = await renderCardStill(layer as any, layer.text, spec.width, spec.height);
-        return { id: layer.id, filePath: res.filePath };
+        return { id: layer.id, filePath: res.filePath, crop: res.crop };
       })
     );
-    for (const r of rendered) stillPaths[r.id] = r.filePath;
+    for (const r of rendered) {
+      stillPaths[r.id] = r.filePath;
+      if (r.crop) {
+        stillCrops[r.id] = r.crop;
+      }
+    }
   } else {
     spec.layers = [];
   }
@@ -495,6 +517,7 @@ async function renderPreviewFrameJpeg(
   const fullArgs = buildFfmpegArgs(spec, {
     encoder: 'libx264',
     stillPaths,
+    stillCrops,
   });
 
   const fcIdx = fullArgs.indexOf('-filter_complex');

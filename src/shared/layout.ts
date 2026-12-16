@@ -248,9 +248,200 @@ export const BUILTIN_GRID_PRESETS: GridPreset[] = [
       },
     },
   },
+  {
+    id: 'grid-sandwich-3-1-2',
+    name: '🔥 上3中1下2 (六格三明治围观)',
+    description: '顶部 3 反应 + 中间 50% 大屏主讲 + 底部 2 反应（共 1 主 5 副，高停留爆款）',
+    isBuiltin: true,
+    canvasRatio: '9:16',
+    tree: {
+      id: 'sp-root',
+      type: 'split',
+      dir: 'h',
+      ratio: 0.25,
+      first: {
+        id: 'sp-top1',
+        type: 'split',
+        dir: 'v',
+        ratio: 0.333,
+        first: { id: 'leaf-s1', type: 'leaf', role: 'short1' },
+        second: {
+          id: 'sp-top2',
+          type: 'split',
+          dir: 'v',
+          ratio: 0.5,
+          first: { id: 'leaf-s2', type: 'leaf', role: 'short2' },
+          second: { id: 'leaf-s3', type: 'leaf', role: 'short3' },
+        },
+      },
+      second: {
+        id: 'sp-mid',
+        type: 'split',
+        dir: 'h',
+        ratio: 0.667,
+        first: { id: 'leaf-long', type: 'leaf', role: 'long' },
+        second: {
+          id: 'sp-bot',
+          type: 'split',
+          dir: 'v',
+          ratio: 0.5,
+          first: { id: 'leaf-s4', type: 'leaf', role: 'short4' },
+          second: { id: 'leaf-s5', type: 'leaf', role: 'short5' },
+        },
+      },
+    },
+  },
+  {
+    id: 'grid-sandwich-2-1-2',
+    name: '⚡ 上2中1下2 (五格三明治围观)',
+    description: '顶部 2 反应 + 中间 50% 大屏主讲 + 底部 2 反应（共 1 主 4 副，人脸更大更清晰）',
+    isBuiltin: true,
+    canvasRatio: '9:16',
+    tree: {
+      id: 'sp-root',
+      type: 'split',
+      dir: 'h',
+      ratio: 0.25,
+      first: {
+        id: 'sp-top',
+        type: 'split',
+        dir: 'v',
+        ratio: 0.5,
+        first: { id: 'leaf-s1', type: 'leaf', role: 'short1' },
+        second: { id: 'leaf-s2', type: 'leaf', role: 'short2' },
+      },
+      second: {
+        id: 'sp-mid',
+        type: 'split',
+        dir: 'h',
+        ratio: 0.667,
+        first: { id: 'leaf-long', type: 'leaf', role: 'long' },
+        second: {
+          id: 'sp-bot',
+          type: 'split',
+          dir: 'v',
+          ratio: 0.5,
+          first: { id: 'leaf-s3', type: 'leaf', role: 'short3' },
+          second: { id: 'leaf-s4', type: 'leaf', role: 'short4' },
+        },
+      },
+    },
+  },
+  {
+    id: 'grid-sandwich-3-1-3',
+    name: '🔥 上3中1下3 (七格三明治围观)',
+    description: '顶部 3 反应 + 中间 50% 大屏主讲 + 底部 3 反应（1主+6副 · 7路对称爆款）',
+    isBuiltin: true,
+    canvasRatio: '9:16',
+    tree: {
+      id: 'sp-root',
+      type: 'split',
+      dir: 'h',
+      ratio: 0.25,
+      first: {
+        id: 'sp-top1',
+        type: 'split',
+        dir: 'v',
+        ratio: 0.333,
+        first: { id: 'leaf-s1', type: 'leaf', role: 'short1' },
+        second: {
+          id: 'sp-top2',
+          type: 'split',
+          dir: 'v',
+          ratio: 0.5,
+          first: { id: 'leaf-s2', type: 'leaf', role: 'short2' },
+          second: { id: 'leaf-s3', type: 'leaf', role: 'short3' },
+        },
+      },
+      second: {
+        id: 'sp-mid',
+        type: 'split',
+        dir: 'h',
+        ratio: 0.667,
+        first: { id: 'leaf-long', type: 'leaf', role: 'long' },
+        second: {
+          id: 'sp-bot1',
+          type: 'split',
+          dir: 'v',
+          ratio: 0.333,
+          first: { id: 'leaf-s4', type: 'leaf', role: 'short4' },
+          second: {
+            id: 'sp-bot2',
+            type: 'split',
+            dir: 'v',
+            ratio: 0.5,
+            first: { id: 'leaf-s5', type: 'leaf', role: 'short5' },
+            second: { id: 'leaf-s6', type: 'leaf', role: 'short6' },
+          },
+        },
+      },
+    },
+  },
+  {
+    id: 'grid-live-1-6',
+    name: '🎙️ 上1下2×3 (七格线上连麦墙)',
+    description: '上方 52% 大屏主讲 + 下方 2×3 六人连麦矩阵（1主+6副 · 7路查经连麦）',
+    isBuiltin: true,
+    canvasRatio: '9:16',
+    tree: {
+      id: 'sp-root',
+      type: 'split',
+      dir: 'h',
+      ratio: 0.52,
+      first: { id: 'leaf-long', type: 'leaf', role: 'long' },
+      second: {
+        id: 'sp-rows',
+        type: 'split',
+        dir: 'h',
+        ratio: 0.5,
+        first: {
+          id: 'sp-r1a',
+          type: 'split',
+          dir: 'v',
+          ratio: 0.333,
+          first: { id: 'leaf-s1', type: 'leaf', role: 'short1' },
+          second: {
+            id: 'sp-r1b',
+            type: 'split',
+            dir: 'v',
+            ratio: 0.5,
+            first: { id: 'leaf-s2', type: 'leaf', role: 'short2' },
+            second: { id: 'leaf-s3', type: 'leaf', role: 'short3' },
+          },
+        },
+        second: {
+          id: 'sp-r2a',
+          type: 'split',
+          dir: 'v',
+          ratio: 0.333,
+          first: { id: 'leaf-s4', type: 'leaf', role: 'short4' },
+          second: {
+            id: 'sp-r2b',
+            type: 'split',
+            dir: 'v',
+            ratio: 0.5,
+            first: { id: 'leaf-s5', type: 'leaf', role: 'short5' },
+            second: { id: 'leaf-s6', type: 'leaf', role: 'short6' },
+          },
+        },
+      },
+    },
+  },
 ];
 
 export const DEFAULT_GRID_LAYOUT: GridNode = BUILTIN_GRID_PRESETS[0].tree;
+
+export const ALL_GRID_SUB_ROLES: GridSlotRole[] = [
+  'short1',
+  'short2',
+  'short3',
+  'short4',
+  'short5',
+  'short6',
+  'short7',
+  'short8',
+  'short9',
+];
 
 const LEGACY_GRID_ROLE_MAP: Record<string, GridSlotRole> = {
   main: 'long',
@@ -266,6 +457,14 @@ const LEGACY_GRID_ROLE_MAP: Record<string, GridSlotRole> = {
   short4: 'short4',
   sub5: 'short5',
   short5: 'short5',
+  sub6: 'short6',
+  short6: 'short6',
+  sub7: 'short7',
+  short7: 'short7',
+  sub8: 'short8',
+  short8: 'short8',
+  sub9: 'short9',
+  short9: 'short9',
 };
 
 /**
@@ -669,8 +868,8 @@ export function resolveGridTree(
 
   walk(tree, { x: 0, y: 0, w: totalW, h: totalH });
 
-  // 自动修复历史 6 格切割中的重复槽位：若总格数 <= 6 且存在重复的副视频角色，自动分配尚未使用的 short1~short5 独立轨道
-  const allSubRoles: GridSlotRole[] = ['short1', 'short2', 'short3', 'short4', 'short5'];
+  // 自动修复历史多格切割中的重复槽位：若总格数 <= 10 且存在重复的副视频角色，自动分配尚未使用的 short1~short9 独立轨道
+  const allSubRoles: GridSlotRole[] = ALL_GRID_SUB_ROLES;
   const usedRoles = new Set<GridSlotRole>(cells.map((c) => c.role));
   const seenRoles = new Set<GridSlotRole>();
   for (const cell of cells) {
@@ -740,7 +939,7 @@ export function splitGridLeaf(
 ): GridNode {
   const safeRoot = normalizeGridTree(root);
   const used = collectRoles(safeRoot);
-  const candidates: GridSlotRole[] = ['short1', 'short2', 'short3', 'short4', 'short5'];
+  const candidates: GridSlotRole[] = ALL_GRID_SUB_ROLES;
   const nextRole =
     candidates.find((c) => !used.includes(c)) ||
     candidates[(used.filter((r) => r !== 'long').length) % candidates.length] ||
@@ -842,10 +1041,10 @@ export function removeGridSplit(root: GridNode, splitId: string): GridNode {
 }
 
 /** 拖动切割线：更新指定分割节点的比例 ratio */
-/** 按从上到下、从左到右的阅读顺序重新归整副视频槽位编号 (short1..short5) */
+/** 按从上到下、从左到右的阅读顺序重新归整副视频槽位编号 (short1..short9) */
 export function normalizeSubVideoRoles(root: GridNode): GridNode {
   const safeRoot = normalizeGridTree(root);
-  const candidates: GridSlotRole[] = ['short1', 'short2', 'short3', 'short4', 'short5'];
+  const candidates: GridSlotRole[] = ALL_GRID_SUB_ROLES;
   let subIdx = 0;
   function walk(node: GridNode): GridNode {
     if (node.type === 'leaf') {
@@ -1301,6 +1500,10 @@ export function shiftUpSubVideosAfterDeletion(
     short3: 2,
     short4: 3,
     short5: 4,
+    short6: 5,
+    short7: 6,
+    short8: 7,
+    short9: 8,
   };
   const deletedIdx = roleIndexMap[deletedRole];
   if (deletedIdx === undefined) return {};
@@ -1315,43 +1518,20 @@ export function shiftUpSubVideosAfterDeletion(
     volume: number | null;
   }
 
-  const currentSlots: SlotData[] = [
-    {
-      path: row.shortLoop || '',
-      start: row.shortLoopStart ?? null,
-      end: row.shortLoopEnd ?? null,
-      framing: row.shortFraming || defaultFraming,
-      volume: row.shortVolume ?? null,
-    },
-    {
-      path: row.shortLoopRight || '',
-      start: row.shortLoopRightStart ?? null,
-      end: row.shortLoopRightEnd ?? null,
-      framing: row.shortRightFraming || row.shortFraming || defaultFraming,
-      volume: row.shortRightVolume ?? null,
-    },
-    {
-      path: row.shortLoop3 || '',
-      start: row.shortLoop3Start ?? null,
-      end: row.shortLoop3End ?? null,
-      framing: row.short3Framing || row.shortFraming || defaultFraming,
-      volume: row.short3Volume ?? null,
-    },
-    {
-      path: row.shortLoop4 || '',
-      start: row.shortLoop4Start ?? null,
-      end: row.shortLoop4End ?? null,
-      framing: row.short4Framing || row.shortFraming || defaultFraming,
-      volume: row.short4Volume ?? null,
-    },
-    {
-      path: row.shortLoop5 || '',
-      start: row.shortLoop5Start ?? null,
-      end: row.shortLoop5End ?? null,
-      framing: row.short5Framing || row.shortFraming || defaultFraming,
-      volume: row.short5Volume ?? null,
-    },
-  ];
+  const readNth = (n: number): SlotData => {
+    if (n === 1) return { path: row.shortLoop || '', start: row.shortLoopStart ?? null, end: row.shortLoopEnd ?? null, framing: row.shortFraming || defaultFraming, volume: row.shortVolume ?? null };
+    if (n === 2) return { path: row.shortLoopRight || '', start: row.shortLoopRightStart ?? null, end: row.shortLoopRightEnd ?? null, framing: row.shortRightFraming || row.shortFraming || defaultFraming, volume: row.shortRightVolume ?? null };
+    const r = row as any;
+    return {
+      path: r[`shortLoop${n}`] || '',
+      start: r[`shortLoop${n}Start`] ?? null,
+      end: r[`shortLoop${n}End`] ?? null,
+      framing: r[`short${n}Framing`] || row.shortFraming || defaultFraming,
+      volume: r[`short${n}Volume`] ?? null,
+    };
+  };
+
+  const currentSlots: SlotData[] = [1, 2, 3, 4, 5, 6, 7, 8, 9].map(readNth);
 
   const newSlots: SlotData[] = [
     ...currentSlots.slice(0, deletedIdx),
@@ -1366,8 +1546,7 @@ export function shiftUpSubVideosAfterDeletion(
   ];
 
   const short1Deleted = deletedIdx === 0;
-
-  return {
+  const out: Record<string, any> = {
     shortLoop: newSlots[0].path,
     shortLoopStart: newSlots[0].start,
     shortLoopEnd: newSlots[0].end,
@@ -1380,25 +1559,16 @@ export function shiftUpSubVideosAfterDeletion(
     shortLoopRightEnd: newSlots[1].end,
     shortRightFraming: newSlots[1].framing,
     shortRightVolume: newSlots[1].volume,
-
-    shortLoop3: newSlots[2].path,
-    shortLoop3Start: newSlots[2].start,
-    shortLoop3End: newSlots[2].end,
-    short3Framing: newSlots[2].framing,
-    short3Volume: newSlots[2].volume,
-
-    shortLoop4: newSlots[3].path,
-    shortLoop4Start: newSlots[3].start,
-    shortLoop4End: newSlots[3].end,
-    short4Framing: newSlots[3].framing,
-    short4Volume: newSlots[3].volume,
-
-    shortLoop5: newSlots[4].path,
-    shortLoop5Start: newSlots[4].start,
-    shortLoop5End: newSlots[4].end,
-    short5Framing: newSlots[4].framing,
-    short5Volume: newSlots[4].volume,
   };
+  for (let n = 3; n <= 9; n++) {
+    const s = newSlots[n - 1];
+    out[`shortLoop${n}`] = s.path;
+    out[`shortLoop${n}Start`] = s.start;
+    out[`shortLoop${n}End`] = s.end;
+    out[`short${n}Framing`] = s.framing;
+    out[`short${n}Volume`] = s.volume;
+  }
+  return out;
 }
 
 /**
@@ -1477,31 +1647,16 @@ export function compactSubVideoSlotsAfterTreeChange(
         volume: row.shortRightVolume ?? null,
       };
     }
-    if (role === 'short3') {
+    const m = /^short([3-9])$/.exec(role);
+    if (m) {
+      const n = m[1];
+      const r = row as any;
       return {
-        path: row.shortLoop3 || '',
-        start: row.shortLoop3Start ?? null,
-        end: row.shortLoop3End ?? null,
-        framing: row.short3Framing || row.shortFraming || defaultFraming,
-        volume: row.short3Volume ?? null,
-      };
-    }
-    if (role === 'short4') {
-      return {
-        path: row.shortLoop4 || '',
-        start: row.shortLoop4Start ?? null,
-        end: row.shortLoop4End ?? null,
-        framing: row.short4Framing || row.shortFraming || defaultFraming,
-        volume: row.short4Volume ?? null,
-      };
-    }
-    if (role === 'short5') {
-      return {
-        path: row.shortLoop5 || '',
-        start: row.shortLoop5Start ?? null,
-        end: row.shortLoop5End ?? null,
-        framing: row.short5Framing || row.shortFraming || defaultFraming,
-        volume: row.short5Volume ?? null,
+        path: r[`shortLoop${n}`] || '',
+        start: r[`shortLoop${n}Start`] ?? null,
+        end: r[`shortLoop${n}End`] ?? null,
+        framing: r[`short${n}Framing`] || row.shortFraming || defaultFraming,
+        volume: r[`short${n}Volume`] ?? null,
       };
     }
     return {
@@ -1514,7 +1669,7 @@ export function compactSubVideoSlotsAfterTreeChange(
   }
 
   const newSlots: SlotData[] = [];
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 9; i++) {
     if (i < afterLeaves.length) {
       const leaf = afterLeaves[i];
       const sourceRole = beforeMap.get(leaf.id) || beforeLeaves[i]?.role || leaf.role;
@@ -1543,7 +1698,7 @@ export function compactSubVideoSlotsAfterTreeChange(
     splitYPatch = { splitY: safeAfter.ratio };
   }
 
-  return {
+  const compactOut: Record<string, any> = {
     shortLoop: newSlots[0].path,
     shortLoopStart: newSlots[0].start,
     shortLoopEnd: newSlots[0].end,
@@ -1556,25 +1711,15 @@ export function compactSubVideoSlotsAfterTreeChange(
     shortLoopRightEnd: newSlots[1].end,
     shortRightFraming: newSlots[1].framing,
     shortRightVolume: newSlots[1].volume,
-
-    shortLoop3: newSlots[2].path,
-    shortLoop3Start: newSlots[2].start,
-    shortLoop3End: newSlots[2].end,
-    short3Framing: newSlots[2].framing,
-    short3Volume: newSlots[2].volume,
-
-    shortLoop4: newSlots[3].path,
-    shortLoop4Start: newSlots[3].start,
-    shortLoop4End: newSlots[3].end,
-    short4Framing: newSlots[3].framing,
-    short4Volume: newSlots[3].volume,
-
-    shortLoop5: newSlots[4].path,
-    shortLoop5Start: newSlots[4].start,
-    shortLoop5End: newSlots[4].end,
-    short5Framing: newSlots[4].framing,
-    short5Volume: newSlots[4].volume,
-
     ...splitYPatch,
   };
+  for (let n = 3; n <= 9; n++) {
+    const s = newSlots[n - 1];
+    compactOut[`shortLoop${n}`] = s.path;
+    compactOut[`shortLoop${n}Start`] = s.start;
+    compactOut[`shortLoop${n}End`] = s.end;
+    compactOut[`short${n}Framing`] = s.framing;
+    compactOut[`short${n}Volume`] = s.volume;
+  }
+  return compactOut;
 }

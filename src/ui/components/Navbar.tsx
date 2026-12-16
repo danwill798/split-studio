@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
 import {
   Film,
@@ -23,7 +24,20 @@ export const Navbar: React.FC = () => {
     isSaving,
     lastSavedTime,
     updateProjectDefaults,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      project: s.project,
+      activeTabId: s.activeTabId,
+      setActiveTab: s.setActiveTab,
+      addTab: s.addTab,
+      renameTab: s.renameTab,
+      deleteTab: s.deleteTab,
+      openDialog: s.openDialog,
+      isSaving: s.isSaving,
+      lastSavedTime: s.lastSavedTime,
+      updateProjectDefaults: s.updateProjectDefaults,
+    }))
+  );
 
   const [editingTabId, setEditingTabId] = useState<string | null>(null);
   const [tabInputName, setTabInputName] = useState('');

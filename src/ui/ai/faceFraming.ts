@@ -5,6 +5,8 @@ import {
   ComputedFaceFraming,
   computeFaceFraming,
   computeOverlaySafeInsets,
+  summarizeFaceSamples,
+  type FaceMotionEnvelope,
   DEFAULT_FACE_FRAMING_AXES,
   DEFAULT_FACE_Y_RATIO,
   FACE_FRAMING_PRESETS,
@@ -36,6 +38,8 @@ export type { FaceBox, FaceFramingAxes, FaceFramingPreset };
 export interface FaceDetectionResult {
   hasFace: boolean;
   box?: FaceBox;
+  /** 首/中/尾多帧人脸活动范围（仅视频且 >=2 帧检出时提供） */
+  envelope?: FaceMotionEnvelope | null;
   srcW: number;
   srcH: number;
 }
@@ -123,7 +127,7 @@ export function getSavedFaceAvoidTitle(): boolean {
     if (raw === '0' || raw === 'false') return false;
     if (raw === '1' || raw === 'true') return true;
   } catch {}
-  return true;
+  return false;
 }
 
 export function saveFaceAvoidTitle(avoid: boolean): void {
@@ -385,42 +389,44 @@ async function detectFaceInVideoUrl(
     const segEnd =
       trimEnd && trimEnd > segStart + 0.15 ? Math.min(rawDur - 0.08, trimEnd) : Math.max(segStart + 0.1, rawDur - 0.08);
     const span = Math.max(0.1, segEnd - segStart);
-    // 首 / 中 / 尾三帧综合采样：默认首帧权重 2（50%），中帧与尾帧各 1（25%）
-    const primarySamples: Array<{ t: number; weight: number }> =
-      span <= 0.6
-        ? [{ t: segStart + span * 0.5, weight: 2 }]
-        : [
-            { t: segStart + Math.min(2, span * 0.08), weight: 2 },
-            { t: segStart + span * 0.5, weight: 1 },
-            { t: segStart + span * 0.88, weight: 1 },
-          ];
+    // 方案 A：首/中/尾联合安全包络采样（长视频采首/中/尾 3 帧，短反应视频采首/尾 2 帧），
+    // 结合文件路径缓存（同主视频整批只算 1 次），兼顾极速与全程不切头。
+    const sampleTimes =
+      span <= 0.8
+        ? [segStart + span * 0.5]
+        : span < 12
+          ? [segStart + Math.min(0.4, span * 0.06), segStart + span * 0.86]
+          : [
+              segStart + Math.min(1.5, span * 0.05),
+              segStart + span * 0.5,
+              segStart + span * 0.88,
+            ];
 
-    const weighted: WeightedFaceSample[] = [];
-    for (const s of primarySamples) {
-      const ok = await seekVideoFrame(video, s.t);
+    const detectedBoxes: FaceBox[] = [];
+    for (const t of sampleTimes) {
+      const ok = await seekVideoFrame(video, t);
       if (!ok) continue;
       const best = detectFaceInSourceWithFallback(video, srcW, srcH, detector);
-      if (best) weighted.push({ box: best, weight: s.weight });
+      if (best) detectedBoxes.push(best);
     }
 
-    // 兜底补采：若首帧无脸或有效帧不足 2 帧，自动在 24% / 70%（及必要时 2%）补采，避免单帧偏颇或片头无脸漏检
-    if (weighted.length < 2 && span > 0.8) {
-      const backupSamples = [
-        segStart + span * 0.24,
-        segStart + span * 0.7,
-        segStart + Math.min(0.4, span * 0.02),
-      ];
-      for (const t of backupSamples) {
-        if (weighted.length >= 2) break;
+    // 仅当主采样一帧都没检出脸时（例如黑场片头+片尾），快速兜底 25% / 72%
+    if (detectedBoxes.length === 0 && span > 1.2) {
+      for (const t of [segStart + span * 0.25, segStart + span * 0.72]) {
         const ok = await seekVideoFrame(video, t);
         if (!ok) continue;
         const best = detectFaceInSourceWithFallback(video, srcW, srcH, detector);
-        if (best) weighted.push({ box: best, weight: 1 });
+        if (best) {
+          detectedBoxes.push(best);
+          break;
+        }
       }
     }
 
-    const merged = aggregateWeightedFaceBoxes(weighted);
-    return merged ? { hasFace: true, box: merged, srcW, srcH } : { hasFace: false, srcW, srcH };
+    const summary = summarizeFaceSamples(detectedBoxes);
+    return summary
+      ? { hasFace: true, box: summary.box, envelope: summary.envelope, srcW, srcH }
+      : { hasFace: false, srcW, srcH };
   } finally {
     try {
       video.pause();
@@ -455,19 +461,79 @@ export async function detectFaceInMedia(
   return res;
 }
 
-/** 可追脸的视频槽位：主视频 + 副1~副5 */
-export type FaceSlotTarget = 'long' | 'short' | 'shortRight' | 'short3' | 'short4' | 'short5';
+/** 可追脸的视频槽位：主视频 + 副1~副9 */
+export type FaceSlotTarget =
+  | 'long'
+  | 'short'
+  | 'shortRight'
+  | 'short3'
+  | 'short4'
+  | 'short5'
+  | 'short6'
+  | 'short7'
+  | 'short8'
+  | 'short9';
 
-export const FACE_SUB_TARGETS: FaceSlotTarget[] = ['short', 'shortRight', 'short3', 'short4', 'short5'];
+export const FACE_SUB_TARGETS: FaceSlotTarget[] = [
+  'short',
+  'shortRight',
+  'short3',
+  'short4',
+  'short5',
+  'short6',
+  'short7',
+  'short8',
+  'short9',
+];
 
 /** 槽位 → 行字段映射（视频路径 / 截取 / 取景） */
 export const FACE_SLOT_FIELDS: Record<
   FaceSlotTarget,
   {
-    path: 'longVideo' | 'shortLoop' | 'shortLoopRight' | 'shortLoop3' | 'shortLoop4' | 'shortLoop5';
-    start: 'longVideoStart' | 'shortLoopStart' | 'shortLoopRightStart' | 'shortLoop3Start' | 'shortLoop4Start' | 'shortLoop5Start';
-    end: 'longVideoEnd' | 'shortLoopEnd' | 'shortLoopRightEnd' | 'shortLoop3End' | 'shortLoop4End' | 'shortLoop5End';
-    framing: 'longFraming' | 'shortFraming' | 'shortRightFraming' | 'short3Framing' | 'short4Framing' | 'short5Framing';
+    path:
+      | 'longVideo'
+      | 'shortLoop'
+      | 'shortLoopRight'
+      | 'shortLoop3'
+      | 'shortLoop4'
+      | 'shortLoop5'
+      | 'shortLoop6'
+      | 'shortLoop7'
+      | 'shortLoop8'
+      | 'shortLoop9';
+    start:
+      | 'longVideoStart'
+      | 'shortLoopStart'
+      | 'shortLoopRightStart'
+      | 'shortLoop3Start'
+      | 'shortLoop4Start'
+      | 'shortLoop5Start'
+      | 'shortLoop6Start'
+      | 'shortLoop7Start'
+      | 'shortLoop8Start'
+      | 'shortLoop9Start';
+    end:
+      | 'longVideoEnd'
+      | 'shortLoopEnd'
+      | 'shortLoopRightEnd'
+      | 'shortLoop3End'
+      | 'shortLoop4End'
+      | 'shortLoop5End'
+      | 'shortLoop6End'
+      | 'shortLoop7End'
+      | 'shortLoop8End'
+      | 'shortLoop9End';
+    framing:
+      | 'longFraming'
+      | 'shortFraming'
+      | 'shortRightFraming'
+      | 'short3Framing'
+      | 'short4Framing'
+      | 'short5Framing'
+      | 'short6Framing'
+      | 'short7Framing'
+      | 'short8Framing'
+      | 'short9Framing';
     label: string;
   }
 > = {
@@ -483,6 +549,10 @@ export const FACE_SLOT_FIELDS: Record<
   short3: { path: 'shortLoop3', start: 'shortLoop3Start', end: 'shortLoop3End', framing: 'short3Framing', label: '副3' },
   short4: { path: 'shortLoop4', start: 'shortLoop4Start', end: 'shortLoop4End', framing: 'short4Framing', label: '副4' },
   short5: { path: 'shortLoop5', start: 'shortLoop5Start', end: 'shortLoop5End', framing: 'short5Framing', label: '副5' },
+  short6: { path: 'shortLoop6', start: 'shortLoop6Start', end: 'shortLoop6End', framing: 'short6Framing', label: '副6' },
+  short7: { path: 'shortLoop7', start: 'shortLoop7Start', end: 'shortLoop7End', framing: 'short7Framing', label: '副7' },
+  short8: { path: 'shortLoop8', start: 'shortLoop8Start', end: 'shortLoop8End', framing: 'short8Framing', label: '副8' },
+  short9: { path: 'shortLoop9', start: 'shortLoop9Start', end: 'shortLoop9End', framing: 'short9Framing', label: '副9' },
 };
 
 type SlotGeom = { x: number; y: number; w: number; h: number; fallbackW: number; fallbackH: number };
@@ -631,6 +701,8 @@ export async function detectSlotFaceFraming(
     { w: srcW, h: srcH },
     { w: geom.w, h: geom.h },
     {
+      role: target === 'long' ? 'main' : 'sub',
+      motionEnvelope: det.envelope ?? null,
       preset: activePreset,
       targetYRatio,
       safeTopPx: insets.top,
@@ -642,17 +714,7 @@ export async function detectSlotFaceFraming(
       defaultFraming,
     }
   );
-  // 最终画布内判定：验证追脸结果套用后，人脸是否真正落在画布内且未切头
-  const verified = verifyFaceFramingResult(
-    det.box,
-    { w: srcW, h: srcH },
-    { w: geom.w, h: geom.h },
-    framing,
-    { safeTopPx: insets.top, safeBottomPx: insets.bottom }
-  );
-  if (!verified.ok) {
-    return { ok: false, framing, status: 'outofbounds' };
-  }
+  // 优先让脸部落在所在区域画面中央，只要检出人脸即直接应用，不再因“被盖/切边”拒收跳过
   return { ok: true, framing, status: 'ok' };
 }
 

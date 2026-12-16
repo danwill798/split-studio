@@ -187,8 +187,14 @@ patchTextFile('src/server/routes/projects.ts', [
     }
 
     try {
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const stat = await fs.promises.stat(filePath);
+      const cached = projectDataCache.get(filePath);
+      if (cached && cached.mtimeMs === stat.mtimeMs) {
+        return cached.project;
+      }
+      const raw = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
       const project: Project = sanitizeAndMigrateProject(raw);
+      projectDataCache.set(filePath, { mtimeMs: stat.mtimeMs, project });
       return project;`,
     `    const fallbackOutDir = getSettings().outputDir || defaultOutputDir;
     if (!fs.existsSync(filePath)) {
@@ -201,21 +207,29 @@ patchTextFile('src/server/routes/projects.ts', [
     }
 
     try {
-      const raw = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+      const stat = await fs.promises.stat(filePath);
+      const cached = projectDataCache.get(filePath);
+      if (cached && cached.mtimeMs === stat.mtimeMs) {
+        const p = cached.project;
+        if (!p.outputDir || isDevHardcodedPath(p.outputDir)) p.outputDir = fallbackOutDir;
+        return p;
+      }
+      const raw = JSON.parse(await fs.promises.readFile(filePath, 'utf8'));
       const project: Project = sanitizeAndMigrateProject(raw);
       if (!project.outputDir || isDevHardcodedPath(project.outputDir)) {
         project.outputDir = fallbackOutDir;
       }
+      projectDataCache.set(filePath, { mtimeMs: stat.mtimeMs, project });
       return project;`,
   ],
   [
     `      const sanitized = sanitizeAndMigrateProject(req.body);
-      fs.writeFileSync(filePath, JSON.stringify(sanitized, null, 2), 'utf8');`,
+      await writeProjectJsonAsync(filePath, sanitized);`,
     `      const sanitized = sanitizeAndMigrateProject(req.body);
       if (!sanitized.outputDir || isDevHardcodedPath(sanitized.outputDir)) {
         sanitized.outputDir = getSettings().outputDir || defaultOutputDir;
       }
-      fs.writeFileSync(filePath, JSON.stringify(sanitized, null, 2), 'utf8');`,
+      await writeProjectJsonAsync(filePath, sanitized);`,
   ],
 ]);
 
@@ -283,8 +297,9 @@ for (const uiVerFile of ['src/ui/components/TopMenuBar.tsx', 'src/ui/components/
   const full = path.join(packagerRoot, uiVerFile);
   if (fs.existsSync(full)) {
     const raw = fs.readFileSync(full, 'utf8');
-    if (raw.includes("'1.1.0'")) {
-      fs.writeFileSync(full, raw.replaceAll("'1.1.0'", `'${appVersion}'`), 'utf8');
+    const replaced = raw.replace(/'1\.1\.[0-9]+'/g, `'${appVersion}'`);
+    if (replaced !== raw) {
+      fs.writeFileSync(full, replaced, 'utf8');
       console.log(`[sync-source] Updated fallback version in ${uiVerFile} -> ${appVersion}`);
     }
   }

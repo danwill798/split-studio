@@ -20,6 +20,7 @@ import {
 } from '../../../shared/layout.js';
 import { CanvasRatio, GridNode, Row } from '../../../shared/types.js';
 import { WatermarkOverlay } from '../WatermarkOverlay.js';
+import { DynamicSubtitleOverlay } from './DynamicSubtitleOverlay.js';
 import { QuickLayerHud } from './QuickLayerHud.js';
 import { getEnhanceCssFilter } from '../../../shared/video-enhance.js';
 import * as api from '../../api/index.js';
@@ -76,7 +77,6 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     updateRow,
     probePaths,
     updateProbeInfo,
-    previewLocked,
     togglePreviewLock,
     quickShuffleSubVideos,
     excludeSubVideo,
@@ -100,7 +100,6 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       updateRow: s.updateRow,
       probePaths: s.probePaths,
       updateProbeInfo: s.updateProbeInfo,
-      previewLocked: s.previewLocked,
       togglePreviewLock: s.togglePreviewLock,
       quickShuffleSubVideos: s.quickShuffleSubVideos,
       excludeSubVideo: s.excludeSubVideo,
@@ -109,6 +108,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
 
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const activeRow = currentTab?.rows.find((r) => r.id === activeRowId) || currentTab?.rows[0];
+  const previewLocked = Boolean(activeRow?.locked);
   const defaults = project.defaults;
 
   const [showGuides, setShowGuides] = useState<boolean>(() => {
@@ -823,7 +823,17 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
 
   // 视频画面取景拖动与滚轮缩放状态
   const [activeDragSlot, setActiveDragSlot] = useState<
-    'top' | 'bottom' | 'bottomRight' | 'short3' | 'short4' | 'short5' | null
+    | 'top'
+    | 'bottom'
+    | 'bottomRight'
+    | 'short3'
+    | 'short4'
+    | 'short5'
+    | 'short6'
+    | 'short7'
+    | 'short8'
+    | 'short9'
+    | null
   >(null);
   const dragStartRef = useRef<{ y: number; x: number; startFocusY: number; startFocusX: number }>({
     y: 0,
@@ -864,19 +874,14 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
 
     const isLong = slotType === 'long';
     const isRight = slotType === 'shortRight';
-    const isS3 = slotType === 'short3';
-    const isS4 = slotType === 'short4';
-    const isS5 = slotType === 'short5';
+    const extraMatch = /^short([3-9])$/.exec(slotType);
+    const extraFramingKey = extraMatch ? `short${extraMatch[1]}Framing` : null;
     const currentFraming = isLong
       ? activeRow.longFraming || project.defaults.longFraming
       : isRight
       ? activeRow.shortRightFraming || activeRow.shortFraming || project.defaults.shortFraming
-      : isS3
-      ? activeRow.short3Framing || activeRow.shortFraming || project.defaults.shortFraming
-      : isS4
-      ? activeRow.short4Framing || activeRow.shortFraming || project.defaults.shortFraming
-      : isS5
-      ? activeRow.short5Framing || activeRow.shortFraming || project.defaults.shortFraming
+      : extraFramingKey
+      ? (activeRow as any)[extraFramingKey] || activeRow.shortFraming || project.defaults.shortFraming
       : activeRow.shortFraming || project.defaults.shortFraming;
 
     dragStartRef.current = {
@@ -886,7 +891,7 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       startFocusX: currentFraming.focusX ?? 50,
     };
     setActiveDragSlot(
-      isLong ? 'top' : isRight ? 'bottomRight' : isS3 ? 'short3' : isS4 ? 'short4' : isS5 ? 'short5' : 'bottom'
+      isLong ? 'top' : isRight ? 'bottomRight' : extraMatch ? (slotType as any) : 'bottom'
     );
   };
 
@@ -897,9 +902,8 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     if (!activeDragSlot) return;
     const isLong = slotType === 'long';
     const isRight = slotType === 'shortRight';
-    const isS3 = slotType === 'short3';
-    const isS4 = slotType === 'short4';
-    const isS5 = slotType === 'short5';
+    const extraMatch = /^short([3-9])$/.exec(slotType);
+    const extraFramingKey = extraMatch ? `short${extraMatch[1]}Framing` : null;
     const deltaY = e.clientY - dragStartRef.current.y;
     const deltaX = e.clientX - dragStartRef.current.x;
     const dragSens = 0.4 / Math.max(0.6, viewportZoom);
@@ -921,24 +925,12 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       updateRow(activeRow.id, {
         shortRightFraming: { focusX: newFocusX, focusY: newFocusY, zoom: baseZoom },
       });
-    } else if (isS3) {
+    } else if (extraFramingKey) {
       const baseZoom =
-        activeRow.short3Framing?.zoom ?? activeRow.shortFraming?.zoom ?? project.defaults.shortFraming.zoom;
+        (activeRow as any)[extraFramingKey]?.zoom ?? activeRow.shortFraming?.zoom ?? project.defaults.shortFraming.zoom;
       updateRow(activeRow.id, {
-        short3Framing: { focusX: newFocusX, focusY: newFocusY, zoom: baseZoom },
-      });
-    } else if (isS4) {
-      const baseZoom =
-        activeRow.short4Framing?.zoom ?? activeRow.shortFraming?.zoom ?? project.defaults.shortFraming.zoom;
-      updateRow(activeRow.id, {
-        short4Framing: { focusX: newFocusX, focusY: newFocusY, zoom: baseZoom },
-      });
-    } else if (isS5) {
-      const baseZoom =
-        activeRow.short5Framing?.zoom ?? activeRow.shortFraming?.zoom ?? project.defaults.shortFraming.zoom;
-      updateRow(activeRow.id, {
-        short5Framing: { focusX: newFocusX, focusY: newFocusY, zoom: baseZoom },
-      });
+        [extraFramingKey]: { focusX: newFocusX, focusY: newFocusY, zoom: baseZoom },
+      } as any);
     } else {
       updateRow(activeRow.id, {
         shortFraming: {
@@ -963,20 +955,15 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
     e.preventDefault();
     const isLong = slotType === 'long';
     const isRight = slotType === 'shortRight';
-    const isS3 = slotType === 'short3';
-    const isS4 = slotType === 'short4';
-    const isS5 = slotType === 'short5';
+    const extraMatch = /^short([3-9])$/.exec(slotType);
+    const extraFramingKey = extraMatch ? `short${extraMatch[1]}Framing` : null;
     const currentZoom =
       (isLong
         ? activeRow.longFraming?.zoom
         : isRight
         ? activeRow.shortRightFraming?.zoom ?? activeRow.shortFraming?.zoom
-        : isS3
-        ? activeRow.short3Framing?.zoom ?? activeRow.shortFraming?.zoom
-        : isS4
-        ? activeRow.short4Framing?.zoom ?? activeRow.shortFraming?.zoom
-        : isS5
-        ? activeRow.short5Framing?.zoom ?? activeRow.shortFraming?.zoom
+        : extraFramingKey
+        ? (activeRow as any)[extraFramingKey]?.zoom ?? activeRow.shortFraming?.zoom
         : activeRow.shortFraming?.zoom) ?? 1.0;
     const newZoom = Math.max(1.0, Math.min(3.0, Number((currentZoom - e.deltaY * 0.001).toFixed(2))));
 
@@ -993,21 +980,11 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       updateRow(activeRow.id, {
         shortRightFraming: { focusX: baseFraming.focusX ?? 50, focusY: baseFraming.focusY ?? 50, zoom: newZoom },
       });
-    } else if (isS3) {
-      const baseFraming = activeRow.short3Framing || activeRow.shortFraming || project.defaults.shortFraming;
+    } else if (extraFramingKey) {
+      const baseFraming = (activeRow as any)[extraFramingKey] || activeRow.shortFraming || project.defaults.shortFraming;
       updateRow(activeRow.id, {
-        short3Framing: { focusX: baseFraming.focusX ?? 50, focusY: baseFraming.focusY ?? 50, zoom: newZoom },
-      });
-    } else if (isS4) {
-      const baseFraming = activeRow.short4Framing || activeRow.shortFraming || project.defaults.shortFraming;
-      updateRow(activeRow.id, {
-        short4Framing: { focusX: baseFraming.focusX ?? 50, focusY: baseFraming.focusY ?? 50, zoom: newZoom },
-      });
-    } else if (isS5) {
-      const baseFraming = activeRow.short5Framing || activeRow.shortFraming || project.defaults.shortFraming;
-      updateRow(activeRow.id, {
-        short5Framing: { focusX: baseFraming.focusX ?? 50, focusY: baseFraming.focusY ?? 50, zoom: newZoom },
-      });
+        [extraFramingKey]: { focusX: baseFraming.focusX ?? 50, focusY: baseFraming.focusY ?? 50, zoom: newZoom },
+      } as any);
     } else {
       updateRow(activeRow.id, {
         shortFraming: {
@@ -1128,12 +1105,14 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
       };
     }
     const finalTree = extraCut ? splitGridLeaf(baseTree, extraCut.leafId, extraCut.dir, 0.5) : baseTree;
-    // 默认不允许自动开启视窗模式，转为多格时保持全幅铺满（需手动打开视窗开关）
+    // 所见即所得：若当前对播已处于视窗模式（windowH < h），切分格数时原样继承视窗位置与高度；
+    // 若当前本来就是全幅铺满，则继续保持全幅（绝不自动开启视窗模式）。
+    const preserveDuetWin = isDuet && Boolean(spec.duet && spec.duet.windowH > 0 && spec.duet.windowH < canvasH);
     updateRow(activeRow.id, {
       layout: 'grid',
       gridLayout: finalTree,
-      gridWindowY: null,
-      gridWindowH: null,
+      gridWindowY: preserveDuetWin ? spec.duet!.windowY : null,
+      gridWindowH: preserveDuetWin ? spec.duet!.windowH : null,
     });
   };
 
@@ -1805,6 +1784,9 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
             onDeleteLayer={handleDeleteLayer}
             onDuplicateLayer={handleDuplicateLayer}
           />
+
+          {/* 动态高亮英文字幕实时预览 */}
+          <DynamicSubtitleOverlay spec={spec} previewTime={previewTime} previewScale={previewScale} />
 
           {/* AI 水印 */}
           <WatermarkOverlay watermarks={watermarks} width={canvasW} height={canvasH} scale={previewScale} />

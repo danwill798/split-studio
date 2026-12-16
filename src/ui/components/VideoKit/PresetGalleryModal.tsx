@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { getRowLayers } from '../../../shared/row-layers.js';
 import { applyTemplateGeometry } from '../../../shared/layer-geometry.js';
 import {
@@ -91,6 +92,26 @@ import {
 } from 'lucide-react';
 
 const FAVORITES_STORAGE_KEY = 'split-studio:favorite-preset-ids';
+const SAVED_TOPIC_FOLDERS_KEY = 'split-studio:custom-topic-folders';
+
+function loadSavedTopicFolders(): string[] {
+  try {
+    const raw = localStorage.getItem(SAVED_TOPIC_FOLDERS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed)
+      ? Array.from(new Set(parsed.map((x) => (typeof x === 'string' ? x.trim() : '')).filter(Boolean)))
+      : [];
+  } catch {
+    return [];
+  }
+}
+
+function persistSavedTopicFolders(folders: string[]): void {
+  try {
+    localStorage.setItem(SAVED_TOPIC_FOLDERS_KEY, JSON.stringify(Array.from(new Set(folders))));
+  } catch {}
+}
 
 function loadFavoritePresetIds(): string[] {
   try {
@@ -151,7 +172,28 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     textStyles,
     saveTextStyle,
     deleteTextStyle,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      dialogs: s.dialogs,
+      closeDialog: s.closeDialog,
+      presets: s.presets,
+      customGridPresets: s.customGridPresets,
+      reloadPresets: s.reloadPresets,
+      saveCurrentPreset: s.saveCurrentPreset,
+      project: s.project,
+      activeTabId: s.activeTabId,
+      activeRowId: s.activeRowId,
+      selectedLayerId: s.selectedLayerId,
+      updateRow: s.updateRow,
+      updateProjectDefaults: s.updateProjectDefaults,
+      selectedRowIds: s.selectedRowIds,
+      showPrompt: s.showPrompt,
+      importTemplates: s.importTemplates,
+      textStyles: s.textStyles,
+      saveTextStyle: s.saveTextStyle,
+      deleteTextStyle: s.deleteTextStyle,
+    }))
+  );
 
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const gridScrollRef = useRef<HTMLDivElement | null>(null);
@@ -162,6 +204,11 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
   const [layoutFilter, setLayoutFilter] = useState<string>('all');
   const [sortBy, setSortBy] = useState<'updated' | 'category' | 'layout' | 'name'>('updated');
   const [favoriteIds, setFavoriteIds] = useState<string[]>(() => loadFavoritePresetIds());
+  const [savedTopicFolders, setSavedTopicFolders] = useState<string[]>(() => loadSavedTopicFolders());
+  const [organizeMode, setOrganizeMode] = useState<boolean>(false);
+  const [organizeSelectedIds, setOrganizeSelectedIds] = useState<string[]>([]);
+  const [organizeBusy, setOrganizeBusy] = useState<boolean>(false);
+  const [organizeTip, setOrganizeTip] = useState<string>('');
   const [treeOpen, setTreeOpen] = useState<{ system: boolean; custom: boolean; styleGroups: boolean }>({
     system: true,
     custom: true,
@@ -327,6 +374,12 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
   const GENERIC_CUSTOM_CATS = new Set(['', '9:16', '1:1', '4:5', '16:9', 'AI预设', 'system', '未分类', '自定义']);
   const customTopicFolders = useMemo(() => {
     const map = new Map<string, number>();
+    for (const f of savedTopicFolders) {
+      const name = f.trim();
+      if (name && !GENERIC_CUSTOM_CATS.has(name)) {
+        map.set(name, 0);
+      }
+    }
     for (const p of customPresets) {
       const cat = getPresetCategory(p).trim();
       if (!cat || GENERIC_CUSTOM_CATS.has(cat)) continue;
@@ -339,7 +392,7 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
       if (aHot !== bHot) return bHot - aHot;
       return b[1] - a[1] || a[0].localeCompare(b[0], 'zh-CN');
     });
-  }, [customPresets]);
+  }, [customPresets, savedTopicFolders]);
 
   const customTopicSet = useMemo(() => new Set(customTopicFolders.map(([k]) => k)), [customTopicFolders]);
 
@@ -665,6 +718,145 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
     } catch (err: any) {
       alert(`修改分类失败: ${err?.message || '未知错误'}`);
     }
+  };
+
+  const showOrganizeFeedback = (msg: string) => {
+    setOrganizeTip(msg);
+    setTimeout(() => setOrganizeTip(''), 3200);
+  };
+
+  const handleCreateTopicFolder = async (e?: React.MouseEvent) => {
+    if (e) e.stopPropagation();
+    const name = await showPrompt({
+      title: '新建自定义专题分组文件夹',
+      message: '输入专题文件夹名称（例如：🔥 爆款主力、🖤 纯黑对播、🎄 圣诞精选、小夏专用）：',
+      defaultValue: '',
+      placeholder: '请输入专题文件夹名称...',
+      confirmText: '创建文件夹',
+    });
+    const trimmed = (name || '').trim();
+    if (!trimmed) return;
+    if (GENERIC_CUSTOM_CATS.has(trimmed)) {
+      alert(`「${trimmed}」为系统保留分类名，请换一个专题名称。`);
+      return;
+    }
+    const next = Array.from(new Set([...savedTopicFolders, trimmed]));
+    setSavedTopicFolders(next);
+    persistSavedTopicFolders(next);
+    setTreeOpen((prev) => ({ ...prev, custom: true }));
+    setCategoryFilter(trimmed);
+    showOrganizeFeedback(`已新建专题文件夹「${trimmed}」，可点「批量归组」把预设批量移入`);
+  };
+
+  const handleRenameTopicFolder = async (oldName: string, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const nextNameRaw = await showPrompt({
+      title: '重命名专题分组文件夹',
+      message: `将专题文件夹「${oldName}」重命名为（该文件夹下所有预设会自动同步归类）：`,
+      defaultValue: oldName,
+      placeholder: '请输入新的专题名称...',
+      confirmText: '确认重命名',
+    });
+    const nextName = (nextNameRaw || '').trim();
+    if (!nextName || nextName === oldName) return;
+    if (GENERIC_CUSTOM_CATS.has(nextName)) {
+      alert(`「${nextName}」为系统保留分类名，请换一个专题名称。`);
+      return;
+    }
+    setOrganizeBusy(true);
+    try {
+      const members = customPresets.filter((p) => getPresetCategory(p).trim() === oldName);
+      await Promise.all(members.map((p) => savePreset(p.id, { ...p, category: nextName })));
+      const nextSaved = Array.from(
+        new Set([...savedTopicFolders.filter((f) => f !== oldName), nextName])
+      );
+      setSavedTopicFolders(nextSaved);
+      persistSavedTopicFolders(nextSaved);
+      if (categoryFilter === oldName) setCategoryFilter(nextName);
+      await reloadPresets();
+      showOrganizeFeedback(`已将「${oldName}」重命名为「${nextName}」（同步 ${members.length} 套预设）`);
+    } catch (err: any) {
+      alert(`重命名失败: ${err?.message || err}`);
+    } finally {
+      setOrganizeBusy(false);
+    }
+  };
+
+  const handleDeleteTopicFolder = async (folderName: string, cnt: number, e: React.MouseEvent) => {
+    e.stopPropagation();
+    const msg =
+      cnt > 0
+        ? `确定解散专题文件夹「${folderName}」吗？\n里面的 ${cnt} 套预设不会被删除，会自动移回「我的自定义」默认分组。`
+        : `确定删除空专题文件夹「${folderName}」吗？`;
+    if (!confirm(msg)) return;
+    setOrganizeBusy(true);
+    try {
+      if (cnt > 0) {
+        const members = customPresets.filter((p) => getPresetCategory(p).trim() === folderName);
+        await Promise.all(members.map((p) => savePreset(p.id, { ...p, category: '未分类' })));
+        await reloadPresets();
+      }
+      const nextSaved = savedTopicFolders.filter((f) => f !== folderName);
+      setSavedTopicFolders(nextSaved);
+      persistSavedTopicFolders(nextSaved);
+      if (categoryFilter === folderName) setCategoryFilter('custom');
+      showOrganizeFeedback(`已解散专题文件夹「${folderName}」`);
+    } catch (err: any) {
+      alert(`解散失败: ${err?.message || err}`);
+    } finally {
+      setOrganizeBusy(false);
+    }
+  };
+
+  const toggleOrganizeSelect = (presetId: string) => {
+    setOrganizeSelectedIds((prev) =>
+      prev.includes(presetId) ? prev.filter((id) => id !== presetId) : [...prev, presetId]
+    );
+  };
+
+  const handleBatchMoveToFolder = async (targetFolder: string) => {
+    const targetPresets = customPresets.filter((p) => organizeSelectedIds.includes(p.id));
+    if (targetPresets.length === 0) return;
+    setOrganizeBusy(true);
+    try {
+      await Promise.all(targetPresets.map((p) => savePreset(p.id, { ...p, category: targetFolder })));
+      if (targetFolder !== '未分类' && !GENERIC_CUSTOM_CATS.has(targetFolder)) {
+        const nextSaved = Array.from(new Set([...savedTopicFolders, targetFolder]));
+        setSavedTopicFolders(nextSaved);
+        persistSavedTopicFolders(nextSaved);
+      }
+      await reloadPresets();
+      setOrganizeSelectedIds([]);
+      showOrganizeFeedback(
+        targetFolder === '未分类'
+          ? `已将 ${targetPresets.length} 套预设移出专题（恢复默认分组）`
+          : `已将 ${targetPresets.length} 套预设移入专题「${targetFolder}」`
+      );
+    } catch (err: any) {
+      alert(`批量归组失败: ${err?.message || err}`);
+    } finally {
+      setOrganizeBusy(false);
+    }
+  };
+
+  const handleBatchCreateAndMove = async () => {
+    if (organizeSelectedIds.length === 0) return;
+    const name = await showPrompt({
+      title: '新建专题文件夹并移入',
+      message: `为已勾选的 ${organizeSelectedIds.length} 套预设创建新专题文件夹：`,
+      defaultValue: '',
+      placeholder: '例如：🔥 爆款主力、🖤 纯黑对播...',
+      confirmText: '新建并移入',
+    });
+    const trimmed = (name || '').trim();
+    if (!trimmed) return;
+    if (GENERIC_CUSTOM_CATS.has(trimmed)) {
+      alert(`「${trimmed}」为系统保留分类名，请换一个专题名称。`);
+      return;
+    }
+    await handleBatchMoveToFolder(trimmed);
+    setTreeOpen((prev) => ({ ...prev, custom: true }));
+    setCategoryFilter(trimmed);
   };
 
   const handleSaveCurrentCanvasAsPreset = async () => {
@@ -1648,6 +1840,27 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                       {customPresets.length}
                     </span>
                   </button>
+                  <button
+                    type="button"
+                    onClick={(e) => void handleCreateTopicFolder(e)}
+                    title="新建自定义专题分组文件夹"
+                    style={{
+                      width: 22,
+                      height: 22,
+                      borderRadius: 5,
+                      border: '1px solid rgba(56, 189, 248, 0.35)',
+                      background: 'rgba(56, 189, 248, 0.12)',
+                      color: '#38bdf8',
+                      display: 'inline-flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      cursor: 'pointer',
+                      flexShrink: 0,
+                      marginLeft: 2,
+                    }}
+                  >
+                    <Plus size={12} />
+                  </button>
                 </div>
 
                 {treeOpen.custom && (
@@ -1679,29 +1892,77 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                       const active = categoryFilter === folderName;
                       const isXmas = folderName.includes('圣诞');
                       return (
-                        <button
+                        <div
                           key={folderName}
-                          type="button"
-                          onClick={() => setCategoryFilter(folderName)}
-                          style={treeItemStyle(active, 16)}
-                          title={`自定义专题分组：${folderName}`}
+                          style={{ display: 'flex', alignItems: 'center', gap: 2 }}
                         >
-                          <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
-                            <FolderOpen size={10.5} color={isXmas ? '#f87171' : '#38bdf8'} style={{ flexShrink: 0 }} />
-                            <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
-                              {folderName}
+                          <button
+                            type="button"
+                            onClick={() => setCategoryFilter(folderName)}
+                            style={{ ...treeItemStyle(active, 16), flex: 1, minWidth: 0 }}
+                            title={`自定义专题分组：${folderName}（${cnt} 套）`}
+                          >
+                            <span style={{ display: 'inline-flex', alignItems: 'center', gap: 5, minWidth: 0 }}>
+                              <FolderOpen size={10.5} color={isXmas ? '#f87171' : '#38bdf8'} style={{ flexShrink: 0 }} />
+                              <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                {folderName}
+                              </span>
                             </span>
-                          </span>
-                          <span
+                            <span
+                              style={{
+                                fontSize: 10,
+                                color: active ? (isXmas ? '#fecaca' : '#bae6fd') : '#64748b',
+                                flexShrink: 0,
+                              }}
+                            >
+                              {cnt}
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={organizeBusy}
+                            onClick={(e) => void handleRenameTopicFolder(folderName, e)}
+                            title={`重命名专题「${folderName}」`}
                             style={{
-                              fontSize: 10,
-                              color: active ? (isXmas ? '#fecaca' : '#bae6fd') : '#64748b',
+                              width: 18,
+                              height: 22,
+                              padding: 0,
+                              borderRadius: 4,
+                              border: 'none',
+                              background: 'transparent',
+                              color: '#64748b',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer',
                               flexShrink: 0,
                             }}
                           >
-                            {cnt}
-                          </span>
-                        </button>
+                            <Edit2 size={10} />
+                          </button>
+                          <button
+                            type="button"
+                            disabled={organizeBusy}
+                            onClick={(e) => void handleDeleteTopicFolder(folderName, cnt, e)}
+                            title={`解散专题「${folderName}」（预设不删除，自动移回默认分组）`}
+                            style={{
+                              width: 18,
+                              height: 22,
+                              padding: 0,
+                              borderRadius: 4,
+                              border: 'none',
+                              background: 'transparent',
+                              color: '#64748b',
+                              display: 'inline-flex',
+                              alignItems: 'center',
+                              justifyContent: 'center',
+                              cursor: 'pointer',
+                              flexShrink: 0,
+                            }}
+                          >
+                            <X size={10.5} />
+                          </button>
+                        </div>
                       );
                     })}
                     {aiCustomPresetsCount > 0 && (
@@ -2010,6 +2271,39 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                       <option value="layout">按适用排版</option>
                       <option value="name">按名称</option>
                     </select>
+
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setOrganizeMode((v) => {
+                          if (v) setOrganizeSelectedIds([]);
+                          return !v;
+                        });
+                      }}
+                      style={{
+                        height: 24,
+                        padding: '0 8px',
+                        borderRadius: 5,
+                        border: organizeMode
+                          ? '1px solid rgba(56, 189, 248, 0.7)'
+                          : '1px solid rgba(56, 189, 248, 0.35)',
+                        background: organizeMode
+                          ? 'rgba(56, 189, 248, 0.24)'
+                          : 'rgba(56, 189, 248, 0.1)',
+                        color: organizeMode ? '#e0f2fe' : '#38bdf8',
+                        fontSize: 11,
+                        fontWeight: 700,
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: 4,
+                        cursor: 'pointer',
+                        whiteSpace: 'nowrap',
+                      }}
+                      title="开启多选整理模式，一口气勾选多套自定义预设并批量移入专题文件夹"
+                    >
+                      <FolderOpen size={11.5} />
+                      <span>{organizeMode ? '退出批量归组' : '批量归组'}</span>
+                    </button>
                   </>
                 )}
 
@@ -2194,6 +2488,138 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
               </div>
             )}
 
+            {/* 批量归组操作条 / 操作反馈 */}
+            {galleryTab === 'presets' && (organizeMode || organizeTip) && (
+              <div
+                style={{
+                  padding: '8px 16px',
+                  borderBottom: '1px solid #1f2a48',
+                  background: organizeMode ? 'rgba(14, 165, 233, 0.1)' : 'rgba(16, 185, 129, 0.1)',
+                  display: 'flex',
+                  alignItems: 'center',
+                  justifyContent: 'space-between',
+                  flexWrap: 'wrap',
+                  gap: 8,
+                  fontSize: 11.5,
+                }}
+              >
+                {organizeMode ? (
+                  <>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' }}>
+                      <span style={{ fontWeight: 700, color: '#38bdf8' }}>
+                        📁 批量归组模式：已选 {organizeSelectedIds.length} 套
+                      </span>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          const selectable = sortedPresets.filter((p) => !isBuiltinPreset(p)).map((p) => p.id);
+                          setOrganizeSelectedIds(selectable);
+                        }}
+                        style={{
+                          height: 22,
+                          padding: '0 7px',
+                          borderRadius: 4,
+                          border: '1px solid #2b3860',
+                          background: '#11182d',
+                          color: '#cbd5e1',
+                          fontSize: 10.5,
+                          cursor: 'pointer',
+                        }}
+                      >
+                        全选当前 ({sortedPresets.filter((p) => !isBuiltinPreset(p)).length})
+                      </button>
+                      {organizeSelectedIds.length > 0 && (
+                        <button
+                          type="button"
+                          onClick={() => setOrganizeSelectedIds([])}
+                          style={{
+                            height: 22,
+                            padding: '0 7px',
+                            borderRadius: 4,
+                            border: '1px solid #2b3860',
+                            background: '#11182d',
+                            color: '#94a3b8',
+                            fontSize: 10.5,
+                            cursor: 'pointer',
+                          }}
+                        >
+                          清空
+                        </button>
+                      )}
+                      {organizeTip && (
+                        <span style={{ fontSize: 11, color: '#34d399', fontWeight: 600 }}>{organizeTip}</span>
+                      )}
+                    </div>
+
+                    <div style={{ display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' }}>
+                      <span style={{ fontSize: 10.5, color: '#94a3b8' }}>移入专题：</span>
+                      {customTopicFolders.map(([folderName]) => (
+                        <button
+                          key={folderName}
+                          type="button"
+                          disabled={organizeBusy || organizeSelectedIds.length === 0}
+                          onClick={() => void handleBatchMoveToFolder(folderName)}
+                          style={{
+                            height: 24,
+                            padding: '0 8px',
+                            borderRadius: 5,
+                            border: '1px solid rgba(56, 189, 248, 0.4)',
+                            background: 'rgba(56, 189, 248, 0.14)',
+                            color: '#bae6fd',
+                            fontSize: 10.5,
+                            fontWeight: 600,
+                            cursor: organizeSelectedIds.length > 0 ? 'pointer' : 'not-allowed',
+                            opacity: organizeSelectedIds.length > 0 ? 1 : 0.45,
+                          }}
+                        >
+                          {folderName}
+                        </button>
+                      ))}
+                      <button
+                        type="button"
+                        disabled={organizeBusy || organizeSelectedIds.length === 0}
+                        onClick={() => void handleBatchCreateAndMove()}
+                        style={{
+                          height: 24,
+                          padding: '0 8px',
+                          borderRadius: 5,
+                          border: '1px solid rgba(251, 191, 36, 0.5)',
+                          background: 'rgba(245, 158, 11, 0.18)',
+                          color: '#fde68a',
+                          fontSize: 10.5,
+                          fontWeight: 700,
+                          cursor: organizeSelectedIds.length > 0 ? 'pointer' : 'not-allowed',
+                          opacity: organizeSelectedIds.length > 0 ? 1 : 0.45,
+                        }}
+                      >
+                        + 新建专题并移入
+                      </button>
+                      <button
+                        type="button"
+                        disabled={organizeBusy || organizeSelectedIds.length === 0}
+                        onClick={() => void handleBatchMoveToFolder('未分类')}
+                        style={{
+                          height: 24,
+                          padding: '0 8px',
+                          borderRadius: 5,
+                          border: '1px solid #334155',
+                          background: '#0f172a',
+                          color: '#94a3b8',
+                          fontSize: 10.5,
+                          cursor: organizeSelectedIds.length > 0 ? 'pointer' : 'not-allowed',
+                          opacity: organizeSelectedIds.length > 0 ? 1 : 0.45,
+                        }}
+                      >
+                        移出专题
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <span style={{ color: '#34d399', fontWeight: 600 }}>✅ {organizeTip}</span>
+                )}
+              </div>
+            )}
+
             {/* 卡片网格主体（独立滚动容器 + 内层 Grid） */}
             {galleryTab === 'presets' ? (
               <div
@@ -2315,13 +2741,26 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                       const isFav = favoriteSet.has(preset.id);
                       const pCat = getPresetCategory(preset);
                       const hasBoundTarget = spec.binding.mode !== 'any';
+                      const isOrgSelected = organizeMode && organizeSelectedIds.includes(preset.id);
 
                       return (
                         <div
                           key={preset.id}
+                          onClick={
+                            organizeMode && isCustom
+                              ? () => toggleOrganizeSelect(preset.id)
+                              : undefined
+                          }
                           style={{
-                            background: isCurrentRowPreset ? '#141d38' : '#13172b',
-                            border: isCurrentRowPreset
+                            position: 'relative',
+                            background: isOrgSelected
+                              ? '#162847'
+                              : isCurrentRowPreset
+                              ? '#141d38'
+                              : '#13172b',
+                            border: isOrgSelected
+                              ? '2px solid #38bdf8'
+                              : isCurrentRowPreset
                               ? '1.5px solid #38bdf8'
                               : isCustom
                               ? '1px solid rgba(168, 85, 247, 0.35)'
@@ -2331,12 +2770,52 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
                             display: 'flex',
                             flexDirection: 'column',
                             gap: 7,
-                            boxShadow: isCurrentRowPreset
+                            cursor: organizeMode ? (isCustom ? 'pointer' : 'not-allowed') : 'default',
+                            opacity: organizeMode && !isCustom ? 0.55 : 1,
+                            boxShadow: isOrgSelected
+                              ? '0 0 0 2px rgba(56, 189, 248, 0.35), 0 10px 26px rgba(2, 132, 199, 0.28)'
+                              : isCurrentRowPreset
                               ? '0 0 0 1px rgba(56, 189, 248, 0.25), 0 10px 26px rgba(2, 132, 199, 0.18)'
                               : '0 6px 18px rgba(0, 0, 0, 0.28)',
                             minWidth: 0,
                           }}
                         >
+                          {organizeMode && (
+                            <div
+                              style={{
+                                position: 'absolute',
+                                top: 14,
+                                left: 14,
+                                zIndex: 5,
+                                padding: '2px 7px',
+                                borderRadius: 6,
+                                background: isOrgSelected
+                                  ? '#0284c7'
+                                  : isCustom
+                                  ? 'rgba(9, 13, 28, 0.85)'
+                                  : 'rgba(15, 23, 42, 0.85)',
+                                border: isOrgSelected
+                                  ? '1px solid #7dd3fc'
+                                  : '1px solid rgba(148, 163, 184, 0.45)',
+                                color: isOrgSelected ? '#ffffff' : isCustom ? '#cbd5e1' : '#64748b',
+                                fontSize: 10.5,
+                                fontWeight: 700,
+                                display: 'inline-flex',
+                                alignItems: 'center',
+                                gap: 4,
+                                pointerEvents: 'none',
+                              }}
+                            >
+                              {isCustom ? (
+                                <>
+                                  {isOrgSelected ? <Check size={11} /> : null}
+                                  <span>{isOrgSelected ? '已选中' : '点击勾选'}</span>
+                                </>
+                              ) : (
+                                <span>官方不可移组</span>
+                              )}
+                            </div>
+                          )}
                           {/* 真实多画幅自适应舞台预览（1:1 显 1:1，9:16 显 9:16，附带真实分屏参考线） */}
                           <div
                             style={{

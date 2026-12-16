@@ -15,7 +15,11 @@ export type SubVideoSlotKey =
   | 'shortLoopRight'
   | 'shortLoop3'
   | 'shortLoop4'
-  | 'shortLoop5';
+  | 'shortLoop5'
+  | 'shortLoop6'
+  | 'shortLoop7'
+  | 'shortLoop8'
+  | 'shortLoop9';
 
 export const ALL_SUB_SLOTS: SubVideoSlotKey[] = [
   'shortLoop',
@@ -23,6 +27,10 @@ export const ALL_SUB_SLOTS: SubVideoSlotKey[] = [
   'shortLoop3',
   'shortLoop4',
   'shortLoop5',
+  'shortLoop6',
+  'shortLoop7',
+  'shortLoop8',
+  'shortLoop9',
 ];
 
 export const SUB_SLOT_LABELS: Record<SubVideoSlotKey, string> = {
@@ -31,6 +39,10 @@ export const SUB_SLOT_LABELS: Record<SubVideoSlotKey, string> = {
   shortLoop3: '4号副视频',
   shortLoop4: '5号副视频',
   shortLoop5: '6号副视频',
+  shortLoop6: '7号副视频',
+  shortLoop7: '8号副视频',
+  shortLoop8: '9号副视频',
+  shortLoop9: '10号副视频',
 };
 
 /**
@@ -61,6 +73,10 @@ export function getRequiredSubVideoSlots(
     if (roles.has('short3')) needed.push('shortLoop3');
     if (roles.has('short4')) needed.push('shortLoop4');
     if (roles.has('short5')) needed.push('shortLoop5');
+    if (roles.has('short6')) needed.push('shortLoop6');
+    if (roles.has('short7')) needed.push('shortLoop7');
+    if (roles.has('short8')) needed.push('shortLoop8');
+    if (roles.has('short9')) needed.push('shortLoop9');
 
     return needed.length > 0 ? needed : ['shortLoop'];
   }
@@ -105,6 +121,12 @@ export interface SubVideoDistributeOptions {
   mainVideoMode?: 'shared' | 'shuffle_existing' | 'dedicated';
   /** 独立 1号主视频素材池 */
   mainVideoPool?: string[];
+  /** 主视频比例控制维度：file=按单个主视频设%；folder=按已挂载文件夹设% */
+  mainVideoRatioMode?: 'file' | 'folder';
+  /** 主视频百分比配比表（key=文件路径或文件夹路径，value=0~100；未设置的项自动均分剩余比例） */
+  mainVideoRatios?: Record<string, number>;
+  /** 已挂载的主视频文件夹列表（folder 比例模式使用） */
+  mainMountedFolders?: Array<{ folderPath: string; files: string[] }>;
   /** 是否开启双副屏（恰好 2 个反应视频：三分屏 / 1:1左2右1 等）同性别配对（两男或两女）；4分屏及以上自由男女混搭 */
   sameGenderPairing?: boolean;
   /** 副视频路径 -> 性别映射表（male / female / unknown） */
@@ -119,6 +141,10 @@ export interface SubVideoRowUpdate {
   shortLoop3?: string;
   shortLoop4?: string;
   shortLoop5?: string;
+  shortLoop6?: string;
+  shortLoop7?: string;
+  shortLoop8?: string;
+  shortLoop9?: string;
   // 清理字段
   shortLoopRightStart?: number | null;
   shortLoopRightEnd?: number | null;
@@ -128,6 +154,14 @@ export interface SubVideoRowUpdate {
   shortLoop4End?: number | null;
   shortLoop5Start?: number | null;
   shortLoop5End?: number | null;
+  shortLoop6Start?: number | null;
+  shortLoop6End?: number | null;
+  shortLoop7Start?: number | null;
+  shortLoop7End?: number | null;
+  shortLoop8Start?: number | null;
+  shortLoop8End?: number | null;
+  shortLoop9Start?: number | null;
+  shortLoop9End?: number | null;
 }
 
 /**
@@ -194,6 +228,215 @@ export class SubVideoDeck {
   }
 }
 
+export interface MainVideoQuotaItem {
+  key: string;
+  /** 生效占比（0~100，保留 1 位小数，所有项合计 100%） */
+  pct: number;
+  /** 是否由用户手动指定了比例 */
+  isPinned: boolean;
+  /** 按最大余数法换算后的精确整数条数（所有项之和严格等于 totalCount） */
+  count: number;
+}
+
+/**
+ * 将「部分手动填 % + 其余自动均摊」的主视频比例表解析为精确整数配额（最大余数法）。
+ * - 未填入 ratios 的项自动均分剩余 (100 - pinnedSum)%；
+ * - 显式填 0 表示 0%（排除不用）；
+ * - 若所有手动项之和 >= 100%，则自动项为 0%，手动项按比例归一化到 100%；
+ * - 若全部手动项均为 0%，兜底回退为等比均摊，防止生成空序列。
+ */
+export function resolveMainVideoQuotas(
+  items: string[],
+  ratios: Record<string, number> | undefined,
+  totalCount: number
+): MainVideoQuotaItem[] {
+  const uniqueItems = Array.from(new Set(items.filter((k) => k && k.trim().length > 0)));
+  if (uniqueItems.length === 0) return [];
+  const safeTotal = Math.max(0, Math.floor(totalCount));
+
+  const pinned: Array<{ key: string; raw: number }> = [];
+  const autoKeys: string[] = [];
+
+  for (const key of uniqueItems) {
+    const val = ratios && Object.prototype.hasOwnProperty.call(ratios, key) ? ratios[key] : undefined;
+    if (typeof val === 'number' && Number.isFinite(val) && val >= 0) {
+      pinned.push({ key, raw: val });
+    } else {
+      autoKeys.push(key);
+    }
+  }
+
+  const pctMap = new Map<string, number>();
+  const pinnedSum = pinned.reduce((acc, p) => acc + p.raw, 0);
+
+  if (pinned.length === 0) {
+    const eq = 100 / uniqueItems.length;
+    for (const k of uniqueItems) pctMap.set(k, eq);
+  } else if (autoKeys.length > 0) {
+    if (pinnedSum < 100) {
+      for (const p of pinned) pctMap.set(p.key, p.raw);
+      const eachAuto = (100 - pinnedSum) / autoKeys.length;
+      for (const k of autoKeys) pctMap.set(k, eachAuto);
+    } else {
+      for (const p of pinned) pctMap.set(p.key, (p.raw / pinnedSum) * 100);
+      for (const k of autoKeys) pctMap.set(k, 0);
+    }
+  } else {
+    if (pinnedSum > 0) {
+      for (const p of pinned) pctMap.set(p.key, (p.raw / pinnedSum) * 100);
+    } else {
+      const eq = 100 / uniqueItems.length;
+      for (const k of uniqueItems) pctMap.set(k, eq);
+    }
+  }
+
+  // 最大余数法（Hamilton Method）精确分配整数条数
+  const prelim = uniqueItems.map((key, idx) => {
+    const pct = pctMap.get(key) ?? 0;
+    const exact = (pct / 100) * safeTotal;
+    const base = Math.floor(exact);
+    return {
+      key,
+      idx,
+      pct: Math.round(pct * 10) / 10,
+      isPinned: pinned.some((p) => p.key === key),
+      count: base,
+      rem: exact - base,
+    };
+  });
+
+  let leftover = safeTotal - prelim.reduce((acc, x) => acc + x.count, 0);
+  if (leftover > 0) {
+    const candidates = prelim
+      .filter((x) => x.pct > 0)
+      .sort((a, b) => (b.rem !== a.rem ? b.rem - a.rem : a.idx - b.idx));
+    for (let i = 0; i < leftover && candidates.length > 0; i++) {
+      candidates[i % candidates.length].count++;
+    }
+  }
+
+  return prelim.map(({ key, pct, isPinned, count }) => ({ key, pct, isPinned, count }));
+}
+
+/**
+ * 防扎堆均匀打散算法：
+ * 在严格保持每个元素出现次数与配额 100% 一致的前提下，优先避免相邻两行出现同一个主视频
+ * （任意单品占比 <= 50% 时严格保证零连续重复；同时引入随机扰动避免机械规律循环）。
+ */
+function spreadOutWeightedCounts(
+  counts: Map<string, number>,
+  rng: () => number = Math.random
+): string[] {
+  const remaining = new Map<string, number>();
+  let totalLeft = 0;
+  for (const [k, c] of counts.entries()) {
+    if (c > 0) {
+      remaining.set(k, c);
+      totalLeft += c;
+    }
+  }
+  const result: string[] = [];
+  let prev = '';
+
+  while (totalLeft > 0) {
+    const allActive: Array<[string, number]> = [];
+    let maxCount = 0;
+    for (const [k, c] of remaining.entries()) {
+      if (c > 0) {
+        allActive.push([k, c]);
+        if (c > maxCount) maxCount = c;
+      }
+    }
+    if (allActive.length === 0) break;
+
+    // 若某项剩余次数已达到「不立即放就必将末尾扎堆」的临界线（2 * maxCount >= totalLeft + 1），优先强制放入它
+    const urgent = allActive.filter(([, c]) => c * 2 >= totalLeft + 1);
+    let pool: Array<[string, number]>;
+    if (urgent.length > 0) {
+      const urgentNonPrev = urgent.filter(([k]) => k !== prev);
+      pool = urgentNonPrev.length > 0 ? urgentNonPrev : urgent;
+    } else {
+      const nonPrev = allActive.filter(([k]) => k !== prev);
+      pool = nonPrev.length > 0 ? nonPrev : allActive;
+    }
+
+    // 在候选池中按剩余次数加权随机抽取，兼顾自然随机与防扎堆
+    const weightSum = pool.reduce((acc, [, c]) => acc + c, 0);
+    let pickTarget = rng() * weightSum;
+    let chosen = pool[pool.length - 1][0];
+    for (const [k, c] of pool) {
+      pickTarget -= c;
+      if (pickTarget <= 0) {
+        chosen = k;
+        break;
+      }
+    }
+
+    result.push(chosen);
+    prev = chosen;
+    remaining.set(chosen, (remaining.get(chosen) || 1) - 1);
+    totalLeft--;
+  }
+
+  return result;
+}
+
+/**
+ * 按用户设定的主视频比例（支持单视频 % 或文件夹 %）生成精确数量、均匀防扎堆的主视频分配序列。
+ */
+export function generateWeightedMainSequence(
+  poolFiles: string[],
+  totalCount: number,
+  options: {
+    ratioMode?: 'file' | 'folder';
+    ratios?: Record<string, number>;
+    folders?: Array<{ folderPath: string; files: string[] }>;
+    rng?: () => number;
+  } = {}
+): string[] {
+  const { ratioMode = 'file', ratios, folders = [], rng = Math.random } = options;
+  const safeTotal = Math.max(0, Math.floor(totalCount));
+  if (safeTotal === 0) return [];
+
+  const fileCounts = new Map<string, number>();
+
+  if (ratioMode === 'folder' && folders.length > 0) {
+    const validFolders = folders.filter((f) => f.folderPath && f.files && f.files.length > 0);
+    if (validFolders.length > 0) {
+      const folderQuotas = resolveMainVideoQuotas(
+        validFolders.map((f) => f.folderPath),
+        ratios,
+        safeTotal
+      );
+      const folderMap = new Map(validFolders.map((f) => [f.folderPath, f.files]));
+      for (const fq of folderQuotas) {
+        if (fq.count <= 0) continue;
+        const filesInFolder = Array.from(new Set((folderMap.get(fq.key) || []).filter(Boolean)));
+        if (filesInFolder.length === 0) continue;
+        // 文件夹内部均摊分配（先洗牌文件顺序再均匀分发，保证每个文件频次差 <= 1）
+        const shuffledFiles = shuffleArray(filesInFolder, rng);
+        const baseEach = Math.floor(fq.count / shuffledFiles.length);
+        const extra = fq.count % shuffledFiles.length;
+        for (let i = 0; i < shuffledFiles.length; i++) {
+          const cnt = baseEach + (i < extra ? 1 : 0);
+          if (cnt > 0) {
+            fileCounts.set(shuffledFiles[i], (fileCounts.get(shuffledFiles[i]) || 0) + cnt);
+          }
+        }
+      }
+      return spreadOutWeightedCounts(fileCounts, rng);
+    }
+  }
+
+  const fileQuotas = resolveMainVideoQuotas(poolFiles, ratios, safeTotal);
+  for (const q of fileQuotas) {
+    if (q.count > 0) {
+      fileCounts.set(q.key, q.count);
+    }
+  }
+  return spreadOutWeightedCounts(fileCounts, rng);
+}
+
 /**
  * 执行副视频批量随机分配核心计算
  * 返回每行需要更新的字段映射 Record<rowId, SubVideoRowUpdate>
@@ -209,6 +452,10 @@ export function distributeSubVideosToRows(
     shortLoop3?: string;
     shortLoop4?: string;
     shortLoop5?: string;
+    shortLoop6?: string;
+    shortLoop7?: string;
+    shortLoop8?: string;
+    shortLoop9?: string;
   }>,
   mediaPool: string[],
   options: SubVideoDistributeOptions
@@ -220,6 +467,9 @@ export function distributeSubVideosToRows(
     includeMainVideo = false,
     mainVideoMode = 'shared',
     mainVideoPool = [],
+    mainVideoRatioMode = 'file',
+    mainVideoRatios,
+    mainMountedFolders = [],
     sameGenderPairing = false,
     mediaGenderMap,
     rng = Math.random,
@@ -268,39 +518,93 @@ export function distributeSubVideosToRows(
   // 构建 1号主视频 (longVideo) 抽取序列或发牌器
   const existingMains = rows.map((r) => r.longVideo?.trim() || '').filter(Boolean);
   let shuffledExistingMains: string[] = [];
+  let weightedMainSeq: string[] = [];
+  let weightedMainCursor = 0;
   let mainDeck: SubVideoDeck | null = null;
   let hasMainSource = false;
 
+  const hasCustomMainRatios =
+    Boolean(mainVideoRatios) &&
+    Object.values(mainVideoRatios!).some((v) => typeof v === 'number' && Number.isFinite(v) && v >= 0);
+
   if (includeMainVideo) {
+    const rowsNeedingMain = rows.filter((r) => {
+      const cur = r.longVideo?.trim() || '';
+      return mainVideoMode === 'shuffle_existing' || mode === 'overwrite' || !cur;
+    }).length;
+
     if (mainVideoMode === 'shuffle_existing') {
       if (existingMains.length > 0) {
-        shuffledExistingMains = shuffleArray(existingMains, rng);
-        // 若有多条不同主视频且洗牌后恰好与原顺序一致，循环左移一位确保直观发生变化
-        if (
-          shuffledExistingMains.length >= 2 &&
-          new Set(shuffledExistingMains).size >= 2 &&
-          shuffledExistingMains.every((v, idx) => v === existingMains[idx])
-        ) {
-          shuffledExistingMains = [...shuffledExistingMains.slice(1), shuffledExistingMains[0]];
+        if (hasCustomMainRatios && rowsNeedingMain > 0) {
+          weightedMainSeq = generateWeightedMainSequence(Array.from(new Set(existingMains)), rowsNeedingMain, {
+            ratioMode: 'file',
+            ratios: mainVideoRatios,
+            rng,
+          });
+        } else {
+          shuffledExistingMains = shuffleArray(existingMains, rng);
+          // 若有多条不同主视频且洗牌后恰好与原顺序一致，循环左移一位确保直观发生变化
+          if (
+            shuffledExistingMains.length >= 2 &&
+            new Set(shuffledExistingMains).size >= 2 &&
+            shuffledExistingMains.every((v, idx) => v === existingMains[idx])
+          ) {
+            shuffledExistingMains = [...shuffledExistingMains.slice(1), shuffledExistingMains[0]];
+          }
         }
         hasMainSource = true;
       } else if (mainVideoPool.length > 0 || mediaPool.length > 0) {
-        mainDeck = new SubVideoDeck(mainVideoPool.length > 0 ? mainVideoPool : mediaPool, rng);
+        const fallbackPool = mainVideoPool.length > 0 ? mainVideoPool : mediaPool;
+        if (hasCustomMainRatios && rowsNeedingMain > 0) {
+          weightedMainSeq = generateWeightedMainSequence(fallbackPool, rowsNeedingMain, {
+            ratioMode: mainVideoRatioMode,
+            ratios: mainVideoRatios,
+            folders: mainMountedFolders,
+            rng,
+          });
+        } else {
+          mainDeck = new SubVideoDeck(fallbackPool, rng);
+        }
         hasMainSource = true;
       }
     } else if (mainVideoMode === 'dedicated' || mainVideoPool.length > 0) {
       const poolForMain = mainVideoPool.length > 0 ? mainVideoPool : mediaPool;
       if (poolForMain.length > 0) {
-        mainDeck = new SubVideoDeck(poolForMain, rng);
+        if (hasCustomMainRatios && rowsNeedingMain > 0) {
+          weightedMainSeq = generateWeightedMainSequence(poolForMain, rowsNeedingMain, {
+            ratioMode: mainVideoRatioMode,
+            ratios: mainVideoRatios,
+            folders: mainMountedFolders,
+            rng,
+          });
+        } else {
+          mainDeck = new SubVideoDeck(poolForMain, rng);
+        }
         hasMainSource = true;
       }
     } else {
       // 'shared'：与副视频共用统一素材池 deck（若统一池为空但有现有主视频则兜底洗牌现有主视频）
       if (mediaPool.length > 0) {
-        mainDeck = deck;
+        if (hasCustomMainRatios && rowsNeedingMain > 0) {
+          weightedMainSeq = generateWeightedMainSequence(mediaPool, rowsNeedingMain, {
+            ratioMode: 'file',
+            ratios: mainVideoRatios,
+            rng,
+          });
+        } else {
+          mainDeck = deck;
+        }
         hasMainSource = true;
       } else if (existingMains.length > 0) {
-        shuffledExistingMains = shuffleArray(existingMains, rng);
+        if (hasCustomMainRatios && rowsNeedingMain > 0) {
+          weightedMainSeq = generateWeightedMainSequence(Array.from(new Set(existingMains)), rowsNeedingMain, {
+            ratioMode: 'file',
+            ratios: mainVideoRatios,
+            rng,
+          });
+        } else {
+          shuffledExistingMains = shuffleArray(existingMains, rng);
+        }
         hasMainSource = true;
       }
     }
@@ -330,6 +634,18 @@ export function distributeSubVideosToRows(
             } else if (slotKey === 'shortLoop5') {
               rowUpdate.shortLoop5Start = null;
               rowUpdate.shortLoop5End = null;
+            } else if (slotKey === 'shortLoop6') {
+              rowUpdate.shortLoop6Start = null;
+              rowUpdate.shortLoop6End = null;
+            } else if (slotKey === 'shortLoop7') {
+              rowUpdate.shortLoop7Start = null;
+              rowUpdate.shortLoop7End = null;
+            } else if (slotKey === 'shortLoop8') {
+              rowUpdate.shortLoop8Start = null;
+              rowUpdate.shortLoop8End = null;
+            } else if (slotKey === 'shortLoop9') {
+              rowUpdate.shortLoop9Start = null;
+              rowUpdate.shortLoop9End = null;
             }
           }
         }
@@ -353,7 +669,10 @@ export function distributeSubVideosToRows(
         mainVideoMode === 'shuffle_existing' || mode === 'overwrite' || !currentMain;
       if (shouldFillMain) {
         let pickedMain = '';
-        if (shuffledExistingMains.length > 0) {
+        if (weightedMainSeq.length > 0) {
+          pickedMain = weightedMainSeq[weightedMainCursor % weightedMainSeq.length];
+          weightedMainCursor++;
+        } else if (shuffledExistingMains.length > 0) {
           pickedMain = shuffledExistingMains[rowIdx % shuffledExistingMains.length];
         } else if (mainDeck) {
           const [drawnMain] = mainDeck.drawDistinct(1, alreadyUsedInRow);

@@ -34,13 +34,45 @@ interface ExtraSlotSpec {
   posLabel: string;
   path: string;
   framing: Framing;
-  framingKey: 'shortRightFraming' | 'short3Framing' | 'short4Framing' | 'short5Framing';
+  framingKey:
+    | 'shortRightFraming'
+    | 'short3Framing'
+    | 'short4Framing'
+    | 'short5Framing'
+    | 'short6Framing'
+    | 'short7Framing'
+    | 'short8Framing'
+    | 'short9Framing';
   vol: number;
-  volKey: 'shortRightVolume' | 'short3Volume' | 'short4Volume' | 'short5Volume';
+  volKey:
+    | 'shortRightVolume'
+    | 'short3Volume'
+    | 'short4Volume'
+    | 'short5Volume'
+    | 'short6Volume'
+    | 'short7Volume'
+    | 'short8Volume'
+    | 'short9Volume';
   trimStart: number | null | undefined;
   trimEnd: number | null | undefined;
-  startKey: 'shortLoopRightStart' | 'shortLoop3Start' | 'shortLoop4Start' | 'shortLoop5Start';
-  endKey: 'shortLoopRightEnd' | 'shortLoop3End' | 'shortLoop4End' | 'shortLoop5End';
+  startKey:
+    | 'shortLoopRightStart'
+    | 'shortLoop3Start'
+    | 'shortLoop4Start'
+    | 'shortLoop5Start'
+    | 'shortLoop6Start'
+    | 'shortLoop7Start'
+    | 'shortLoop8Start'
+    | 'shortLoop9Start';
+  endKey:
+    | 'shortLoopRightEnd'
+    | 'shortLoop3End'
+    | 'shortLoop4End'
+    | 'shortLoop5End'
+    | 'shortLoop6End'
+    | 'shortLoop7End'
+    | 'shortLoop8End'
+    | 'shortLoop9End';
 }
 
 export interface ExtraSubCardsProps {
@@ -81,14 +113,22 @@ export const ExtraSubCards: React.FC<ExtraSubCardsProps> = ({
 
   const defaults = project.defaults;
   const fallbackFraming = activeRow.shortFraming || defaults.shortFraming;
-  const faceTargetOf = (key: SubVideoSlotKey): FaceSlotTarget =>
-    key === 'shortLoopRight' ? 'shortRight' : key === 'shortLoop3' ? 'short3' : key === 'shortLoop4' ? 'short4' : 'short5';
+  const faceTargetOf = (key: SubVideoSlotKey): FaceSlotTarget => {
+    if (key === 'shortLoopRight') return 'shortRight';
+    const m = /^shortLoop([3-9])$/.exec(key);
+    return (m ? `short${m[1]}` : 'short5') as FaceSlotTarget;
+  };
   const effShortVol =
     activeRow.shortVolume !== null && activeRow.shortVolume !== undefined && activeRow.shortVolume >= 0
       ? activeRow.shortVolume
       : defaults.shortVolume ?? 0;
 
-  const buildSpec = (role: Extract<GridSlotRole, 'short2' | 'short3' | 'short4' | 'short5'>): ExtraSlotSpec => {
+  type ExtraGridRole = Extract<
+    GridSlotRole,
+    'short2' | 'short3' | 'short4' | 'short5' | 'short6' | 'short7' | 'short8' | 'short9'
+  >;
+
+  const buildSpec = (role: ExtraGridRole): ExtraSlotSpec => {
     if (role === 'short2') {
       const vol =
         activeRow.shortRightVolume !== null &&
@@ -111,54 +151,23 @@ export const ExtraSubCards: React.FC<ExtraSubCardsProps> = ({
         endKey: 'shortLoopRightEnd',
       };
     }
-    if (role === 'short3') {
-      const vol = (activeRow.short3Volume ?? 0) >= 0 ? (activeRow.short3Volume ?? 0) : 0;
-      return {
-        slotKey: 'shortLoop3',
-        title: '副视频 3',
-        posLabel: '多格',
-        path: activeRow.shortLoop3 || '',
-        framing: activeRow.short3Framing || fallbackFraming,
-        framingKey: 'short3Framing',
-        vol,
-        volKey: 'short3Volume',
-        trimStart: activeRow.shortLoop3Start,
-        trimEnd: activeRow.shortLoop3End,
-        startKey: 'shortLoop3Start',
-        endKey: 'shortLoop3End',
-      };
-    }
-    if (role === 'short4') {
-      const vol = (activeRow.short4Volume ?? 0) >= 0 ? (activeRow.short4Volume ?? 0) : 0;
-      return {
-        slotKey: 'shortLoop4',
-        title: '副视频 4',
-        posLabel: '多格',
-        path: activeRow.shortLoop4 || '',
-        framing: activeRow.short4Framing || fallbackFraming,
-        framingKey: 'short4Framing',
-        vol,
-        volKey: 'short4Volume',
-        trimStart: activeRow.shortLoop4Start,
-        trimEnd: activeRow.shortLoop4End,
-        startKey: 'shortLoop4Start',
-        endKey: 'shortLoop4End',
-      };
-    }
-    const vol = (activeRow.short5Volume ?? 0) >= 0 ? (activeRow.short5Volume ?? 0) : 0;
+    const n = role.slice(5); // '3'..'9'
+    const rAny = activeRow as any;
+    const rawVol = rAny[`short${n}Volume`];
+    const vol = (rawVol ?? 0) >= 0 ? (rawVol ?? 0) : 0;
     return {
-      slotKey: 'shortLoop5',
-      title: '副视频 5',
+      slotKey: `shortLoop${n}` as SubVideoSlotKey,
+      title: `副视频 ${n}`,
       posLabel: '多格',
-      path: activeRow.shortLoop5 || '',
-      framing: activeRow.short5Framing || fallbackFraming,
-      framingKey: 'short5Framing',
+      path: rAny[`shortLoop${n}`] || '',
+      framing: rAny[`short${n}Framing`] || fallbackFraming,
+      framingKey: `short${n}Framing` as ExtraSlotSpec['framingKey'],
       vol,
-      volKey: 'short5Volume',
-      trimStart: activeRow.shortLoop5Start,
-      trimEnd: activeRow.shortLoop5End,
-      startKey: 'shortLoop5Start',
-      endKey: 'shortLoop5End',
+      volKey: `short${n}Volume` as ExtraSlotSpec['volKey'],
+      trimStart: rAny[`shortLoop${n}Start`],
+      trimEnd: rAny[`shortLoop${n}End`],
+      startKey: `shortLoop${n}Start` as ExtraSlotSpec['startKey'],
+      endKey: `shortLoop${n}End` as ExtraSlotSpec['endKey'],
     };
   };
 
@@ -169,11 +178,15 @@ export const ExtraSubCards: React.FC<ExtraSubCardsProps> = ({
     const tree = effectiveGridTree || DEFAULT_GRID_LAYOUT;
     const { cells } = resolveGridTree(tree, 1080, 1920);
     const roles = new Set(cells.map((c) => c.role));
-    const ordered: Array<'short2' | 'short3' | 'short4' | 'short5'> = [
+    const ordered: ExtraGridRole[] = [
       'short2',
       'short3',
       'short4',
       'short5',
+      'short6',
+      'short7',
+      'short8',
+      'short9',
     ];
     slots = ordered.filter((r) => roles.has(r)).map(buildSpec);
   }

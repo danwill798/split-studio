@@ -320,6 +320,10 @@ export function previewFindMatches(
         shortLoop3: '🎬 4号副视频',
         shortLoop4: '🎬 5号副视频',
         shortLoop5: '🎬 6号副视频',
+        shortLoop6: '🎬 7号副视频',
+        shortLoop7: '🎬 8号副视频',
+        shortLoop8: '🎬 9号副视频',
+        shortLoop9: '🎬 10号副视频',
         shortIntro: '⏳ 前置开场',
         shortOutro: '🏁 后置收尾',
         bgm: '🎵 BGM配乐',
@@ -481,7 +485,7 @@ export function executeFindReplace(
     // 6. 替换视频与素材文件路径
     const updatedMedia: Record<string, string> = {};
     if (options.targetField === 'all' || options.targetField === 'media') {
-      const MEDIA_KEYS = ['longVideo', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortIntro', 'shortOutro', 'bgm'];
+      const MEDIA_KEYS = ['longVideo', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'shortIntro', 'shortOutro', 'bgm'];
       for (const col of MEDIA_KEYS) {
         const val = (row as any)[col];
         if (typeof val === 'string' && val.trim()) {

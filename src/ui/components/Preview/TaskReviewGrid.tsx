@@ -15,6 +15,8 @@ import {
 } from 'lucide-react';
 import { useStore } from '../../store/index.js';
 import { BatchFaceFrameButton } from './BatchFaceFrameButton.js';
+import { BatchWaTimingButton } from './BatchWaTimingButton.js';
+import { BatchTitleEmojiButton } from './BatchTitleEmojiButton.js';
 import { isMediaImage, resolveRow } from '../../../shared/resolve.js';
 import { cleanTitleFromFilename } from '../../../shared/naming.js';
 import { getEnhanceCssFilter } from '../../../shared/video-enhance.js';
@@ -1590,10 +1592,20 @@ export const TaskReviewGrid: React.FC<TaskReviewGridProps> = ({ isVisible = true
               <span>{punctTip || '批量补标点'}</span>
             </button>
 
+            <BatchTitleEmojiButton
+              rows={rows}
+              selectedRowIds={selectedRowIds}
+            />
+
             <BatchFaceFrameButton
               rows={rows}
               selectedRowIds={selectedRowIds}
               visibleRows={filteredItems.map((it) => it.row)}
+            />
+
+            <BatchWaTimingButton
+              rows={rows}
+              selectedRowIds={selectedRowIds}
             />
 
             <button

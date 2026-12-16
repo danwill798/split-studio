@@ -6,6 +6,7 @@ import {
   shadowsToCss,
   buildFeatherMask,
   colorWithAlpha,
+  computeSmartBaseMaxLines,
   NormalizedTextLayer,
 } from '../../shared/text-layer';
 export { buildFeatherMask, colorWithAlpha };
@@ -218,6 +219,7 @@ export interface TextFitResult {
   contentH: number;
   fits: boolean;
   minSize: number;
+  effectiveMaxLines?: number;
 }
 
 function sizeMultiplierFromAttr(sizeAttr: string | undefined, baseSize: number): number {
@@ -308,7 +310,6 @@ export function measureTextFit(
     runsForLine.map((r) => (r.icon ? '国' : stripRichTextTags(r.text))).join('')
   );
   const tokenizedParagraphs = cleanParagraphs.map((p) => (p ? tokenizeForWrapping(p) : null));
-  const canSatisfyMaxLines = n.maxLines > 0 && cleanParagraphs.length <= n.maxLines;
   const isHeightConstrained = n.sizing === 'fixed';
 
   if (typeof document === 'undefined') {
@@ -339,7 +340,7 @@ export function measureTextFit(
     const cleanFamily = family.includes(',') ? family : `"${family}", sans-serif`;
     const effectiveWeight = resolveEffectiveFontWeight(family, weight);
 
-    const evaluateAt = (baseS: number) => {
+    const evaluateAt = (baseS: number, maxLinesLimit: number) => {
       let totalLines = 0;
       let totalContentH = 0;
       for (let i = 0; i < tokenizedParagraphs.length; i++) {
@@ -354,26 +355,47 @@ export function measureTextFit(
         totalContentH += paraLines * paraFs * lineHeight;
       }
       const fitsH = isHeightConstrained ? totalContentH <= availH + 0.5 : true;
-      const fitsLines = n.maxLines === 0 || (canSatisfyMaxLines && totalLines <= n.maxLines);
+      const canSatisfy = maxLinesLimit > 0 && cleanParagraphs.length <= maxLinesLimit;
+      const fitsLines = maxLinesLimit === 0 || (canSatisfy && totalLines <= maxLinesLimit);
       return {
         size: baseS,
         lines: totalLines,
         contentH: totalContentH,
         fits: fitsH && fitsLines,
         minSize: effectiveMin,
+        effectiveMaxLines: maxLinesLimit,
       };
     };
 
-    if (!isShrink || size <= effectiveMin) {
-      return evaluateAt(size);
+    const solveForMaxLines = (maxLinesLimit: number) => {
+      if (!isShrink || size <= effectiveMin) {
+        return evaluateAt(size, maxLinesLimit);
+      }
+      let lastEval = evaluateAt(size, maxLinesLimit);
+      for (let s = size; s >= effectiveMin; s -= 1) {
+        lastEval = evaluateAt(s, maxLinesLimit);
+        if (lastEval.fits) return lastEval;
+      }
+      return lastEval;
+    };
+
+    // 方案 C：智能行数（词数 + 75% 字号保护线双保险）
+    if (isShrink && n.smartLines) {
+      const plainAll = cleanParagraphs.join(' ');
+      let targetLines = Math.max(cleanParagraphs.length, computeSmartBaseMaxLines(plainAll));
+      let best = solveForMaxLines(targetLines);
+      if (targetLines === 2 && best.size < size * 0.75) {
+        targetLines = 3;
+        best = solveForMaxLines(targetLines);
+      }
+      if (targetLines === 3 && best.size < size * 0.65) {
+        targetLines = 4;
+        best = solveForMaxLines(targetLines);
+      }
+      return best;
     }
 
-    let lastEval = evaluateAt(size);
-    for (let s = size; s >= effectiveMin; s -= 1) {
-      lastEval = evaluateAt(s);
-      if (lastEval.fits) return lastEval;
-    }
-    return lastEval;
+    return solveForMaxLines(n.maxLines);
   } catch {
     return {
       size,
@@ -772,11 +794,13 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
     ensureMarqueeKeyframes();
   }, []);
 
-  const fontSize = useMemo(
-    () => computeShrunkFontSize(displayText, n),
+  const fitResult = useMemo(
+    () => (n.overflow === 'shrink' || Boolean((n as any).autoShrink) ? measureTextFit(displayText, n) : null),
     // eslint-disable-next-line react-hooks/exhaustive-deps
     [displayText, n, fontsTick]
   );
+  const fontSize = fitResult ? fitResult.size : n.text.size;
+  const effectiveClampLines = fitResult?.effectiveMaxLines ?? n.maxLines;
   const singleWeightFont = isSingleWeightFontFamily(n.text.family);
   const effectiveWeight = resolveEffectiveFontWeight(n.text.family, n.text.weight);
 
@@ -888,7 +912,9 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
       ? `${box.padding.top}px 0px ${box.padding.bottom}px 0px`
       : `${box.padding.top}px ${box.padding.right}px ${box.padding.bottom}px ${box.padding.left}px`,
     transform: t.offsetX || t.offsetY ? `translate(${t.offsetX}px, ${t.offsetY}px)` : undefined,
-    fontFamily: t.family,
+    fontFamily: t.family && !/Emoji/i.test(t.family)
+      ? `${t.family}, 'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji'`
+      : t.family || "'Segoe UI Emoji', 'Apple Color Emoji', 'Noto Color Emoji'",
     fontSize: `${fontSize}px`,
     fontWeight: effectiveWeight,
     fontSynthesis: singleWeightFont ? 'style' : undefined,
@@ -1301,10 +1327,10 @@ export const TextCard: React.FC<TextCardProps> = ({ layer, text, style }) => {
               width: isSideDeco ? undefined : '100%',
               position: 'relative',
               zIndex: 2,
-              ...(n.overflow === 'shrink' && n.maxLines > 0 && !isInlineBg
+              ...(n.overflow === 'shrink' && effectiveClampLines > 0 && !isInlineBg
                 ? {
                     display: '-webkit-box',
-                    WebkitLineClamp: n.maxLines,
+                    WebkitLineClamp: effectiveClampLines,
                     WebkitBoxOrient: 'vertical',
                     overflow: 'hidden',
                   }

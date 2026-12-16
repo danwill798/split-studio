@@ -23,7 +23,8 @@ import {
 import { PINGPONG_MAX_SNIPPET_SEC } from '../../../shared/loop-mode.js';
 import { findRowIdsByMainVideo } from '../../../shared/main-video-selection.js';
 import { resolveEffectiveLongSpeed } from '../../../shared/resolve.js';
-import { Framing, Row, ShortMultiMode, TabLayout, VideoEnhanceOptions } from '../../../shared/types.js';
+import { DynamicSubtitleConfig, DynamicSubtitleStyle, Framing, Row, ShortMultiMode, TabLayout, VideoEnhanceOptions } from '../../../shared/types.js';
+import { SUBTITLES_UPDATED_EVENT } from '../Preview/DynamicSubtitleOverlay.js';
 import {
   IxButton,
   IxCard,
@@ -72,6 +73,7 @@ export const MediaTab: React.FC = () => {
     applyPatchToTabRows,
     updateProjectDefaults,
     probePaths,
+    openDialog,
   } = useStore(
     useShallow((s) => ({
       project: s.project,
@@ -87,10 +89,13 @@ export const MediaTab: React.FC = () => {
       applyPatchToTabRows: s.applyPatchToTabRows,
       updateProjectDefaults: s.updateProjectDefaults,
       probePaths: s.probePaths,
+      openDialog: s.openDialog,
     }))
   );
 
   const [flashNote, flash] = useFlashNote(2500);
+  const [subBusy, setSubBusy] = useState(false);
+  const [subStatusText, setSubStatusText] = useState('');
   const [facePreset, handleChangeFacePreset] = useFaceFramingPreset();
   const [faceAxes, setFaceAxes] = useFaceFramingAxes();
   const faceAxesLabel = formatFaceAxesShort(faceAxes);
@@ -311,6 +316,22 @@ export const MediaTab: React.FC = () => {
     short5Volume: activeRow.short5Volume,
     shortLoop5Start: activeRow.shortLoop5Start,
     shortLoop5End: activeRow.shortLoop5End,
+    short6Framing: activeRow.short6Framing,
+    short6Volume: activeRow.short6Volume,
+    shortLoop6Start: activeRow.shortLoop6Start,
+    shortLoop6End: activeRow.shortLoop6End,
+    short7Framing: activeRow.short7Framing,
+    short7Volume: activeRow.short7Volume,
+    shortLoop7Start: activeRow.shortLoop7Start,
+    shortLoop7End: activeRow.shortLoop7End,
+    short8Framing: activeRow.short8Framing,
+    short8Volume: activeRow.short8Volume,
+    shortLoop8Start: activeRow.shortLoop8Start,
+    shortLoop8End: activeRow.shortLoop8End,
+    short9Framing: activeRow.short9Framing,
+    short9Volume: activeRow.short9Volume,
+    shortLoop9Start: activeRow.shortLoop9Start,
+    shortLoop9End: activeRow.shortLoop9End,
     shortIntro: activeRow.shortIntro,
     shortIntroStart: activeRow.shortIntroStart,
     shortIntroEnd: activeRow.shortIntroEnd,
@@ -994,6 +1015,139 @@ export const MediaTab: React.FC = () => {
             onChange={(next) => updateRow(activeRow.id, { longEnhance: next })}
           />
         </IxDisclosure>
+
+        {(() => {
+          const curSub: DynamicSubtitleConfig = {
+            enabled: false,
+            style: 'yellow',
+            posYPercent: 36,
+            fontSize: 48,
+            maxWordsPerLine: 4,
+            ...(defaults.dynamicSubtitles || {}),
+            ...(activeRow.dynamicSubtitles || {}),
+          };
+          const styleLabel =
+            curSub.style === 'pill'
+              ? '绿胶囊'
+              : curSub.style === 'serif'
+              ? '暖金衬线'
+              : '白字黄高亮';
+          const patchSub = (partial: Partial<DynamicSubtitleConfig>) => {
+            updateRow(activeRow.id, {
+              dynamicSubtitles: { ...curSub, ...partial },
+            });
+          };
+          const handleTranscribeNow = async () => {
+            if (!activeRow.longVideo) return;
+            setSubBusy(true);
+            setSubStatusText('正在识别主视频语音（首次识别后永久缓存）...');
+            try {
+              const res = await api.transcribeVideoSubtitles(activeRow.longVideo);
+              if (!curSub.enabled) {
+                patchSub({ enabled: true });
+              }
+              window.dispatchEvent(
+                new CustomEvent(SUBTITLES_UPDATED_EVENT, {
+                  detail: { path: activeRow.longVideo },
+                })
+              );
+              setSubStatusText(
+                `已就绪：${res.words.length} 词（来源：${res.provider || 'cache'}）`
+              );
+              flash(`字幕已就绪（${res.words.length} 词），播放即可实时预览`);
+            } catch (err) {
+              setSubStatusText(`识别失败：${(err as Error).message}`);
+            } finally {
+              setSubBusy(false);
+            }
+          };
+
+          return (
+            <IxDisclosure
+              id="main-subtitles"
+              title="动态字幕"
+              summary={curSub.enabled ? `已开 · ${styleLabel}` : '关闭'}
+            >
+              <IxRow label="开关">
+                <IxButton
+                  variant={curSub.enabled ? 'active' : undefined}
+                  style={{ flex: 1 }}
+                  onClick={() => patchSub({ enabled: !curSub.enabled })}
+                >
+                  {curSub.enabled ? '✓ 已开启逐词高亮字幕' : '开启逐词高亮英文字幕'}
+                </IxButton>
+              </IxRow>
+              <IxRow label="样式">
+                {(
+                  [
+                    ['yellow', '白字黄高亮'],
+                    ['pill', '绿胶囊'],
+                    ['serif', '暖金衬线'],
+                  ] as Array<[DynamicSubtitleStyle, string]>
+                ).map(([st, label]) => (
+                  <IxButton
+                    key={st}
+                    variant={curSub.style === st ? 'active' : undefined}
+                    style={{ flex: 1, padding: '0 4px', fontSize: 10.5 }}
+                    onClick={() => patchSub({ style: st, enabled: true })}
+                  >
+                    {label}
+                  </IxButton>
+                ))}
+              </IxRow>
+              <IxSlider
+                label="垂直位置"
+                value={curSub.posYPercent ?? 36}
+                min={10}
+                max={90}
+                step={1}
+                unit="%"
+                defaultValue={36}
+                onChange={(v) => patchSub({ posYPercent: v })}
+              />
+              <IxSlider
+                label="字号"
+                value={curSub.fontSize ?? 48}
+                min={28}
+                max={76}
+                step={2}
+                unit="px"
+                defaultValue={48}
+                onChange={(v) => patchSub({ fontSize: v })}
+              />
+              <IxRow label="识别">
+                <IxButton
+                  variant="primary"
+                  disabled={!activeRow.longVideo || subBusy}
+                  style={{ flex: 1 }}
+                  onClick={() => void handleTranscribeNow()}
+                  title="调用 Gladia API 或外部 Whisper 识别当前主视频语音并永久缓存"
+                >
+                  {subBusy ? '识别中...' : '一键识别并预览'}
+                </IxButton>
+                <IxButton
+                  onClick={() => {
+                    applyPatchToTabRows({ dynamicSubtitles: { ...curSub } });
+                    flash(
+                      curSub.enabled
+                        ? `已为本表全部任务开启动态字幕（${styleLabel}）`
+                        : '已关闭本表全部任务的动态字幕'
+                    );
+                  }}
+                >
+                  应用全表
+                </IxButton>
+                <IxButton
+                  onClick={() => openDialog('settings')}
+                  title="打开设置中心配置 Gladia API Key 或外部 Whisper 路径"
+                >
+                  配置Key
+                </IxButton>
+              </IxRow>
+              {subStatusText && <IxNote>{subStatusText}</IxNote>}
+            </IxDisclosure>
+          );
+        })()}
       </IxCard>
 
       {/* 2. 副视频 1 卡 */}

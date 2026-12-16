@@ -362,6 +362,10 @@ export function sanitizeAndMigrateProject(raw: any): Project {
       const [shortLoop3Start, shortLoop3End] = normalizeTrimPair(row.shortLoop3Start, row.shortLoop3End);
       const [shortLoop4Start, shortLoop4End] = normalizeTrimPair(row.shortLoop4Start, row.shortLoop4End);
       const [shortLoop5Start, shortLoop5End] = normalizeTrimPair(row.shortLoop5Start, row.shortLoop5End);
+      const [shortLoop6Start, shortLoop6End] = normalizeTrimPair(row.shortLoop6Start, row.shortLoop6End);
+      const [shortLoop7Start, shortLoop7End] = normalizeTrimPair(row.shortLoop7Start, row.shortLoop7End);
+      const [shortLoop8Start, shortLoop8End] = normalizeTrimPair(row.shortLoop8Start, row.shortLoop8End);
+      const [shortLoop9Start, shortLoop9End] = normalizeTrimPair(row.shortLoop9Start, row.shortLoop9End);
 
       const cleanRow: Row = {
         ...row,
@@ -449,6 +453,14 @@ export function sanitizeAndMigrateProject(raw: any): Project {
         shortLoop4End,
         shortLoop5Start,
         shortLoop5End,
+        shortLoop6Start,
+        shortLoop6End,
+        shortLoop7Start,
+        shortLoop7End,
+        shortLoop8Start,
+        shortLoop8End,
+        shortLoop9Start,
+        shortLoop9End,
         layout: VALID_TAB_LAYOUTS.includes(row.layout) ? row.layout : null,
         gridLayout: row.gridLayout ? normalizeGridTree(row.gridLayout) : null,
         gridPresetId:

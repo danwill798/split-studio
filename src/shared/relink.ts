@@ -90,6 +90,10 @@ export function visitProjectMediaPaths(
     'shortLoop3',
     'shortLoop4',
     'shortLoop5',
+    'shortLoop6',
+    'shortLoop7',
+    'shortLoop8',
+    'shortLoop9',
     'bgm',
   ] as const;
 

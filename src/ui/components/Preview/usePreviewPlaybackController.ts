@@ -88,6 +88,10 @@ export function usePreviewPlaybackController({
       activeRow.shortLoop3,
       activeRow.shortLoop4,
       activeRow.shortLoop5,
+      activeRow.shortLoop6,
+      activeRow.shortLoop7,
+      activeRow.shortLoop8,
+      activeRow.shortLoop9,
       activeRow.shortIntro,
       activeRow.shortOutro,
       activeRow.bgm,
@@ -105,6 +109,10 @@ export function usePreviewPlaybackController({
     activeRow?.shortLoop3,
     activeRow?.shortLoop4,
     activeRow?.shortLoop5,
+    activeRow?.shortLoop6,
+    activeRow?.shortLoop7,
+    activeRow?.shortLoop8,
+    activeRow?.shortLoop9,
     activeRow?.shortIntro,
     activeRow?.shortOutro,
     activeRow?.bgm,
@@ -386,6 +394,10 @@ export function usePreviewPlaybackController({
     activeRow?.short3Volume,
     activeRow?.short4Volume,
     activeRow?.short5Volume,
+    activeRow?.short6Volume,
+    activeRow?.short7Volume,
+    activeRow?.short8Volume,
+    activeRow?.short9Volume,
     defaults.longVolume,
     defaults.shortVolume,
   ]);
@@ -499,7 +511,7 @@ export function usePreviewPlaybackController({
         lastFrameTs = performance.now();
       } else {
         previewTimeRef.current = cur;
-        if (now - lastUiCommitTs >= 33) {
+        if (now - lastUiCommitTs >= 66) {
           lastUiCommitTs = now;
           setPreviewTime(cur);
         }
@@ -714,6 +726,10 @@ export function usePreviewPlaybackController({
     activeRow?.shortLoop3,
     activeRow?.shortLoop4,
     activeRow?.shortLoop5,
+    activeRow?.shortLoop6,
+    activeRow?.shortLoop7,
+    activeRow?.shortLoop8,
+    activeRow?.shortLoop9,
     activeRow?.enableIntroOutro,
     activeRow?.shortIntro,
     activeRow?.shortOutro,

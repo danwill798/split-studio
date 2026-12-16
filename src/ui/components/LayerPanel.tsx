@@ -500,6 +500,53 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
     setSelectedLayerId(layer.id);
   };
 
+  const handleAddEngagementPill = (
+    label = 'Type "AMEN" if you trust God 🙏',
+    name = '结尾互动引导胶囊'
+  ) => {
+    const w = Math.min(760, Math.round(activeCanvasW * 0.72));
+    const x = Math.round((activeCanvasW - w) / 2);
+    const y = Math.round(activeCanvasH * 0.065);
+    addTextLayer(
+      makeTextLayer(`layer-cta-${nanoid(5)}`, {
+        name,
+        slot: `cta_${nanoid(4)}`,
+        fixedText: true,
+        defaultText: label,
+        x,
+        y,
+        w,
+        h: 96,
+        start: 0,
+        end: null,
+        tailSec: 10,
+        fadeIn: 0.35,
+        fadeOut: 0,
+        anchor: 'canvas',
+        sizing: 'autoHeight',
+        growFrom: 'center',
+        boxEnabled: true,
+        bgColor: '#0F172A',
+        bgOpacity: 0.72,
+        radius: 999,
+        paddingX: 34,
+        paddingY: 16,
+        stroke: { color: '#F5D57E', width: 2 },
+        borderOpacity: 0.65,
+        font: {
+          family: "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif",
+          size: 32,
+          minSize: 20,
+          weight: 700,
+          color: '#FFFFFF',
+          lineHeight: 1.25,
+          letterSpacing: 0.2,
+          align: 'center',
+        },
+      })
+    );
+  };
+
   const handleAddText = () => {
     const w = Math.max(200, Math.round(activeCanvasW * 0.84));
     const x = Math.round(activeCanvasW * 0.08);
@@ -1690,6 +1737,13 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
                 title="添加文字图层"
               >
                 +文字
+              </IxButton>
+              <IxButton
+                onClick={() => handleAddEngagementPill()}
+                style={{ height: 22, padding: '0 6px', fontSize: 10.5 }}
+                title="一键添加结尾 10s 轻互动引导胶囊（默认在视频最后 10 秒出现，可自由改文案/位置/起止秒）"
+              >
+                +互动
               </IxButton>
               <IxButton
                 onClick={handleAddMedia}

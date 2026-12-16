@@ -405,11 +405,25 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
 
   const applyStartTime = (nextStartRaw: number) => {
     const nextStart = Math.max(0, Number(nextStartRaw.toFixed(1)));
-    const patch: Record<string, any> = { start: nextStart };
+    const patch: Record<string, any> = { start: nextStart, tailSec: null };
     if (!toEnd && typeof effectiveRawEnd === 'number' && nextStart >= effectiveRawEnd) {
       patch.end = Number((nextStart + 5).toFixed(1));
     }
     onPatch(patch);
+  };
+
+  const isTail10Active = typeof layer.tailSec === 'number' && Math.abs(layer.tailSec - 10) < 0.05;
+  const applyTail10 = () => {
+    const estStart = Math.max(0, Number(((duration || 20) - 10).toFixed(1)));
+    onPatch({
+      tailSec: 10,
+      start: estStart,
+      end: null,
+      fadeIn: layer.fadeIn && layer.fadeIn > 0 ? layer.fadeIn : 0.3,
+    });
+    if (onSeek && duration && duration > 0) {
+      onSeek(Math.min(duration, estStart + 1));
+    }
   };
 
   const hasWaText = Boolean((layer.defaultText || '').trim());
@@ -446,7 +460,12 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
       onBatchPatch(buildGroupSplitAlignPatches(groupMembers, 'canvas', { splitPx }));
       return;
     }
-    onPatch({ anchor: 'canvas', anchorOffsetY: undefined });
+    onPatch({
+      y: Math.round(Number(layer.y) || 0),
+      anchor: 'canvas',
+      anchorBias: undefined,
+      anchorOffsetY: undefined,
+    });
   };
 
   const applyCenterX = (v: number) => {
@@ -815,7 +834,7 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
         {QUICK_START_PRESETS.map((sec) => (
           <MiniBtn
             key={sec}
-            active={Math.abs(layerStart - sec) < 0.05}
+            active={!layer.tailSec && Math.abs(layerStart - sec) < 0.05}
             onClick={() => applyStartTime(sec)}
             title={`设为第 ${sec} 秒开始出现`}
             style={{ padding: '0 4px' }}
@@ -823,6 +842,14 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
             {sec}s
           </MiniBtn>
         ))}
+        <MiniBtn
+          active={isTail10Active}
+          onClick={applyTail10}
+          title="自动在视频结尾最后 10 秒出现直到结尾（适配任意视频时长）"
+          style={{ padding: '0 4px' }}
+        >
+          结尾10s
+        </MiniBtn>
         {previewTime !== undefined && (
           <MiniBtn
             onClick={() => applyStartTime(previewTime)}
@@ -1251,14 +1278,37 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
           </Row>
           <Row label="自缩" title="自动缩放：文字超出最大高度或限制行数时自动缩小字号">
             <Switch checked={isShrink} onChange={(on) => onPatch({ overflow: on ? 'shrink' : 'visible', autoShrink: on })} />
-            <span style={{ fontSize: 9.5, color: isShrink ? '#94a3b8' : '#475569' }}>行</span>
+            <button
+              type="button"
+              disabled={!isShrink}
+              onClick={() => onPatch({ smartLines: !layer.smartLines })}
+              title="智能行数（方案C）：≤10词优先2行，≥11词或字号被压低于75%自动放宽到3行，超长兜底4行"
+              style={{
+                height: 20,
+                padding: '0 6px',
+                borderRadius: 4,
+                border: layer.smartLines && isShrink
+                  ? '1px solid #38bdf8'
+                  : '1px solid #2b3556',
+                background: layer.smartLines && isShrink
+                  ? 'rgba(56, 189, 248, 0.22)'
+                  : '#0e1426',
+                color: layer.smartLines && isShrink ? '#e0f2fe' : isShrink ? '#94a3b8' : '#475569',
+                fontSize: 9.5,
+                fontWeight: layer.smartLines && isShrink ? 700 : 500,
+                cursor: isShrink ? 'pointer' : 'not-allowed',
+              }}
+            >
+              智能
+            </button>
+            <span style={{ fontSize: 9.5, color: isShrink && !layer.smartLines ? '#94a3b8' : '#475569' }}>行</span>
             <NumField
               value={layer.maxLines ?? 0}
               width={28}
               min={0}
               max={10}
-              disabled={!isShrink}
-              title="最多行数（0 = 不限制）"
+              disabled={!isShrink || Boolean(layer.smartLines)}
+              title={layer.smartLines ? '已开启智能行数（自动 2~4 行）' : '最多行数（0 = 不限制）'}
               onChange={(v) => onPatch({ maxLines: v })}
             />
             <span style={{ fontSize: 9.5, color: isShrink ? '#94a3b8' : '#475569' }}>最小</span>

@@ -1,5 +1,6 @@
-import React from 'react';
+import React, { useState } from 'react';
 import { Layer, MediaLayer } from '../../../../shared/types.js';
+import { useStore } from '../../../store/index.js';
 import { isVideoMediaPath } from '../../../../shared/media-layer.js';
 import * as api from '../../../api/index.js';
 import {
@@ -138,6 +139,9 @@ export const TimingInspector: React.FC<TimingInspectorProps> = ({
   selectedLayer,
   onUpdate,
 }) => {
+  const batchUpdateWaCardTiming = useStore((s) => s.batchUpdateWaCardTiming);
+  const [syncTip, setSyncTip] = useState('');
+  const isWaCard = selectedLayer.type === 'waCard';
   const isToEnd = selectedLayer.end == null;
   const curStart = Number((selectedLayer.start ?? 0).toFixed(1));
   const curEnd =
@@ -147,8 +151,18 @@ export const TimingInspector: React.FC<TimingInspectorProps> = ({
 
   const summary = isToEnd ? `${curStart}s→结尾` : `${curStart}–${curEnd}s`;
 
+  const handleSyncWaBatch = () => {
+    const res = batchUpdateWaCardTiming({
+      start: curStart,
+      end: isToEnd ? null : curEnd,
+    });
+    const suffix = res.skippedLocked > 0 ? `（跳过${res.skippedLocked}锁定）` : '';
+    setSyncTip(`已同步 ${res.updatedRows} 条任务${suffix}`);
+    setTimeout(() => setSyncTip(''), 3000);
+  };
+
   return (
-    <IxSection id="lyr-time" title="时间" summary={summary} defaultOpen={false}>
+    <IxSection id="lyr-time" title="时间" summary={summary} defaultOpen={isWaCard}>
       <IxRow label="至结尾" title="持续显示至视频结尾">
         <IxSwitch
           checked={isToEnd}
@@ -160,12 +174,46 @@ export const TimingInspector: React.FC<TimingInspectorProps> = ({
         />
       </IxRow>
 
+      {isWaCard && (
+        <div style={{ display: 'flex', flexWrap: 'wrap', gap: 4, marginBottom: 6 }}>
+          {[0, 10, 15, 20, 30, 45].map((sec) => {
+            const active = Math.abs(curStart - sec) < 0.05;
+            return (
+              <button
+                key={sec}
+                type="button"
+                onClick={() => {
+                  const patch: Partial<Layer> = { start: sec };
+                  if (!isToEnd && typeof selectedLayer.end === 'number' && sec >= selectedLayer.end) {
+                    patch.end = Number((sec + 5).toFixed(1));
+                  }
+                  onUpdate(patch);
+                }}
+                style={{
+                  flex: '1 1 30%',
+                  height: 22,
+                  borderRadius: 4,
+                  border: active ? '1px solid #38bdf8' : '1px solid #2b3556',
+                  background: active ? 'rgba(56, 189, 248, 0.2)' : '#12192e',
+                  color: active ? '#e0f2fe' : '#94a3b8',
+                  fontSize: 10.5,
+                  fontWeight: active ? 700 : 500,
+                  cursor: 'pointer',
+                }}
+              >
+                {sec === 0 ? '0s 立即' : `${sec}s`}
+              </button>
+            );
+          })}
+        </div>
+      )}
+
       <IxSlider
         label="开始"
         value={curStart}
         min={0}
-        max={60}
-        step={0.1}
+        max={120}
+        step={0.5}
         defaultValue={0}
         unit="s"
         onChange={(start) => {
@@ -182,13 +230,21 @@ export const TimingInspector: React.FC<TimingInspectorProps> = ({
         label="结束"
         value={curEnd}
         min={0}
-        max={60}
-        step={0.1}
+        max={120}
+        step={0.5}
         defaultValue={8}
         unit="s"
         disabled={isToEnd}
         onChange={(end) => onUpdate({ end: Math.max(curStart + 0.1, end) })}
       />
+
+      {isWaCard && (
+        <div style={{ marginTop: 8 }}>
+          <IxButton variant="primary" onClick={handleSyncWaBatch} style={{ width: '100%' }}>
+            {syncTip || `一键同步到当前批次所有邀约卡 (${summary})`}
+          </IxButton>
+        </div>
+      )}
     </IxSection>
   );
 };

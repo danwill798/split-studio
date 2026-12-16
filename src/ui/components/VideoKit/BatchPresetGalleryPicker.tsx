@@ -22,6 +22,7 @@ import {
   PRESET_LAYOUT_TAGS,
 } from '../../../shared/templates.js';
 import {
+  PRESET_SPLIT_COUNT_FILTERS,
   resolvePresetLayoutBinding,
   type PresetPreviewSpec,
 } from '../../../shared/preset-layout-binding.js';
@@ -625,6 +626,38 @@ export const BatchPresetHoverPreview: React.FC<BatchPresetHoverPreviewProps> = (
   );
 };
 
+export interface PresetMixBundle {
+  id: string;
+  name: string;
+  presetIds: string[];
+  updatedAt: string;
+}
+
+const PRESET_MIX_BUNDLES_KEY = 'split_studio_preset_mix_bundles_v1';
+
+function loadPresetMixBundles(): PresetMixBundle[] {
+  try {
+    const raw = window.localStorage.getItem(PRESET_MIX_BUNDLES_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed.filter(
+      (b): b is PresetMixBundle =>
+        Boolean(b && typeof b.id === 'string' && typeof b.name === 'string' && Array.isArray(b.presetIds))
+    );
+  } catch {
+    return [];
+  }
+}
+
+function persistPresetMixBundles(bundles: PresetMixBundle[]): void {
+  try {
+    window.localStorage.setItem(PRESET_MIX_BUNDLES_KEY, JSON.stringify(bundles));
+  } catch {
+    // ignore storage quota errors
+  }
+}
+
 export interface BatchPresetGalleryOverlayProps {
   open: boolean;
   onClose: () => void;
@@ -643,10 +676,13 @@ export interface BatchPresetGalleryOverlayProps {
   presetCategories: string[];
   presetLayoutFilter: string;
   setPresetLayoutFilter: (v: string) => void;
+  presetRatioFilter: 'all' | '9:16' | '1:1' | '4:5' | '16:9';
+  setPresetRatioFilter: (v: 'all' | '9:16' | '1:1' | '4:5' | '16:9') => void;
   selectedLayoutTags: Set<string>;
   reviewTime: number;
   onSeekTime: (t: number) => void;
   onTogglePreset: (id: string) => void;
+  onSetSelectedPresetIds?: (ids: string[]) => void;
   onSelectAllFiltered: () => void;
   onInvertSelect: () => void;
   onClearPresets: () => void;
@@ -680,10 +716,13 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
   presetCategories,
   presetLayoutFilter,
   setPresetLayoutFilter,
+  presetRatioFilter,
+  setPresetRatioFilter,
   selectedLayoutTags,
   reviewTime,
   onSeekTime,
   onTogglePreset,
+  onSetSelectedPresetIds,
   onSelectAllFiltered,
   onInvertSelect,
   onClearPresets,
@@ -694,6 +733,120 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
   setDragOverPresetId,
   onDropReorder,
 }) => {
+  // 默认原地勾选不乱跳；开启「只看已选」后才按 #1..#N 集中展示并调序
+  const [onlySelected, setOnlySelected] = useState(false);
+  const [selectionHistory, setSelectionHistory] = useState<string[][]>([]);
+  const [bundles, setBundles] = useState<PresetMixBundle[]>(() => loadPresetMixBundles());
+  const [savingBundle, setSavingBundle] = useState(false);
+  const [newBundleName, setNewBundleName] = useState('');
+  const [activeBundleId, setActiveBundleId] = useState<string | null>(null);
+  const [bundleTip, setBundleTip] = useState('');
+
+  const flashBundleTip = (msg: string) => {
+    setBundleTip(msg);
+    window.setTimeout(() => {
+      setBundleTip((cur) => (cur === msg ? '' : cur));
+    }, 2600);
+  };
+
+  const pushHistory = () => {
+    setSelectionHistory((prev) => [...prev.slice(-29), [...selectedPresetIds]]);
+  };
+
+  const handleUndo = () => {
+    if (!onSetSelectedPresetIds || selectionHistory.length === 0) return;
+    const prev = selectionHistory[selectionHistory.length - 1];
+    setSelectionHistory((h) => h.slice(0, -1));
+    onSetSelectedPresetIds(prev);
+    flashBundleTip(`已撤销，恢复到 ${prev.length} 套勾选`);
+  };
+
+  const wrappedTogglePreset = (id: string) => {
+    pushHistory();
+    onTogglePreset(id);
+  };
+
+  const wrappedSelectAll = () => {
+    pushHistory();
+    onSelectAllFiltered();
+  };
+
+  const wrappedInvert = () => {
+    pushHistory();
+    onInvertSelect();
+  };
+
+  const wrappedClear = () => {
+    if (selectedPresetIds.length === 0) return;
+    pushHistory();
+    onClearPresets();
+    flashBundleTip('已清空（可点「↩ 撤销」秒回）');
+  };
+
+  const handleSaveNewBundle = () => {
+    if (selectedPresetIds.length === 0) {
+      flashBundleTip('请先勾选至少 1 套预设再存为选集');
+      return;
+    }
+    const cleanName = newBundleName.trim() || `选集 ${bundles.length + 1} (${selectedPresetIds.length}套)`;
+    const item: PresetMixBundle = {
+      id: `mix_${Date.now()}`,
+      name: cleanName,
+      presetIds: [...selectedPresetIds],
+      updatedAt: new Date().toISOString(),
+    };
+    const next = [item, ...bundles];
+    setBundles(next);
+    persistPresetMixBundles(next);
+    setActiveBundleId(item.id);
+    setNewBundleName('');
+    setSavingBundle(false);
+    flashBundleTip(`已备份选集「${cleanName}」(${item.presetIds.length} 套)`);
+  };
+
+  const handleLoadBundle = (bundle: PresetMixBundle, mode: 'replace' | 'append') => {
+    if (!onSetSelectedPresetIds) return;
+    const validIdSet = new Set(presets.map((p) => p.id));
+    const validBundleIds = bundle.presetIds.filter((id) => validIdSet.has(id));
+    pushHistory();
+    if (mode === 'append') {
+      const merged = Array.from(new Set([...selectedPresetIds, ...validBundleIds]));
+      onSetSelectedPresetIds(merged);
+      flashBundleTip(`已追加「${bundle.name}」，当前共 ${merged.length} 套`);
+    } else {
+      onSetSelectedPresetIds(validBundleIds);
+      setActiveBundleId(bundle.id);
+      flashBundleTip(`已加载选集「${bundle.name}」(${validBundleIds.length} 套)`);
+    }
+  };
+
+  const handleUpdateBundle = (bundle: PresetMixBundle) => {
+    if (selectedPresetIds.length === 0) {
+      flashBundleTip('当前没有勾选预设，无法覆盖更新');
+      return;
+    }
+    const next = bundles.map((b) =>
+      b.id === bundle.id
+        ? { ...b, presetIds: [...selectedPresetIds], updatedAt: new Date().toISOString() }
+        : b
+    );
+    setBundles(next);
+    persistPresetMixBundles(next);
+    setActiveBundleId(bundle.id);
+    flashBundleTip(`已更新选集「${bundle.name}」为当前 ${selectedPresetIds.length} 套`);
+  };
+
+  const handleDeleteBundle = (bundle: PresetMixBundle) => {
+    const next = bundles.filter((b) => b.id !== bundle.id);
+    setBundles(next);
+    persistPresetMixBundles(next);
+    if (activeBundleId === bundle.id) setActiveBundleId(null);
+    flashBundleTip(`已删除选集「${bundle.name}」`);
+  };
+
+  // 只看已选时按勾选顺序 #1..#N 排列方便拖拽排序；正常浏览时严格保持原位不乱跳！
+  const displayedPresets = onlySelected ? orderedSelectedPresetsInView : filteredPresets;
+
   useEffect(() => {
     if (!open) return;
     const onKeyDown = (e: KeyboardEvent) => {
@@ -924,6 +1077,43 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
             )}
           </select>
 
+          {/* 画布比例筛选 */}
+          <div
+            style={{
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 3,
+              padding: '2px 4px',
+              borderRadius: 6,
+              background: '#0b0e1c',
+              border: '1px solid #242b48',
+            }}
+            title="按画布比例快速筛选预设"
+          >
+            {(['all', '9:16', '1:1', '4:5', '16:9'] as const).map((r) => {
+              const active = presetRatioFilter === r;
+              return (
+                <button
+                  key={r}
+                  type="button"
+                  onClick={() => setPresetRatioFilter(active && r !== 'all' ? 'all' : r)}
+                  style={{
+                    padding: '2px 7px',
+                    fontSize: 10,
+                    fontWeight: active ? 700 : 500,
+                    borderRadius: 4,
+                    border: 'none',
+                    background: active ? 'rgba(245, 158, 11, 0.25)' : 'transparent',
+                    color: active ? '#fde68a' : '#94a3b8',
+                    cursor: 'pointer',
+                  }}
+                >
+                  {r === 'all' ? '全部画幅' : r}
+                </button>
+              );
+            })}
+          </div>
+
           <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap' }}>
             <button
               type="button"
@@ -938,7 +1128,7 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
                 cursor: 'pointer',
               }}
             >
-              全部布局
+              全部块数
             </button>
             {selectedLayoutTags.size > 0 && (
               <button
@@ -965,26 +1155,27 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
                 ⚡ 匹配勾选布局
               </button>
             )}
-            {Object.values(PRESET_LAYOUT_TAGS).map((tagMeta) => {
-              const isTagActive = presetLayoutFilter === tagMeta.id;
+            {PRESET_SPLIT_COUNT_FILTERS.map((meta) => {
+              const isTagActive = presetLayoutFilter === meta.id;
               return (
                 <button
-                  key={tagMeta.id}
+                  key={meta.id}
                   type="button"
-                  onClick={() => setPresetLayoutFilter(isTagActive ? 'all' : tagMeta.id)}
+                  onClick={() => setPresetLayoutFilter(isTagActive ? 'all' : meta.id)}
                   style={{
-                    padding: '3px 6px',
+                    padding: '3px 7px',
                     fontSize: 10,
+                    fontWeight: isTagActive ? 700 : 500,
                     borderRadius: 4,
                     border: isTagActive
-                      ? `1px solid ${tagMeta.badgeColor}`
-                      : '1px solid rgba(255,255,255,0.06)',
-                    background: isTagActive ? tagMeta.badgeBg : 'rgba(255,255,255,0.03)',
-                    color: isTagActive ? tagMeta.badgeColor : '#94a3b8',
+                      ? `1px solid ${meta.color}`
+                      : '1px solid rgba(255,255,255,0.08)',
+                    background: isTagActive ? meta.bg : 'rgba(255,255,255,0.03)',
+                    color: isTagActive ? meta.color : '#94a3b8',
                     cursor: 'pointer',
                   }}
                 >
-                  {tagMeta.icon} {tagMeta.short}
+                  {meta.label}
                 </button>
               );
             })}
@@ -993,7 +1184,39 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
           <div style={{ marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 }}>
             <button
               type="button"
-              onClick={onSelectAllFiltered}
+              onClick={() => setOnlySelected((v) => !v)}
+              style={{
+                padding: '3px 9px',
+                fontSize: 10.5,
+                fontWeight: 700,
+                borderRadius: 5,
+                border: onlySelected ? '1px solid #a855f7' : '1px solid #334155',
+                background: onlySelected ? 'rgba(168, 85, 247, 0.25)' : 'rgba(255,255,255,0.04)',
+                color: onlySelected ? '#e9d5ff' : '#cbd5e1',
+                cursor: 'pointer',
+              }}
+              title="勾选时卡片原地不动不乱跳；开启「只看已选」后可集中检查并拖拽调整轮配顺序"
+            >
+              {onlySelected ? `✓ 只看已选 (${selectedPresetIds.length})` : `只看已选 (${selectedPresetIds.length})`}
+            </button>
+            <button
+              type="button"
+              disabled={!onSetSelectedPresetIds || selectionHistory.length === 0}
+              onClick={handleUndo}
+              className="ghost"
+              style={{
+                padding: '3px 8px',
+                fontSize: 10.5,
+                color: selectionHistory.length > 0 ? '#fde047' : '#475569',
+                opacity: selectionHistory.length > 0 ? 1 : 0.5,
+              }}
+              title="撤销上一次勾选/清空/全选操作（防误触）"
+            >
+              ↩ 撤销
+            </button>
+            <button
+              type="button"
+              onClick={wrappedSelectAll}
               className="ghost"
               style={{ padding: '3px 8px', fontSize: 10.5, color: '#38bdf8' }}
             >
@@ -1001,7 +1224,7 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
             </button>
             <button
               type="button"
-              onClick={onInvertSelect}
+              onClick={wrappedInvert}
               className="ghost"
               style={{ padding: '3px 8px', fontSize: 10.5, color: '#a78bfa' }}
             >
@@ -1009,13 +1232,201 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
             </button>
             <button
               type="button"
-              onClick={onClearPresets}
+              onClick={wrappedClear}
               className="ghost"
               style={{ padding: '3px 8px', fontSize: 10.5, color: '#94a3b8' }}
             >
               清空
             </button>
           </div>
+        </div>
+
+        {/* 混排选集备份栏：一键存为选集、下次直接加载/追加、覆盖更新，不怕误点重挑 */}
+        <div
+          style={{
+            flexShrink: 0,
+            padding: '7px 18px',
+            background: '#0d1020',
+            borderBottom: '1px solid #1e2438',
+            display: 'flex',
+            alignItems: 'center',
+            gap: 8,
+            flexWrap: 'wrap',
+          }}
+        >
+          <span style={{ fontSize: 11, fontWeight: 700, color: '#cbd5e1', whiteSpace: 'nowrap' }}>
+            📦 选集备份:
+          </span>
+
+          {savingBundle ? (
+            <div style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}>
+              <input
+                type="text"
+                autoFocus
+                placeholder="输入选集名（如：圣诞Emoji 7件套）"
+                value={newBundleName}
+                onChange={(e) => setNewBundleName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter') handleSaveNewBundle();
+                  if (e.key === 'Escape') {
+                    e.stopPropagation();
+                    setSavingBundle(false);
+                  }
+                }}
+                style={{
+                  height: 24,
+                  width: 210,
+                  padding: '0 8px',
+                  fontSize: 11,
+                  background: '#090b14',
+                  border: '1px solid #a855f7',
+                  borderRadius: 4,
+                  color: '#fff',
+                }}
+              />
+              <button
+                type="button"
+                onClick={handleSaveNewBundle}
+                style={{
+                  height: 24,
+                  padding: '0 10px',
+                  fontSize: 11,
+                  fontWeight: 700,
+                  borderRadius: 4,
+                  border: 'none',
+                  background: '#8b5cf6',
+                  color: '#fff',
+                  cursor: 'pointer',
+                }}
+              >
+                保存
+              </button>
+              <button
+                type="button"
+                onClick={() => setSavingBundle(false)}
+                className="ghost"
+                style={{ height: 24, padding: '0 6px', fontSize: 11, color: '#94a3b8' }}
+              >
+                取消
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              disabled={selectedPresetIds.length === 0}
+              onClick={() => setSavingBundle(true)}
+              style={{
+                height: 24,
+                padding: '0 9px',
+                fontSize: 11,
+                fontWeight: 700,
+                borderRadius: 5,
+                border: '1px solid rgba(168, 85, 247, 0.5)',
+                background: 'rgba(168, 85, 247, 0.16)',
+                color: selectedPresetIds.length > 0 ? '#e9d5ff' : '#64748b',
+                cursor: selectedPresetIds.length > 0 ? 'pointer' : 'not-allowed',
+              }}
+              title="把当前勾选好的预设打包备份，下次一键恢复或追加"
+            >
+              💾 存为选集 ({selectedPresetIds.length})
+            </button>
+          )}
+
+          {bundles.length === 0 ? (
+            <span style={{ fontSize: 11, color: '#64748b' }}>
+              暂无备份选集 — 勾好常用模板后点左侧「存为选集」，以后一键复用或继续往里加
+            </span>
+          ) : (
+            bundles.map((b) => {
+              const isAct = activeBundleId === b.id;
+              return (
+                <div
+                  key={b.id}
+                  style={{
+                    display: 'inline-flex',
+                    alignItems: 'center',
+                    gap: 3,
+                    padding: '2px 6px',
+                    borderRadius: 6,
+                    border: isAct ? '1px solid #a855f7' : '1px solid #2a3150',
+                    background: isAct ? 'rgba(168, 85, 247, 0.18)' : '#14192e',
+                    fontSize: 11,
+                  }}
+                >
+                  <button
+                    type="button"
+                    onClick={() => handleLoadBundle(b, 'replace')}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: isAct ? '#f3e8ff' : '#e2e8f0',
+                      fontWeight: 600,
+                      cursor: 'pointer',
+                      padding: '0 2px',
+                      fontSize: 11,
+                    }}
+                    title={`点击一键加载「${b.name}」(${b.presetIds.length} 套)`}
+                  >
+                    {b.name} <span style={{ color: '#94a3b8' }}>({b.presetIds.length})</span>
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleLoadBundle(b, 'append')}
+                    style={{
+                      background: 'rgba(56, 189, 248, 0.14)',
+                      border: 'none',
+                      borderRadius: 3,
+                      color: '#7dd3fc',
+                      cursor: 'pointer',
+                      padding: '0 4px',
+                      fontSize: 10,
+                      fontWeight: 700,
+                    }}
+                    title="将该选集追加合并到当前已勾选的预设中"
+                  >
+                    +追加
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleUpdateBundle(b)}
+                    style={{
+                      background: 'rgba(16, 185, 129, 0.14)',
+                      border: 'none',
+                      borderRadius: 3,
+                      color: '#6ee7b7',
+                      cursor: 'pointer',
+                      padding: '0 4px',
+                      fontSize: 10,
+                    }}
+                    title="用当前勾选的最新预设列表覆盖更新此选集"
+                  >
+                    🔄
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleDeleteBundle(b)}
+                    style={{
+                      background: 'none',
+                      border: 'none',
+                      color: '#64748b',
+                      cursor: 'pointer',
+                      padding: '0 2px',
+                      fontSize: 11,
+                    }}
+                    title="删除此选集备份"
+                  >
+                    ×
+                  </button>
+                </div>
+              );
+            })
+          )}
+
+          {bundleTip && (
+            <span style={{ marginLeft: 'auto', fontSize: 11, color: '#34d399', fontWeight: 600 }}>
+              ✅ {bundleTip}
+            </span>
+          )}
         </div>
 
         {/* 画廊网格主体 */}
@@ -1030,14 +1441,14 @@ export const BatchPresetGalleryOverlay: React.FC<BatchPresetGalleryOverlayProps>
           }}
         >
           <BatchPresetGridCards
-            orderedPresets={orderedFilteredPresets}
+            orderedPresets={displayedPresets}
             selectedPresetOrderMap={selectedPresetOrderMap}
             orderedSelectedPresetsInView={orderedSelectedPresetsInView}
             previewSpecById={previewSpecById}
             allLayoutChoices={allLayoutChoices}
             reviewTime={reviewTime}
             onSeekTime={onSeekTime}
-            onTogglePreset={onTogglePreset}
+            onTogglePreset={wrappedTogglePreset}
             onSwapVisible={onSwapVisible}
             draggingPresetId={draggingPresetId}
             dragOverPresetId={dragOverPresetId}

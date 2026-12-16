@@ -27,16 +27,36 @@ import {
   ShortRightPlaybackState,
 } from '../previewPlayback.js';
 
-export type FramingSlotType = 'long' | 'short' | 'shortRight' | 'short3' | 'short4' | 'short5';
+export type FramingSlotType =
+  | 'long'
+  | 'short'
+  | 'shortRight'
+  | 'short3'
+  | 'short4'
+  | 'short5'
+  | 'short6'
+  | 'short7'
+  | 'short8'
+  | 'short9';
 
 export function roleToRowField(
   role: GridSlotRole
-): 'longVideo' | 'shortLoop' | 'shortLoopRight' | 'shortLoop3' | 'shortLoop4' | 'shortLoop5' {
+):
+  | 'longVideo'
+  | 'shortLoop'
+  | 'shortLoopRight'
+  | 'shortLoop3'
+  | 'shortLoop4'
+  | 'shortLoop5'
+  | 'shortLoop6'
+  | 'shortLoop7'
+  | 'shortLoop8'
+  | 'shortLoop9' {
   if (role === 'long') return 'longVideo';
   if (role === 'short1') return 'shortLoop';
   if (role === 'short2') return 'shortLoopRight';
-  if (role === 'short3') return 'shortLoop3';
-  if (role === 'short4') return 'shortLoop4';
+  const m = /^short([3-9])$/.exec(role);
+  if (m) return `shortLoop${m[1]}` as any;
   return 'shortLoop5';
 }
 
@@ -44,22 +64,28 @@ export function roleToSlotType(role: GridSlotRole): FramingSlotType {
   if (role === 'long') return 'long';
   if (role === 'short1') return 'short';
   if (role === 'short2') return 'shortRight';
-  if (role === 'short3') return 'short3';
-  if (role === 'short4') return 'short4';
-  return 'short5';
+  return role as FramingSlotType;
 }
 
 export function roleToLabel(role: GridSlotRole): string {
   if (role === 'long') return '主视频';
-  if (role === 'short1') return '副1';
-  if (role === 'short2') return '副2';
-  if (role === 'short3') return '副3';
-  if (role === 'short4') return '副4';
-  return '副5';
+  const m = /^short([1-9])$/.exec(role);
+  return m ? `副${m[1]}` : '副视频';
 }
 
 function cycleRole(role: GridSlotRole): GridSlotRole {
-  const order: GridSlotRole[] = ['long', 'short1', 'short2', 'short3', 'short4', 'short5'];
+  const order: GridSlotRole[] = [
+    'long',
+    'short1',
+    'short2',
+    'short3',
+    'short4',
+    'short5',
+    'short6',
+    'short7',
+    'short8',
+    'short9',
+  ];
   const idx = order.indexOf(role);
   return order[(idx + 1) % order.length];
 }

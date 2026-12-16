@@ -144,6 +144,27 @@ function sanitizeSettingsPatch(raw: unknown, current: AppSettings): AppSettings 
   if (body.updateChannel === 'stable' || body.updateChannel === 'beta') {
     next.updateChannel = body.updateChannel;
   }
+  if (body.asrProvider === 'gladia' || body.asrProvider === 'external_whisper') {
+    next.asrProvider = body.asrProvider;
+  }
+  if (Array.isArray(body.gladiaApiKeys)) {
+    next.gladiaApiKeys = Array.from(
+      new Set(
+        body.gladiaApiKeys
+          .filter((k): k is string => typeof k === 'string')
+          .map((k) => k.trim())
+          .filter((k) => k.length > 0 && !/[\x00-\x1F\s]/.test(k))
+      )
+    ).slice(0, 20);
+  }
+  if (typeof body.externalWhisperPath === 'string') {
+    const trimmed = body.externalWhisperPath.trim();
+    next.externalWhisperPath = trimmed && !isUnsafePathInput(trimmed) ? trimmed : '';
+  }
+  if (typeof body.externalWhisperModelPath === 'string') {
+    const trimmed = body.externalWhisperModelPath.trim();
+    next.externalWhisperModelPath = trimmed && !isUnsafePathInput(trimmed) ? trimmed : '';
+  }
   return next;
 }
 

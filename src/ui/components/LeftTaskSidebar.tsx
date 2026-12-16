@@ -1364,8 +1364,21 @@ export const LeftTaskSidebar: React.FC = () => {
                   {title}
                 </span>
 
-                {/* 非悬停态：徽章 / 画幅 / 排版图标 */}
+                {/* 非悬停态：锁定标记 / 徽章 / 画幅 / 排版图标 */}
                 <div className="lts-row-meta">
+                  {row.locked && (
+                    <span
+                      aria-label="任务已锁定"
+                      title="任务已锁死：批量混排、图层批量、同类应用均不可修改，点击预览顶栏锁图标解锁"
+                      style={{
+                        fontSize: 10,
+                        lineHeight: 1,
+                        flexShrink: 0,
+                      }}
+                    >
+                      🔒
+                    </span>
+                  )}
                   {Array.isArray(row.customLayers) && (
                     <span
                       aria-label="图层已单独修改"

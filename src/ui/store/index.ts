@@ -13,6 +13,12 @@ import { parseTemplateFile, TextStyleTemplate } from '../../shared/templates.js'
 import { parseRangeString } from '../../shared/range.js';
 import { findRowIdsByMainVideo } from '../../shared/main-video-selection.js';
 import {
+  applySmartTitleEmoji,
+  stripTitleEmojis,
+  type TitleEmojiDensity,
+  type TitleEmojiPosition,
+} from '../../shared/title-emoji.js';
+import {
   cleanTitleFromFilename,
   ensureQuestionPunctuation,
   hasRawFilenameArtifacts,
@@ -29,7 +35,7 @@ import { executeFindReplace, FindReplaceOptions } from '../../shared/find-replac
 import { EditHistory, isMeaningfulChange } from './history.js';
 import { groupLooseFilesByDir, resolvePrimaryFolderPath } from '../../shared/media-pool.js';
 
-export const MEDIA_COLUMNS = ['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'];
+export const MEDIA_COLUMNS = ['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'];
 
 const PHONE_GROUP_ORDER_KEY = 'split-studio:phone-group-order';
 
@@ -367,6 +373,21 @@ interface AppStore {
   copyLayersToClipboard: (layers: Layer[], label?: string, sourceRowId?: string | null) => void;
   pasteClipboardLayersToRows: (rowIds: string[]) => { count: number; lastInsertedLayerId: string | null };
   clearLayerClipboard: () => void;
+  /** 批量统一修改当前批次（或勾选行）中所有邀约卡（waCard）的出现/结束时间（自动跳过已锁定任务） */
+  batchUpdateWaCardTiming: (options: {
+    start: number;
+    end: number | null;
+    rowIds?: string[];
+  }) => { updatedRows: number; updatedLayers: number; skippedLocked: number };
+  /** 批量按标题语义智能配 Emoji（支持位置/密度/圣诞模式，自动跳过已锁定任务，支持撤销） */
+  batchApplyTitleEmojis: (options: {
+    position: TitleEmojiPosition;
+    density: TitleEmojiDensity;
+    christmasMode: boolean;
+    rowIds?: string[];
+  }) => { updatedRows: number; skippedLocked: number };
+  /** 批量清除标题首尾已添加的 Emoji（自动跳过已锁定任务，支持撤销） */
+  batchStripTitleEmojis: (rowIds?: string[]) => { updatedRows: number; skippedLocked: number };
   /** 导入模板文件（图层组模板 + 文字样式），全部作为新的「我的模板」 */
   importTemplates: (json: unknown) => Promise<{ presets: number; textStyles: number; skipped: number }>;
 
@@ -617,12 +638,20 @@ export const useStore = create<AppStore>()(
       });
     },
 
-    // 画布锁定
+    // 任务硬锁定（持久化在当前任务行 row.locked 上：锁死后画布编辑、批量混排、图层批量、同类应用均不可改，直到手动解锁）
     previewLocked: false,
     togglePreviewLock: () => {
       set((state) => {
-        state.previewLocked = !state.previewLocked;
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
+        const row = tab?.rows.find((r) => r.id === state.activeRowId) || tab?.rows[0];
+        if (row) {
+          row.locked = !row.locked;
+          state.previewLocked = Boolean(row.locked);
+        } else {
+          state.previewLocked = !state.previewLocked;
+        }
       });
+      scheduleAutoSave(get().saveProjectNow);
     },
 
     // 撤销 / 重做（历史由文件末尾的 subscribe 自动记录）
@@ -872,6 +901,10 @@ export const useStore = create<AppStore>()(
             if (r.shortLoop3) paths.push(r.shortLoop3);
             if (r.shortLoop4) paths.push(r.shortLoop4);
             if (r.shortLoop5) paths.push(r.shortLoop5);
+            if (r.shortLoop6) paths.push(r.shortLoop6);
+            if (r.shortLoop7) paths.push(r.shortLoop7);
+            if (r.shortLoop8) paths.push(r.shortLoop8);
+            if (r.shortLoop9) paths.push(r.shortLoop9);
             if (r.bgm) paths.push(r.bgm);
           }
           if (paths.length > 0) {
@@ -893,14 +926,64 @@ export const useStore = create<AppStore>()(
       set((state) => {
         state.isSaving = true;
       });
-      // 单次序列化复用于本地缓存与网络请求，避免大型工程双倍 JSON.stringify 阻塞主线程
-      const serialized = JSON.stringify(project);
       try {
-        localStorage.setItem('split_studio_active_project_id', projName);
-        localStorage.setItem('split_studio_project_backup', serialized);
-      } catch {}
-      try {
-        await api.saveProject(projName, project, serialized);
+        // 大型多批次工程增量保存优化：若仅单个标签页发生变化（占日常编辑 99%），仅序列化并上传该单个标签页（~500KB vs 15MB+，提速 25 倍+）
+        const curTabIdsKey = project.tabs.map((t) => t.id).join('|');
+        let didIncremental = false;
+        if (
+          lastSavedProjSnapshot &&
+          lastSavedProjSnapshot.name === projName &&
+          lastSavedProjSnapshot.tabIdsKey === curTabIdsKey &&
+          project.tabs.length > 3
+        ) {
+          const changedIndices: number[] = [];
+          for (let i = 0; i < project.tabs.length; i++) {
+            if (project.tabs[i] !== lastSavedProjSnapshot.tabRefs[i]) {
+              changedIndices.push(i);
+            }
+          }
+          if (changedIndices.length <= 1) {
+            const targetIdx = changedIndices.length === 1 ? changedIndices[0] : Math.max(0, project.tabs.findIndex((t) => t.id === project.activeTabId));
+            const targetTab = project.tabs[targetIdx];
+            if (targetTab) {
+              const incRes = await api.saveProjectActiveTab(projName, {
+                tabId: targetTab.id,
+                tab: targetTab,
+                activeTabId: project.activeTabId,
+                defaults: project.defaults,
+                watermarks: project.watermarks,
+                outputDir: project.outputDir,
+                naming: project.naming,
+              });
+              if (incRes.ok) {
+                didIncremental = true;
+              }
+            }
+          }
+        }
+
+        if (!didIncremental) {
+          // 单次序列化复用于本地缓存与网络请求，避免大型工程双倍 JSON.stringify 阻塞主线程
+          const serialized = JSON.stringify(project);
+          try {
+            localStorage.setItem('split_studio_active_project_id', projName);
+            // 超过 2MB 的大型工程跳过写入 localStorage（避免每次都在主线程白白触发 5MB QuotaExceeded 异常导致卡顿）
+            if (serialized.length <= 2_000_000) {
+              localStorage.setItem('split_studio_project_backup', serialized);
+            }
+          } catch {}
+          await api.saveProject(projName, project, serialized);
+        } else {
+          try {
+            localStorage.setItem('split_studio_active_project_id', projName);
+          } catch {}
+        }
+
+        lastSavedProjSnapshot = {
+          name: projName,
+          tabIdsKey: curTabIdsKey,
+          tabRefs: [...project.tabs],
+        };
         hasUnsavedServerChanges = false;
         try {
           localStorage.removeItem('split_studio_unsaved_backup_for');
@@ -936,6 +1019,11 @@ export const useStore = create<AppStore>()(
         const fresh = await api.fetchProject(projectName);
         if ((get().project.name || 'default') !== projectName) return;
         hasUnsavedServerChanges = false;
+        lastSavedProjSnapshot = {
+          name: fresh.name || projectName,
+          tabIdsKey: (fresh.tabs || []).map((t) => t.id).join('|'),
+          tabRefs: [...(fresh.tabs || [])],
+        };
         set((state) => {
           state.project = fresh;
           const tabs = fresh.tabs || [];
@@ -974,6 +1062,10 @@ export const useStore = create<AppStore>()(
               row.shortLoop3,
               row.shortLoop4,
               row.shortLoop5,
+              row.shortLoop6,
+              row.shortLoop7,
+              row.shortLoop8,
+              row.shortLoop9,
             ];
             for (const vp of videoFields) {
               if (vp && !probeMap[vp]) missingPaths.add(vp);
@@ -1078,6 +1170,10 @@ export const useStore = create<AppStore>()(
           if (r.shortLoop3) paths.push(r.shortLoop3);
           if (r.shortLoop4) paths.push(r.shortLoop4);
           if (r.shortLoop5) paths.push(r.shortLoop5);
+          if (r.shortLoop6) paths.push(r.shortLoop6);
+          if (r.shortLoop7) paths.push(r.shortLoop7);
+          if (r.shortLoop8) paths.push(r.shortLoop8);
+          if (r.shortLoop9) paths.push(r.shortLoop9);
           if (r.shortIntro) paths.push(r.shortIntro);
           if (r.shortOutro) paths.push(r.shortOutro);
           if (r.bgm) paths.push(r.bgm);
@@ -1123,6 +1219,10 @@ export const useStore = create<AppStore>()(
           if (r.shortLoop3) paths.push(r.shortLoop3);
           if (r.shortLoop4) paths.push(r.shortLoop4);
           if (r.shortLoop5) paths.push(r.shortLoop5);
+          if (r.shortLoop6) paths.push(r.shortLoop6);
+          if (r.shortLoop7) paths.push(r.shortLoop7);
+          if (r.shortLoop8) paths.push(r.shortLoop8);
+          if (r.shortLoop9) paths.push(r.shortLoop9);
           if (r.shortIntro) paths.push(r.shortIntro);
           if (r.shortOutro) paths.push(r.shortOutro);
           if (r.bgm) paths.push(r.bgm);
@@ -1266,6 +1366,18 @@ export const useStore = create<AppStore>()(
             }
             if (syncFramingFromRow.short5Framing) {
               r.short5Framing = { ...syncFramingFromRow.short5Framing };
+            }
+            if (syncFramingFromRow.short6Framing) {
+              r.short6Framing = { ...syncFramingFromRow.short6Framing };
+            }
+            if (syncFramingFromRow.short7Framing) {
+              r.short7Framing = { ...syncFramingFromRow.short7Framing };
+            }
+            if (syncFramingFromRow.short8Framing) {
+              r.short8Framing = { ...syncFramingFromRow.short8Framing };
+            }
+            if (syncFramingFromRow.short9Framing) {
+              r.short9Framing = { ...syncFramingFromRow.short9Framing };
             }
           }
         }
@@ -1670,6 +1782,10 @@ export const useStore = create<AppStore>()(
           ...(activeRow.short3Framing ? { short3Framing: { ...activeRow.short3Framing } } : {}),
           ...(activeRow.short4Framing ? { short4Framing: { ...activeRow.short4Framing } } : {}),
           ...(activeRow.short5Framing ? { short5Framing: { ...activeRow.short5Framing } } : {}),
+          ...(activeRow.short6Framing ? { short6Framing: { ...activeRow.short6Framing } } : {}),
+          ...(activeRow.short7Framing ? { short7Framing: { ...activeRow.short7Framing } } : {}),
+          ...(activeRow.short8Framing ? { short8Framing: { ...activeRow.short8Framing } } : {}),
+          ...(activeRow.short9Framing ? { short9Framing: { ...activeRow.short9Framing } } : {}),
           longVolume: activeRow.longVolume,
           shortVolume: activeRow.shortVolume,
           bgmVolume: activeRow.bgmVolume,
@@ -1765,6 +1881,8 @@ export const useStore = create<AppStore>()(
         if (!tab) return;
         const row = tab.rows.find((r) => r.id === id);
         if (row) {
+          // 硬锁定保护：已锁死任务拒绝一切修改（包括批量混排、图层批量、同类应用），仅允许显式传 locked: false 解锁
+          if (row.locked && patch.locked !== false) return;
           const importRule = loadImportTitleRule(state.settings);
           // 当更换1号长视频母本素材且未显式指定 duration 时，自动重置 duration 为 null，并按导入识别规则决定是否刷新标题
           if (patch.longVideo !== undefined && patch.longVideo !== row.longVideo && patch.duration === undefined) {
@@ -1853,6 +1971,10 @@ export const useStore = create<AppStore>()(
         patch.shortLoop3,
         patch.shortLoop4,
         patch.shortLoop5,
+        patch.shortLoop6,
+        patch.shortLoop7,
+        patch.shortLoop8,
+        patch.shortLoop9,
         patch.bgm,
       ].filter(Boolean) as string[];
 
@@ -1868,6 +1990,7 @@ export const useStore = create<AppStore>()(
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (!tab) return;
         for (const row of tab.rows) {
+          if (row.locked) continue;
           for (const [key, val] of Object.entries(patch)) {
             if (val === undefined) continue;
             (row as any)[key] = val !== null && typeof val === 'object' ? JSON.parse(JSON.stringify(val)) : val;
@@ -1886,6 +2009,7 @@ export const useStore = create<AppStore>()(
         if (!tab) return;
         const importRule = loadImportTitleRule(state.settings);
         for (const row of tab.rows) {
+          if (row.locked) continue;
           if (selectedRowIds.includes(row.id)) {
             for (const [key, val] of Object.entries(patch)) {
               if (key === 'customLayers') {
@@ -1916,7 +2040,11 @@ export const useStore = create<AppStore>()(
                   key === 'shortRightFraming' ||
                   key === 'short3Framing' ||
                   key === 'short4Framing' ||
-                  key === 'short5Framing'
+                  key === 'short5Framing' ||
+                  key === 'short6Framing' ||
+                  key === 'short7Framing' ||
+                  key === 'short8Framing' ||
+                  key === 'short9Framing'
                 ) {
                   (row as any)[key] = { ...(row as any)[key], ...(val as object) };
                 } else {
@@ -2044,6 +2172,7 @@ export const useStore = create<AppStore>()(
         });
 
         for (const u of plan.updates) {
+          if (tab.rows[u.rowIndex]?.locked) continue;
           if (colKey === 'longVideo') {
             applyLongVideoReplacement(tab.rows[u.rowIndex] as Row, u.value, importRule);
           } else {
@@ -2276,9 +2405,10 @@ export const useStore = create<AppStore>()(
             ? state.selectedRowIds
             : null;
 
-        const targetRows = effectiveIds
+        const targetRows = (effectiveIds
           ? tab.rows.filter((r) => effectiveIds.includes(r.id))
-          : tab.rows;
+          : tab.rows
+        ).filter((r) => !r.locked);
 
         if (targetRows.length === 0) return;
 
@@ -2452,11 +2582,12 @@ export const useStore = create<AppStore>()(
 
         // 确定目标行
         const targetRowId = rowId || state.activeRowId || tab.rows[0]?.id;
-        const targetRows = allRows
+        const targetRows = (allRows
           ? state.selectedRowIds.length > 0
             ? tab.rows.filter((r) => state.selectedRowIds.includes(r.id))
             : tab.rows
-          : tab.rows.filter((r) => r.id === targetRowId);
+          : tab.rows.filter((r) => r.id === targetRowId)
+        ).filter((r) => !r.locked);
 
         for (const row of targetRows) {
           if (isMainSlot) {
@@ -2779,10 +2910,11 @@ export const useStore = create<AppStore>()(
         const tab =
           state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
         if (!tab) return;
+        const unlockedIdSet = new Set(tab.rows.filter((r) => !r.locked).map((r) => r.id));
         const targetRowIds =
           scope === 'selected' && state.selectedRowIds.length > 0
-            ? new Set(state.selectedRowIds)
-            : null;
+            ? new Set(state.selectedRowIds.filter((id) => unlockedIdSet.has(id)))
+            : unlockedIdSet;
 
         const res = batchReplaceOverlayMediaInRows({
           rows: tab.rows,
@@ -2808,6 +2940,7 @@ export const useStore = create<AppStore>()(
         if (!tab) return;
         const onlySelected = state.selectedRowIds.length > 0;
         for (const row of tab.rows) {
+          if (row.locked) continue;
           if (onlySelected && !state.selectedRowIds.includes(row.id)) continue;
           if (colKey.startsWith('text:')) row.texts[colKey.slice(5)] = '';
           else (row as any)[colKey] = '';
@@ -3278,6 +3411,10 @@ export const useStore = create<AppStore>()(
             row.shortLoop3,
             row.shortLoop4,
             row.shortLoop5,
+            row.shortLoop6,
+            row.shortLoop7,
+            row.shortLoop8,
+            row.shortLoop9,
             row.shortIntro,
             row.shortOutro,
             row.bgm,
@@ -3419,7 +3556,7 @@ export const useStore = create<AppStore>()(
         const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
         if (!tab) return;
         for (const row of tab.rows) {
-          if (!targetSet.has(row.id)) continue;
+          if (!targetSet.has(row.id) || row.locked) continue;
           const preset =
             state.presets.find((p) => p.id === (row.presetId || state.project.defaults.presetId)) ||
             state.presets[0];
@@ -3487,7 +3624,7 @@ export const useStore = create<AppStore>()(
           ? tab.rows.find((r) => r.id === clip.sourceRowId)
           : undefined;
         for (const row of tab.rows) {
-          if (!targetSet.has(row.id)) continue;
+          if (!targetSet.has(row.id) || row.locked) continue;
           const preset =
             state.presets.find((p) => p.id === (row.presetId || state.project.defaults.presetId)) ||
             state.presets[0];
@@ -3523,6 +3660,131 @@ export const useStore = create<AppStore>()(
       set((state) => {
         state.layerClipboard = null;
       });
+    },
+
+    batchUpdateWaCardTiming: ({ start, end, rowIds }) => {
+      const safeStart = Number.isFinite(start) ? Math.max(0, Math.round(start * 10) / 10) : 0;
+      const safeEnd =
+        end === null || end === undefined || !Number.isFinite(end)
+          ? null
+          : Math.max(safeStart + 0.1, Math.round(end * 10) / 10);
+      let updatedRows = 0;
+      let updatedLayers = 0;
+      let skippedLocked = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
+        if (!tab) return;
+        const targetSet =
+          rowIds && rowIds.length > 0
+            ? new Set(rowIds)
+            : state.selectedRowIds.length > 0
+              ? new Set(state.selectedRowIds)
+              : null;
+        for (const row of tab.rows) {
+          if (targetSet && !targetSet.has(row.id)) continue;
+          if (row.locked) {
+            skippedLocked++;
+            continue;
+          }
+          const preset =
+            state.presets.find((p) => p.id === (row.presetId || state.project.defaults.presetId)) ||
+            state.presets[0];
+          const existing = JSON.parse(
+            JSON.stringify(getRowLayers(row as any, preset?.layers))
+          ) as Layer[];
+          let rowChanged = false;
+          for (const layer of existing) {
+            if (layer.type !== 'waCard') continue;
+            layer.start = safeStart;
+            layer.end = safeEnd;
+            if ((layer as any).tailSec != null) {
+              (layer as any).tailSec = null;
+            }
+            updatedLayers++;
+            rowChanged = true;
+          }
+          if (rowChanged) {
+            row.customLayers = existing as any;
+            updatedRows++;
+          }
+        }
+      });
+      if (updatedRows > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return { updatedRows, updatedLayers, skippedLocked };
+    },
+
+    batchApplyTitleEmojis: ({ position, density, christmasMode, rowIds }) => {
+      let updatedRows = 0;
+      let skippedLocked = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
+        if (!tab) return;
+        const targetSet =
+          rowIds && rowIds.length > 0
+            ? new Set(rowIds)
+            : state.selectedRowIds.length > 0
+              ? new Set(state.selectedRowIds)
+              : null;
+        let idx = 0;
+        for (const row of tab.rows) {
+          if (targetSet && !targetSet.has(row.id)) continue;
+          if (row.locked) {
+            skippedLocked++;
+            continue;
+          }
+          const rawTitle = (row.texts?.title || '').trim();
+          if (!rawTitle) continue;
+          const nextTitle = applySmartTitleEmoji(rawTitle, {
+            position,
+            density,
+            christmasMode,
+            rowIndex: idx++,
+          });
+          if (nextTitle !== row.texts.title) {
+            row.texts = { ...(row.texts || {}), title: nextTitle };
+            updatedRows++;
+          }
+        }
+      });
+      if (updatedRows > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return { updatedRows, skippedLocked };
+    },
+
+    batchStripTitleEmojis: (rowIds) => {
+      let updatedRows = 0;
+      let skippedLocked = 0;
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId) || state.project.tabs[0];
+        if (!tab) return;
+        const targetSet =
+          rowIds && rowIds.length > 0
+            ? new Set(rowIds)
+            : state.selectedRowIds.length > 0
+              ? new Set(state.selectedRowIds)
+              : null;
+        for (const row of tab.rows) {
+          if (targetSet && !targetSet.has(row.id)) continue;
+          if (row.locked) {
+            skippedLocked++;
+            continue;
+          }
+          const rawTitle = row.texts?.title || '';
+          if (!rawTitle.trim()) continue;
+          const cleaned = stripTitleEmojis(rawTitle);
+          if (cleaned !== rawTitle) {
+            row.texts = { ...(row.texts || {}), title: cleaned };
+            updatedRows++;
+          }
+        }
+      });
+      if (updatedRows > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return { updatedRows, skippedLocked };
     },
 
     importTemplates: async (json) => {
@@ -3690,6 +3952,11 @@ export const useStore = create<AppStore>()(
 
 let gestureActive = false;
 let deferredSaveFn: (() => Promise<void>) | null = null;
+let lastSavedProjSnapshot: {
+  name: string;
+  tabIdsKey: string;
+  tabRefs: Project['tabs'];
+} | null = null;
 
 function scheduleAutoSave(saveFn: () => Promise<void>) {
   hasUnsavedServerChanges = true;
@@ -3697,7 +3964,7 @@ function scheduleAutoSave(saveFn: () => Promise<void>) {
     clearTimeout(autoSaveTimer);
     autoSaveTimer = null;
   }
-  // 鼠标按住拖拽中（如拖分界线、拖图层、拖取景框）时，暂缓执行全量 JSON 序列化与落盘，待松开鼠标后再调度
+  // 鼠标按住拖拽中（如拖分界线、拖图层、拖取景框）时，暂缓执行序列化与落盘，待松开鼠标后再调度
   if (gestureActive) {
     deferredSaveFn = saveFn;
     return;
@@ -3706,7 +3973,7 @@ function scheduleAutoSave(saveFn: () => Promise<void>) {
   autoSaveTimer = setTimeout(() => {
     autoSaveTimer = null;
     saveFn();
-  }, 400);
+  }, 1200);
 }
 
 // 页面即将关闭或刷新时，若仍有未落盘到后端的编辑改动，执行最后一次实时状态持久化保护

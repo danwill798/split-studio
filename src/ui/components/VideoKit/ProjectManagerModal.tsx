@@ -1,4 +1,5 @@
 import React, { useState, useEffect } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
 import * as api from '../../api/index.js';
 import { downloadJsonFile, readLocalJsonFile } from '../../utils/download.js';
@@ -7,10 +8,23 @@ import { createDefaultProject } from '../../../shared/defaults.js';
 import { X, FolderArchive, Check, Plus, FolderOpen, Download, Upload, Save, Trash2, RefreshCw } from 'lucide-react';
 
 export const ProjectManagerModal: React.FC = () => {
-  const { dialogs, closeDialog, project, setProject, saveProjectNow, showPrompt } = useStore();
+  const { dialogs, closeDialog, project, setProject, saveProjectNow, showPrompt } = useStore(
+    useShallow((s) => ({
+      dialogs: s.dialogs,
+      closeDialog: s.closeDialog,
+      project: s.project,
+      setProject: s.setProject,
+      saveProjectNow: s.saveProjectNow,
+      showPrompt: s.showPrompt,
+    }))
+  );
   const [projectsList, setProjectsList] = useState<Array<{ id: string; name: string; tabCount: number; rowCount: number; updatedAt: string }>>([]);
   const [projName, setProjName] = useState('');
   const [saveTip, setSaveTip] = useState(false);
+  const [showArchiveBox, setShowArchiveBox] = useState(false);
+  const [archiveSelectedIds, setArchiveSelectedIds] = useState<string[]>([]);
+  const [isArchiving, setIsArchiving] = useState(false);
+  const [archiveMsg, setArchiveMsg] = useState('');
 
   const loadProjectsList = async () => {
     try {
@@ -24,6 +38,9 @@ export const ProjectManagerModal: React.FC = () => {
   useEffect(() => {
     if (dialogs.projectManager) {
       setProjName(project.name || '');
+      setShowArchiveBox(false);
+      setArchiveSelectedIds([]);
+      setArchiveMsg('');
       loadProjectsList();
     }
   }, [dialogs.projectManager, project.name]);
@@ -127,6 +144,52 @@ export const ProjectManagerModal: React.FC = () => {
     await loadProjectsList();
     alert(`已创建并切换至新工程「${newProj.name}」！`);
     closeDialog('projectManager');
+  };
+
+  const tabsList = project.tabs || [];
+  const selectKeepRecent = (keepCount: number) => {
+    if (tabsList.length <= keepCount) {
+      setArchiveSelectedIds([]);
+      return;
+    }
+    setArchiveSelectedIds(tabsList.slice(0, tabsList.length - keepCount).map((t) => t.id));
+  };
+
+  const toggleArchiveTabId = (id: string) => {
+    setArchiveSelectedIds((prev) => {
+      if (prev.includes(id)) return prev.filter((x) => x !== id);
+      if (prev.length >= tabsList.length - 1) return prev; // 至少保留 1 个活跃批次
+      return [...prev, id];
+    });
+  };
+
+  const handleConfirmArchive = async () => {
+    if (archiveSelectedIds.length === 0) return;
+    const archiveTarget = `${(project.name || '默认工程').replace(/_归档$/, '')}_归档`;
+    if (
+      !confirm(
+        `确定将选中的 ${archiveSelectedIds.length} 个旧批次无损移入「${archiveTarget}」吗？\n（不会删除任何任务数据，随时可在工程列表里打开「${archiveTarget}」查看或复用。）`
+      )
+    ) {
+      return;
+    }
+    setIsArchiving(true);
+    setArchiveMsg('');
+    try {
+      await saveProjectNow();
+      const res = await api.archiveProjectTabs(project.name || 'default', archiveSelectedIds, archiveTarget);
+      setProject(res.project);
+      setArchiveSelectedIds([]);
+      setShowArchiveBox(false);
+      setArchiveMsg(
+        `已归档 ${res.archivedCount} 个批次（${res.archivedRows} 条任务）到「${res.archiveProjectName}」，当前主工程仅剩 ${res.remainingTabCount} 个批次，秒开提速！`
+      );
+      await loadProjectsList();
+    } catch (err) {
+      alert(`归档失败: ${(err as Error).message}`);
+    } finally {
+      setIsArchiving(false);
+    }
   };
 
   return (
@@ -238,7 +301,166 @@ export const ProjectManagerModal: React.FC = () => {
                 <Upload size={13} />
                 <span>导入本地配置文件 (.json)</span>
               </button>
+
+              {tabsList.length > 1 && (
+                <button
+                  onClick={() => {
+                    const next = !showArchiveBox;
+                    setShowArchiveBox(next);
+                    if (next && archiveSelectedIds.length === 0 && tabsList.length > 5) {
+                      selectKeepRecent(5);
+                    }
+                  }}
+                  style={{
+                    height: 30,
+                    padding: '0 10px',
+                    borderRadius: 4,
+                    background: showArchiveBox ? 'rgba(245, 158, 11, 0.25)' : 'rgba(245, 158, 11, 0.14)',
+                    border: '1px solid rgba(245, 158, 11, 0.45)',
+                    color: '#fbbf24',
+                    fontSize: 11.5,
+                    fontWeight: 700,
+                    display: 'flex',
+                    alignItems: 'center',
+                    gap: 4,
+                    cursor: 'pointer',
+                    whiteSpace: 'nowrap',
+                  }}
+                  title="把已经导出完的历史批次无损移入「xxx_归档」工程，大幅缩小主工程体积实现秒开"
+                >
+                  <FolderArchive size={13} />
+                  <span>📦 归档旧批次</span>
+                </button>
+              )}
             </div>
+
+            {archiveMsg && (
+              <div style={{ fontSize: 11.5, color: '#34d399', fontWeight: 600, marginTop: 4 }}>
+                ✅ {archiveMsg}
+              </div>
+            )}
+
+            {showArchiveBox && tabsList.length > 1 && (
+              <div
+                style={{
+                  marginTop: 6,
+                  padding: '10px 12px',
+                  borderRadius: 6,
+                  background: '#0c1020',
+                  border: '1px solid rgba(245, 158, 11, 0.35)',
+                  display: 'flex',
+                  flexDirection: 'column',
+                  gap: 8,
+                }}
+              >
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', flexWrap: 'wrap', gap: 6 }}>
+                  <span style={{ fontSize: 11.5, fontWeight: 700, color: '#fde68a' }}>
+                    选择要归档的历史批次（无损移至「{(project.name || '默认工程').replace(/_归档$/, '')}_归档」）
+                  </span>
+                  <div style={{ display: 'flex', gap: 5 }}>
+                    {tabsList.length > 5 && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => selectKeepRecent(5)}
+                        style={{ fontSize: 10.5, padding: '2px 7px', color: '#fbbf24' }}
+                      >
+                        保留最近5批
+                      </button>
+                    )}
+                    {tabsList.length > 10 && (
+                      <button
+                        type="button"
+                        className="ghost"
+                        onClick={() => selectKeepRecent(10)}
+                        style={{ fontSize: 10.5, padding: '2px 7px', color: '#38bdf8' }}
+                      >
+                        保留最近10批
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => setArchiveSelectedIds([])}
+                      style={{ fontSize: 10.5, padding: '2px 7px', color: '#94a3b8' }}
+                    >
+                      全不选
+                    </button>
+                  </div>
+                </div>
+
+                <div
+                  style={{
+                    maxHeight: 170,
+                    overflowY: 'auto',
+                    display: 'grid',
+                    gridTemplateColumns: 'repeat(2, minmax(0, 1fr))',
+                    gap: 4,
+                    paddingRight: 4,
+                  }}
+                >
+                  {tabsList.map((t, idx) => {
+                    const checked = archiveSelectedIds.includes(t.id);
+                    const isLastUnlocked = !checked && archiveSelectedIds.length >= tabsList.length - 1;
+                    return (
+                      <label
+                        key={t.id}
+                        style={{
+                          display: 'flex',
+                          alignItems: 'center',
+                          gap: 6,
+                          padding: '4px 7px',
+                          borderRadius: 4,
+                          background: checked ? 'rgba(245, 158, 11, 0.14)' : 'rgba(255,255,255,0.03)',
+                          border: checked ? '1px solid rgba(245, 158, 11, 0.45)' : '1px solid rgba(255,255,255,0.06)',
+                          fontSize: 11,
+                          color: isLastUnlocked ? '#475569' : '#e2e8f0',
+                          cursor: isLastUnlocked ? 'not-allowed' : 'pointer',
+                          overflow: 'hidden',
+                        }}
+                      >
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          disabled={isLastUnlocked}
+                          onChange={() => toggleArchiveTabId(t.id)}
+                        />
+                        <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', flex: 1 }}>
+                          #{idx + 1} {t.name}
+                        </span>
+                        <span style={{ fontSize: 10, color: '#94a3b8', flexShrink: 0 }}>
+                          {t.rows.length}条
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+                  <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                    已选 <strong style={{ color: '#fbbf24' }}>{archiveSelectedIds.length}</strong> 批归档 · 保留{' '}
+                    <strong style={{ color: '#34d399' }}>{tabsList.length - archiveSelectedIds.length}</strong> 批在主工程
+                  </span>
+                  <button
+                    type="button"
+                    disabled={archiveSelectedIds.length === 0 || isArchiving}
+                    onClick={() => void handleConfirmArchive()}
+                    style={{
+                      padding: '5px 12px',
+                      borderRadius: 5,
+                      border: 'none',
+                      background: archiveSelectedIds.length > 0 ? '#f59e0b' : '#334155',
+                      color: archiveSelectedIds.length > 0 ? '#0b0d17' : '#94a3b8',
+                      fontSize: 11.5,
+                      fontWeight: 800,
+                      cursor: archiveSelectedIds.length > 0 ? 'pointer' : 'not-allowed',
+                    }}
+                  >
+                    {isArchiving ? '正在归档...' : `确认归档 (${archiveSelectedIds.length} 批)`}
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           {/* 切换已有工程列表 */}

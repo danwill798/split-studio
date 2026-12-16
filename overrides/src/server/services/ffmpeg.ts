@@ -7,6 +7,11 @@ import { buildFfmpegArgs } from '../../shared/ffmpeg-args.js';
 import { validateBinaryPath } from '../routes/settings.js';
 import { cacheDir, getSettings, logsDir } from './storage.js';
 import { detectGpuCapabilities } from './gpu-probe.js';
+import { getOrTranscribeVideoWords } from './transcription.js';
+import {
+  buildDynamicHighlightAss,
+  remapTranscriptWordsToOutput,
+} from '../../shared/subtitles-ass.js';
 
 const activeFfmpegProcesses = new Map<string, Set<ChildProcess>>();
 
@@ -286,6 +291,42 @@ export async function renderRowWithFfmpeg(
   const isNativeCrashCode = (code: number) =>
     code === 3221225477 || code === 3221225725 || code === -1073741819 || code < 0;
 
+  let subtitleAssPath: string | null = null;
+  if (spec.dynamicSubtitles?.enabled && spec.long.path && !spec.long.info?.isImage) {
+    try {
+      const tr = await getOrTranscribeVideoWords(spec.long.path);
+      const remapped = remapTranscriptWordsToOutput(tr.transcript.words, {
+        trimStart: spec.long.trimStart ?? 0,
+        trimEnd: spec.long.trimEnd ?? null,
+        speed: spec.long.speed ?? 1,
+        delaySec: spec.long.delaySec ?? 0,
+        maxDuration: spec.duration,
+      });
+      if (remapped.length > 0) {
+        const assContent = buildDynamicHighlightAss(
+          remapped,
+          spec.dynamicSubtitles,
+          spec.width,
+          spec.height
+        );
+        subtitleAssPath = path.join(tempOutDir, `${safeBase}_${process.pid}_${Date.now()}.sub.ass`);
+        fs.writeFileSync(subtitleAssPath, assContent, 'utf-8');
+      }
+    } catch (subErr: any) {
+      console.warn(`[FFmpeg] 动态字幕生成失败，已跳过字幕继续导出: ${subErr?.message || subErr}`);
+    }
+  }
+
+  const cleanSubAssFile = () => {
+    if (subtitleAssPath && fs.existsSync(subtitleAssPath)) {
+      try {
+        fs.unlinkSync(subtitleAssPath);
+      } catch {
+        // ignore
+      }
+    }
+  };
+
   const useCudaDecode = activeEncoder === 'h264_nvenc';
   const args = buildFfmpegArgs(
     { ...spec, outputPath: partPath },
@@ -302,6 +343,7 @@ export async function renderRowWithFfmpeg(
       hwDecode: useCudaDecode,
       nvencBRef,
       maxFileSizeMB: options.maxFileSizeMB,
+      subtitleAssPath,
     }
   );
 
@@ -342,6 +384,7 @@ export async function renderRowWithFfmpeg(
           hwDecode: false,
           nvencBRef: false,
           maxFileSizeMB: options.maxFileSizeMB,
+      subtitleAssPath,
         }
       );
       result = await runFfmpegProcess(
@@ -374,6 +417,7 @@ export async function renderRowWithFfmpeg(
           filterThreads: Math.max(1, Math.min(4, filterThreads || 2)),
           hwDecode: false,
           maxFileSizeMB: options.maxFileSizeMB,
+      subtitleAssPath,
         }
       );
 
@@ -403,6 +447,7 @@ export async function renderRowWithFfmpeg(
               filterThreads: 1,
               hwDecode: false,
               maxFileSizeMB: options.maxFileSizeMB,
+      subtitleAssPath,
             }
           );
           result = await runFfmpegProcess(
@@ -524,14 +569,16 @@ export async function renderRowWithFfmpeg(
 
     if (fs.existsSync(partPath)) {
       if (fs.existsSync(spec.outputPath)) {
-        fs.unlinkSync(spec.outputPath);
+        try {
+          await fs.promises.unlink(spec.outputPath);
+        } catch {}
       }
       try {
-        fs.renameSync(partPath, spec.outputPath);
+        await fs.promises.rename(partPath, spec.outputPath);
       } catch {
-        fs.copyFileSync(partPath, spec.outputPath);
+        await fs.promises.copyFile(partPath, spec.outputPath);
         try {
-          fs.unlinkSync(partPath);
+          await fs.promises.unlink(partPath);
         } catch {
           // ignore
         }
@@ -549,6 +596,7 @@ export async function renderRowWithFfmpeg(
       elapsedMs,
     };
   } finally {
+    cleanSubAssFile();
     if (fs.existsSync(partPath)) {
       try {
         fs.unlinkSync(partPath);

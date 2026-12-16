@@ -1,4 +1,5 @@
 import React, { useState, useMemo, useEffect, useRef, useCallback } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../../store/index.js';
 import {
   Preset,
@@ -63,6 +64,8 @@ import {
   detectRowLayoutChoiceId,
   findAutoSelectPresetIdsForLayouts,
   getRowEffectiveRatio,
+  PRESET_SPLIT_COUNT_FILTERS,
+  getPresetSplitBucket,
   PresetPreviewSpec,
   resolvePresetLayoutBinding,
   resolvePresetPreviewSpec,
@@ -73,6 +76,7 @@ import {
   BatchPresetGridCards,
   BatchPresetHoverPreview,
 } from './BatchPresetGalleryPicker.js';
+import { MainVideoRatioPanel } from './MainVideoRatioPanel.js';
 import {
   SubVideoSlotKey,
   ALL_SUB_SLOTS,
@@ -134,7 +138,27 @@ export const MultiPresetAssignModal: React.FC = () => {
     clearTabSubVideoPools,
     probePaths,
     saveProjectNow,
-  } = useStore();
+  } = useStore(
+    useShallow((s) => ({
+      dialogs: s.dialogs,
+      closeDialog: s.closeDialog,
+      presets: s.presets,
+      customGridPresets: s.customGridPresets,
+      phoneGroups: s.phoneGroups,
+      savePhoneGroup: s.savePhoneGroup,
+      deletePhoneGroup: s.deletePhoneGroup,
+      reorderPhoneGroups: s.reorderPhoneGroups,
+      reloadPhoneGroups: s.reloadPhoneGroups,
+      project: s.project,
+      activeTabId: s.activeTabId,
+      selectedRowIds: s.selectedRowIds,
+      updateRow: s.updateRow,
+      setTabRandomAssignConfig: s.setTabRandomAssignConfig,
+      clearTabSubVideoPools: s.clearTabSubVideoPools,
+      probePaths: s.probePaths,
+      saveProjectNow: s.saveProjectNow,
+    }))
+  );
 
   const currentTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
   const rows = currentTab?.rows || [];
@@ -255,6 +279,12 @@ export const MultiPresetAssignModal: React.FC = () => {
   const [mainVideoMode, setMainVideoMode] = useState<'shared' | 'shuffle_existing' | 'dedicated'>(
     savedCfg?.mainVideoMode || 'shared'
   );
+  const [mainVideoRatioMode, setMainVideoRatioMode] = useState<'file' | 'folder'>(
+    savedCfg?.mainVideoRatioMode || 'file'
+  );
+  const [mainVideoRatios, setMainVideoRatios] = useState<Record<string, number>>(
+    savedCfg?.mainVideoRatios || {}
+  );
   const [mainVideoFiles, setMainVideoFiles] = useState<string[]>(() => {
     if (savedCfg?.mainVideoFiles && savedCfg.mainVideoFiles.length > 0) {
       return savedCfg.mainVideoFiles;
@@ -330,6 +360,10 @@ export const MultiPresetAssignModal: React.FC = () => {
       shortLoop3: [],
       shortLoop4: [],
       shortLoop5: [],
+      shortLoop6: [],
+      shortLoop7: [],
+      shortLoop8: [],
+      shortLoop9: [],
     };
     if (savedCfg?.slotFiles) {
       for (const k of ALL_SUB_SLOTS) {
@@ -349,6 +383,10 @@ export const MultiPresetAssignModal: React.FC = () => {
       shortLoop3: [],
       shortLoop4: [],
       shortLoop5: [],
+      shortLoop6: [],
+      shortLoop7: [],
+      shortLoop8: [],
+      shortLoop9: [],
     };
     if (savedCfg?.slotFolders) {
       for (const k of ALL_SUB_SLOTS) {
@@ -397,7 +435,7 @@ export const MultiPresetAssignModal: React.FC = () => {
   const hintDirs = useMemo(() => {
     const dirs = new Set<string>();
     for (const r of rows) {
-      for (const k of ['longVideo', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'] as const) {
+      for (const k of ['longVideo', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'] as const) {
         const v = (r as any)[k];
         if (v && typeof v === 'string' && v.trim()) {
           dirs.add(v.trim());
@@ -428,6 +466,7 @@ export const MultiPresetAssignModal: React.FC = () => {
   const [presetKeyword, setPresetKeyword] = useState('');
   const [presetCategoryFilter, setPresetCategoryFilter] = useState<string>('all');
   const [presetLayoutFilter, setPresetLayoutFilter] = useState<string>('all');
+  const [presetRatioFilter, setPresetRatioFilter] = useState<'all' | '9:16' | '1:1' | '4:5' | '16:9'>('all');
   const [presetViewMode, setPresetViewMode] = useState<'gallery' | 'list'>(() => {
     try {
       const saved = window.localStorage.getItem('split-studio.batchPresetViewMode');
@@ -507,25 +546,27 @@ export const MultiPresetAssignModal: React.FC = () => {
         }
       }
 
+      const spec = presetPreviewSpecById.get(p.id);
+      if (presetRatioFilter !== 'all') {
+        const effRatio = spec?.canvasRatio || '9:16';
+        if (effRatio !== presetRatioFilter) return false;
+      }
+
       const pTag = getPresetLayoutTag(p);
+      const pBucket = getPresetSplitBucket(p, spec);
       if (presetLayoutFilter === 'auto_match') {
         if (!selectedLayoutTags.has(pTag) && pTag !== 'all') {
           return false;
         }
       } else if (presetLayoutFilter !== 'all') {
-        const hasExplicitOtherLayout = tokens.some((t) =>
-          Object.values(PRESET_LAYOUT_TAGS).some(
-            (meta) => meta.id !== presetLayoutFilter && (meta.short.includes(t) || meta.label.toLowerCase().includes(t))
-          )
-        );
-        if (!hasExplicitOtherLayout && pTag !== presetLayoutFilter) {
+        if (pBucket !== presetLayoutFilter) {
           return false;
         }
       }
 
       return true;
     });
-  }, [presets, presetKeyword, presetCategoryFilter, presetLayoutFilter, selectedLayoutTags, presetCategories]);
+  }, [presets, presetKeyword, presetCategoryFilter, presetLayoutFilter, presetRatioFilter, presetPreviewSpecById, selectedLayoutTags, presetCategories]);
 
   const [selectedPresetIds, setSelectedPresetIds] = useState<string[]>(
     savedCfg?.selectedPresetIds || []
@@ -706,6 +747,8 @@ export const MultiPresetAssignModal: React.FC = () => {
     }
     setMainVideoFiles(mFiles);
     setMainMountedFolders(mFolders);
+    setMainVideoRatioMode(cfg?.mainVideoRatioMode || 'file');
+    setMainVideoRatios(cfg?.mainVideoRatios || {});
 
     if (cfg?.selectedPresetIds && cfg.selectedPresetIds.length > 0) {
       setSelectedPresetIds(cfg.selectedPresetIds);
@@ -752,6 +795,10 @@ export const MultiPresetAssignModal: React.FC = () => {
       shortLoop3: [],
       shortLoop4: [],
       shortLoop5: [],
+      shortLoop6: [],
+      shortLoop7: [],
+      shortLoop8: [],
+      shortLoop9: [],
     };
     const sFolders: Record<SubVideoSlotKey, api.ScannedFolderGroup[]> = {
       shortLoop: [],
@@ -759,6 +806,10 @@ export const MultiPresetAssignModal: React.FC = () => {
       shortLoop3: [],
       shortLoop4: [],
       shortLoop5: [],
+      shortLoop6: [],
+      shortLoop7: [],
+      shortLoop8: [],
+      shortLoop9: [],
     };
     for (const k of ALL_SUB_SLOTS) {
       if (cfg?.slotFiles?.[k]?.length) {
@@ -808,12 +859,13 @@ export const MultiPresetAssignModal: React.FC = () => {
     }
   }, [dialogs.multiPresetAssign, activeTabId, presets]);
 
-  // 目标任务行
+  // 目标任务行（自动跳过已手动锁死的任务 row.locked）
   const targetRows = useMemo(() => {
-    if (scope === 'selected' && selectedRowIds.length > 0) {
-      return rows.filter((r) => selectedRowIds.includes(r.id));
-    }
-    return rows;
+    const base =
+      scope === 'selected' && selectedRowIds.length > 0
+        ? rows.filter((r) => selectedRowIds.includes(r.id))
+        : rows;
+    return base.filter((r) => !r.locked);
   }, [scope, rows, selectedRowIds]);
 
   const selectedPresetObjs = useMemo(() => {
@@ -1340,6 +1392,10 @@ export const MultiPresetAssignModal: React.FC = () => {
       shortLoop3: [],
       shortLoop4: [],
       shortLoop5: [],
+      shortLoop6: [],
+      shortLoop7: [],
+      shortLoop8: [],
+      shortLoop9: [],
     });
     setSlotFolders({
       shortLoop: [],
@@ -1347,6 +1403,10 @@ export const MultiPresetAssignModal: React.FC = () => {
       shortLoop3: [],
       shortLoop4: [],
       shortLoop5: [],
+      shortLoop6: [],
+      shortLoop7: [],
+      shortLoop8: [],
+      shortLoop9: [],
     });
     setEnableSubVideo(false);
     clearTabSubVideoPools(activeTabId);
@@ -1735,6 +1795,10 @@ export const MultiPresetAssignModal: React.FC = () => {
         shortLoop3: r.shortLoop3,
         shortLoop4: r.shortLoop4,
         shortLoop5: r.shortLoop5,
+        shortLoop6: r.shortLoop6,
+        shortLoop7: r.shortLoop7,
+        shortLoop8: r.shortLoop8,
+        shortLoop9: r.shortLoop9,
       };
     });
 
@@ -1792,6 +1856,9 @@ export const MultiPresetAssignModal: React.FC = () => {
             includeMainVideo,
             mainVideoMode: effectiveMainMode,
             mainVideoPool: poolMainFiles,
+            mainVideoRatioMode,
+            mainVideoRatios,
+            mainMountedFolders,
             sameGenderPairing,
             mediaGenderMap,
           }
@@ -1863,6 +1930,10 @@ export const MultiPresetAssignModal: React.FC = () => {
           { pathKey: 'shortLoop3', startKey: 'shortLoop3Start', endKey: 'shortLoop3End' },
           { pathKey: 'shortLoop4', startKey: 'shortLoop4Start', endKey: 'shortLoop4End' },
           { pathKey: 'shortLoop5', startKey: 'shortLoop5Start', endKey: 'shortLoop5End' },
+          { pathKey: 'shortLoop6', startKey: 'shortLoop6Start', endKey: 'shortLoop6End' },
+          { pathKey: 'shortLoop7', startKey: 'shortLoop7Start', endKey: 'shortLoop7End' },
+          { pathKey: 'shortLoop8', startKey: 'shortLoop8Start', endKey: 'shortLoop8End' },
+          { pathKey: 'shortLoop9', startKey: 'shortLoop9Start', endKey: 'shortLoop9End' },
         ];
         if (batchTrimMode === 'none') {
           for (const s of trimSlots) {
@@ -3323,6 +3394,52 @@ export const MultiPresetAssignModal: React.FC = () => {
                       )}
                     </div>
                   </div>
+
+                  {/* 方案 C：主视频按比例 (%) 精准分配面板（默认折叠，支持单视频 & 文件夹配比） */}
+                  <MainVideoRatioPanel
+                    files={
+                      mainVideoMode === 'shuffle_existing'
+                        ? Array.from(
+                            new Set(
+                              targetRows
+                                .map((r) => r.longVideo?.trim() || '')
+                                .filter(Boolean)
+                            )
+                          )
+                        : mainVideoFiles.length > 0
+                          ? mainVideoFiles
+                          : subVideoFiles
+                    }
+                    folders={
+                      mainVideoMode === 'shuffle_existing'
+                        ? []
+                        : mainVideoFiles.length > 0
+                          ? mainMountedFolders
+                          : []
+                    }
+                    totalRows={targetRows.length}
+                    ratioMode={mainVideoRatioMode}
+                    ratios={mainVideoRatios}
+                    onChangeMode={(nextMode) => {
+                      setMainVideoRatioMode(nextMode);
+                      setMainVideoRatios({});
+                      syncToTab({ mainVideoRatioMode: nextMode, mainVideoRatios: {} });
+                    }}
+                    onChangeRatios={(nextRatios) => {
+                      setMainVideoRatios(nextRatios);
+                      if (!includeMainVideo && Object.keys(nextRatios).length > 0) {
+                        setIncludeMainVideo(true);
+                        if (!enableSubVideo) setEnableSubVideo(true);
+                        syncToTab({
+                          mainVideoRatios: nextRatios,
+                          includeMainVideo: true,
+                          enableSubVideo: true,
+                        });
+                      } else {
+                        syncToTab({ mainVideoRatios: nextRatios });
+                      }
+                    }}
+                  />
                 </div>
 
                 {/* 顶栏：统一混排池 vs 按槽位分路径独立池 切换 */}
@@ -3767,6 +3884,44 @@ export const MultiPresetAssignModal: React.FC = () => {
                         )}
                       </div>
                     </div>
+
+                    {/* 方案 C（按槽位分路径视图同步常驻）：主视频按比例 (%) 精准分配面板 */}
+                    <MainVideoRatioPanel
+                      files={
+                        mainVideoMode === 'shuffle_existing'
+                          ? Array.from(
+                              new Set(
+                                targetRows
+                                  .map((r) => r.longVideo?.trim() || '')
+                                  .filter(Boolean)
+                              )
+                            )
+                          : mainVideoFiles
+                      }
+                      folders={mainVideoMode === 'shuffle_existing' ? [] : mainMountedFolders}
+                      totalRows={targetRows.length}
+                      ratioMode={mainVideoRatioMode}
+                      ratios={mainVideoRatios}
+                      onChangeMode={(nextMode) => {
+                        setMainVideoRatioMode(nextMode);
+                        setMainVideoRatios({});
+                        syncToTab({ mainVideoRatioMode: nextMode, mainVideoRatios: {} });
+                      }}
+                      onChangeRatios={(nextRatios) => {
+                        setMainVideoRatios(nextRatios);
+                        if (!includeMainVideo && Object.keys(nextRatios).length > 0) {
+                          setIncludeMainVideo(true);
+                          if (!enableSubVideo) setEnableSubVideo(true);
+                          syncToTab({
+                            mainVideoRatios: nextRatios,
+                            includeMainVideo: true,
+                            enableSubVideo: true,
+                          });
+                        } else {
+                          syncToTab({ mainVideoRatios: nextRatios });
+                        }
+                      }}
+                    />
 
                     {ALL_SUB_SLOTS.map((slotKey, idx) => {
                       const filesForSlot = slotFiles[slotKey] || [];
@@ -4651,9 +4806,33 @@ export const MultiPresetAssignModal: React.FC = () => {
                     </select>
                   </div>
 
-                  {/* 适用布局联动与标签筛选 */}
+                  {/* 画布比例 + 按分块数简化筛选 */}
                   <div style={{ display: 'flex', alignItems: 'center', gap: 4, flexWrap: 'wrap', marginTop: -2 }}>
-                    <span style={{ fontSize: 10, color: '#94a3b8', marginRight: 2 }}>布局:</span>
+                    <span style={{ fontSize: 10, color: '#94a3b8', marginRight: 2 }}>画幅:</span>
+                    {(['all', '9:16', '1:1', '4:5', '16:9'] as const).map((r) => {
+                      const active = presetRatioFilter === r;
+                      return (
+                        <button
+                          key={r}
+                          type="button"
+                          onClick={() => setPresetRatioFilter(active && r !== 'all' ? 'all' : r)}
+                          style={{
+                            padding: '1px 6px',
+                            fontSize: 9.5,
+                            fontWeight: active ? 700 : 500,
+                            borderRadius: 3,
+                            border: active ? '1px solid rgba(245,158,11,0.6)' : '1px solid rgba(255,255,255,0.06)',
+                            background: active ? 'rgba(245,158,11,0.22)' : 'rgba(255,255,255,0.03)',
+                            color: active ? '#fde68a' : '#94a3b8',
+                            cursor: 'pointer',
+                          }}
+                        >
+                          {r === 'all' ? '全部画幅' : r}
+                        </button>
+                      );
+                    })}
+                    <span style={{ fontSize: 10, color: '#475569', margin: '0 2px' }}>|</span>
+                    <span style={{ fontSize: 10, color: '#94a3b8', marginRight: 2 }}>分屏:</span>
                     <button
                       type="button"
                       onClick={() => setPresetLayoutFilter('all')}
@@ -4667,7 +4846,7 @@ export const MultiPresetAssignModal: React.FC = () => {
                         cursor: 'pointer',
                       }}
                     >
-                      全部布局
+                      全部
                     </button>
                     {selectedLayoutTags.size > 0 && (
                       <button
@@ -4683,29 +4862,30 @@ export const MultiPresetAssignModal: React.FC = () => {
                           cursor: 'pointer',
                           fontWeight: 600,
                         }}
-                        title="只筛选出与上方已勾选画面布局（如五格/双分屏等）兼容的预设"
+                        title="只筛选出与上方已勾选画面布局兼容的预设"
                       >
-                        ⚡ 仅匹配上方勾选布局 ({selectedLayoutTags.size})
+                        ⚡ 匹配勾选 ({selectedLayoutTags.size})
                       </button>
                     )}
-                    {Object.values(PRESET_LAYOUT_TAGS).map((tagMeta) => {
-                      const isTagActive = presetLayoutFilter === tagMeta.id;
+                    {PRESET_SPLIT_COUNT_FILTERS.map((meta) => {
+                      const isTagActive = presetLayoutFilter === meta.id;
                       return (
                         <button
-                          key={tagMeta.id}
+                          key={meta.id}
                           type="button"
-                          onClick={() => setPresetLayoutFilter(isTagActive ? 'all' : tagMeta.id)}
+                          onClick={() => setPresetLayoutFilter(isTagActive ? 'all' : meta.id)}
                           style={{
                             padding: '1px 6px',
                             fontSize: 9.5,
+                            fontWeight: isTagActive ? 700 : 500,
                             borderRadius: 3,
-                            border: isTagActive ? `1px solid ${tagMeta.badgeColor}` : '1px solid rgba(255,255,255,0.06)',
-                            background: isTagActive ? tagMeta.badgeBg : 'rgba(255,255,255,0.03)',
-                            color: isTagActive ? tagMeta.badgeColor : '#94a3b8',
+                            border: isTagActive ? `1px solid ${meta.color}` : '1px solid rgba(255,255,255,0.06)',
+                            background: isTagActive ? meta.bg : 'rgba(255,255,255,0.03)',
+                            color: isTagActive ? meta.color : '#94a3b8',
                             cursor: 'pointer',
                           }}
                         >
-                          <span>{tagMeta.icon}</span> <span>{tagMeta.short}</span>
+                          {meta.label}
                         </button>
                       );
                     })}
@@ -6054,10 +6234,13 @@ export const MultiPresetAssignModal: React.FC = () => {
         presetCategories={presetCategories}
         presetLayoutFilter={presetLayoutFilter}
         setPresetLayoutFilter={setPresetLayoutFilter}
+        presetRatioFilter={presetRatioFilter}
+        setPresetRatioFilter={setPresetRatioFilter}
         selectedLayoutTags={selectedLayoutTags}
         reviewTime={presetPreviewTime}
         onSeekTime={setPresetPreviewTime}
         onTogglePreset={handleTogglePreset}
+        onSetSelectedPresetIds={setSelectedPresetIds}
         onSelectAllFiltered={() => {
           const idsToAdd = filteredPresets.map((p) => p.id);
           setSelectedPresetIds((prev) => Array.from(new Set([...prev, ...idsToAdd])));

@@ -740,24 +740,15 @@ export function resolveRow(
         let trimStart = row.shortLoopStart ?? defaults.shortLoopStart ?? null;
         let trimEnd = row.shortLoopEnd ?? defaults.shortLoopEnd ?? null;
 
-        if (cell.role === 'short3') {
-          cellPath = row.shortLoop3 || '';
-          rawFraming = row.short3Framing || row.shortFraming;
-          rawVol = row.short3Volume ?? row.shortVolume;
-          trimStart = row.shortLoop3Start ?? defaults.shortLoopStart ?? null;
-          trimEnd = row.shortLoop3End ?? defaults.shortLoopEnd ?? null;
-        } else if (cell.role === 'short4') {
-          cellPath = row.shortLoop4 || '';
-          rawFraming = row.short4Framing || row.shortFraming;
-          rawVol = row.short4Volume ?? row.shortVolume;
-          trimStart = row.shortLoop4Start ?? defaults.shortLoopStart ?? null;
-          trimEnd = row.shortLoop4End ?? defaults.shortLoopEnd ?? null;
-        } else if (cell.role === 'short5') {
-          cellPath = row.shortLoop5 || '';
-          rawFraming = row.short5Framing || row.shortFraming;
-          rawVol = row.short5Volume ?? row.shortVolume;
-          trimStart = row.shortLoop5Start ?? defaults.shortLoopStart ?? null;
-          trimEnd = row.shortLoop5End ?? defaults.shortLoopEnd ?? null;
+        const mExtra = /^short([3-9])$/.exec(cell.role);
+        if (mExtra) {
+          const n = mExtra[1];
+          const rAny = row as any;
+          cellPath = rAny[`shortLoop${n}`] || '';
+          rawFraming = rAny[`short${n}Framing`] || row.shortFraming;
+          rawVol = rAny[`short${n}Volume`] ?? row.shortVolume;
+          trimStart = rAny[`shortLoop${n}Start`] ?? defaults.shortLoopStart ?? null;
+          trimEnd = rAny[`shortLoop${n}End`] ?? defaults.shortLoopEnd ?? null;
         } else if (cell.role === 'short2') {
           cellPath = row.shortLoopRight || '';
           rawFraming = row.shortRightFraming || row.shortFraming;
@@ -834,11 +825,17 @@ export function resolveRow(
   const layersSource = getRowLayers(row, preset.layers);
   for (const layer of layersSource) {
     if (!layer.enabled) continue;
-    const start = Math.max(0, layer.start);
+    const hasTail = typeof layer.tailSec === 'number' && Number.isFinite(layer.tailSec) && layer.tailSec > 0;
+    const start = hasTail
+      ? Math.max(0, Number((duration - layer.tailSec!).toFixed(3)))
+      : Math.max(0, layer.start);
     if (start >= duration) continue;
 
-    const end =
-      layer.end === null ? duration : Math.min(duration, Math.max(start, layer.end));
+    const end = hasTail
+      ? duration
+      : layer.end === null
+      ? duration
+      : Math.min(duration, Math.max(start, layer.end));
 
     let textVal = '';
     if (layer.type === 'waCard') {
@@ -1046,6 +1043,7 @@ export function resolveRow(
     stageFx,
     splitFeather,
     bgm: bgmSpec,
+    dynamicSubtitles: row.dynamicSubtitles ?? defaults.dynamicSubtitles ?? null,
     layers: resolvedLayers,
     outputPath,
     warnings,

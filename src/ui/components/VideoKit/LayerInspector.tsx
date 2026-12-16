@@ -195,8 +195,11 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
                 anchorOffsetY: 0,
               });
             } else {
+              const resolvedY = Math.round(halfH + posCenterY - currentBoxH / 2);
               handleUpdateSelected({
+                y: resolvedY,
                 anchor: 'canvas',
+                anchorBias: undefined,
                 anchorOffsetY: undefined,
               });
             }

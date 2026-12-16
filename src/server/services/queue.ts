@@ -780,6 +780,10 @@ export class RenderQueue extends EventEmitter {
         item.row.shortLoop3,
         item.row.shortLoop4,
         item.row.shortLoop5,
+        item.row.shortLoop6,
+        item.row.shortLoop7,
+        item.row.shortLoop8,
+        item.row.shortLoop9,
       ]) {
         if (optSubPath && isUnsafePathInput(optSubPath)) {
           item.status = 'failed';
@@ -800,6 +804,10 @@ export class RenderQueue extends EventEmitter {
         item.row.shortLoop3,
         item.row.shortLoop4,
         item.row.shortLoop5,
+        item.row.shortLoop6,
+        item.row.shortLoop7,
+        item.row.shortLoop8,
+        item.row.shortLoop9,
         item.row.bgm,
       ].filter(Boolean) as string[];
 

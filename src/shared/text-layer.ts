@@ -30,6 +30,8 @@ export interface NormalizedTextLayer {
   minSize: number;
   /** 0 = 不限行数（仅 overflow=shrink 时参与计算） */
   maxLines: number;
+  /** 智能行数（方案 C：≤10词优先2行，≥11词或字号被压低<75%自动放宽到3行，超长兜底4行） */
+  smartLines: boolean;
   box: {
     enabled: boolean;
     color: string;
@@ -206,6 +208,7 @@ export function normalizeTextLayer(layer: TextCardLayer): NormalizedTextLayer {
     overflow,
     minSize: clamp(num(f.minSize, 12), 1, size),
     maxLines: Math.max(0, Math.round(num(layer.maxLines, 0))),
+    smartLines: Boolean(layer.smartLines),
     box: {
       enabled: boxEnabled,
       color: layer.bgColor || '#000000',
@@ -264,9 +267,38 @@ export function normalizeTextLayer(layer: TextCardLayer): NormalizedTextLayer {
   };
 }
 
+/** 统计标题有效词数（英文按空格分词，中文按约 2 字 = 1 英文词折算，自动剔除富文本标签与 Emoji） */
+export function countTitleWords(rawText: string): number {
+  const cleaned = String(rawText || '')
+    .replace(/\[\/?(?:color|b|i|u|size|bg|icon)(?:=[^\]]*)?\]/gi, ' ')
+    .replace(/[\p{Extended_Pictographic}\u2600-\u27BF\uFE0F\u200D]/gu, ' ')
+    .trim();
+  if (!cleaned) return 0;
+  const cjkMatches = cleaned.match(/[\u4e00-\u9fff]/g) || [];
+  const latinPart = cleaned.replace(/[\u4e00-\u9fff]/g, ' ').trim();
+  const latinWords = latinPart ? latinPart.split(/\s+/).filter(Boolean).length : 0;
+  return latinWords + Math.ceil(cjkMatches.length / 2);
+}
+
+/** 根据标题词数计算智能自缩的起始最大行数（≤10词→2行，11~16词→3行，≥17词→4行） */
+export function computeSmartBaseMaxLines(rawText: string): number {
+  const words = countTitleWords(rawText);
+  if (words <= 10) return 2;
+  if (words <= 16) return 3;
+  return 4;
+}
+
 /** 渐变 → CSS */
-export function gradientToCss(g: GradientFill): string {
-  const stops = g.colors.join(', ');
+export function gradientToCss(g: GradientFill | null | undefined): string {
+  if (!g) return 'none';
+  const rawColors = Array.isArray(g.colors)
+    ? g.colors
+    : Array.isArray((g as any).stops)
+    ? (g as any).stops.map((s: any) => s?.color).filter(Boolean)
+    : [];
+  if (rawColors.length === 0) return 'none';
+  if (rawColors.length === 1) return rawColors[0];
+  const stops = rawColors.join(', ');
   return g.type === 'radial'
     ? `radial-gradient(circle at center, ${stops})`
     : `linear-gradient(${num(g.angle, 90)}deg, ${stops})`;

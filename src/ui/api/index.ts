@@ -62,6 +62,14 @@ export interface AppSettings {
   mcpServerName?: string;
   /** 更新通道：stable=正式版 | beta=测试版 */
   updateChannel?: UpdateChannel;
+  /** 语音字幕识别引擎：gladia | external_whisper */
+  asrProvider?: 'gladia' | 'external_whisper';
+  /** Gladia API Keys（多 Key 轮询） */
+  gladiaApiKeys?: string[];
+  /** 外部本地 Whisper 可执行文件路径（不内置） */
+  externalWhisperPath?: string;
+  /** 外部本地 Whisper 模型文件路径 */
+  externalWhisperModelPath?: string;
   outputDir: string;
   mediaRoots: string[];
 }
@@ -251,6 +259,57 @@ export async function saveProject(name: string, project: Project, preSerializedB
     const err = await res.json().catch(() => null);
     throw new Error(err?.message || err?.error || `HTTP ${res.status}`);
   }
+}
+
+export async function saveProjectActiveTab(
+  name: string,
+  payload: {
+    tabId: string;
+    tab: Project['tabs'][number];
+    activeTabId?: string;
+    defaults?: Project['defaults'];
+    watermarks?: Project['watermarks'];
+    outputDir?: string;
+    naming?: Project['naming'];
+  }
+): Promise<{ ok: boolean; fallbackFull?: boolean }> {
+  const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(name)}/tab`, {
+    method: 'PATCH',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(payload),
+  });
+  if (res.status === 404 || res.status === 409) {
+    return { ok: false, fallbackFull: true };
+  }
+  if (!res.ok) {
+    const err = await res.json().catch(() => null);
+    throw new Error(err?.message || err?.error || `HTTP ${res.status}`);
+  }
+  return { ok: true };
+}
+
+export async function archiveProjectTabs(
+  name: string,
+  tabIds: string[],
+  archiveName?: string
+): Promise<{
+  ok: boolean;
+  archivedCount: number;
+  archivedRows: number;
+  archiveProjectName: string;
+  remainingTabCount: number;
+  project: Project;
+}> {
+  const res = await fetch(`${API_BASE}/api/projects/${encodeURIComponent(name)}/archive-tabs`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ tabIds, archiveName }),
+  });
+  const json = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error || `HTTP ${res.status}`);
+  }
+  return json;
 }
 
 export async function fetchPresets(): Promise<Preset[]> {
@@ -472,7 +531,11 @@ export function fileKindForColumn(colKey: string): FileKind {
     colKey === 'shortLoopRight' ||
     colKey === 'shortLoop3' ||
     colKey === 'shortLoop4' ||
-    colKey === 'shortLoop5'
+    colKey === 'shortLoop5' ||
+    colKey === 'shortLoop6' ||
+    colKey === 'shortLoop7' ||
+    colKey === 'shortLoop8' ||
+    colKey === 'shortLoop9'
   ) {
     return 'video';
   }
@@ -1185,4 +1248,51 @@ export async function saveMediaGenderEntries(
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   const json = await res.json();
   return json.entries || {};
+}
+
+export interface SubtitleTranscriptResponse {
+  ok: boolean;
+  cached?: boolean;
+  provider?: string;
+  words: Array<{ word: string; start: number; end: number }>;
+  error?: string;
+}
+
+export async function fetchCachedSubtitles(
+  videoPath: string
+): Promise<SubtitleTranscriptResponse> {
+  const res = await fetch(
+    `${API_BASE}/api/subtitles/cache?path=${encodeURIComponent(videoPath)}`
+  );
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  return res.json();
+}
+
+export async function transcribeVideoSubtitles(
+  videoPath: string,
+  opts?: { force?: boolean }
+): Promise<SubtitleTranscriptResponse> {
+  const res = await fetch(`${API_BASE}/api/subtitles/transcribe`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ path: videoPath, force: Boolean(opts?.force) }),
+  });
+  const json = await res.json().catch(() => ({ ok: false, error: `HTTP ${res.status}` }));
+  if (!res.ok || !json.ok) {
+    throw new Error(json.error || `HTTP ${res.status}`);
+  }
+  return json;
+}
+
+export async function testGladiaApiKey(apiKey: string): Promise<{
+  ok: boolean;
+  latencyMs?: number;
+  error?: string;
+}> {
+  const res = await fetch(`${API_BASE}/api/subtitles/test-gladia`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ apiKey }),
+  });
+  return res.json();
 }

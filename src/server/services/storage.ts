@@ -100,6 +100,10 @@ export interface AppSettings {
   mcpEnabled?: boolean;
   mcpServerName?: string;
   updateChannel?: UpdateChannel;
+  asrProvider?: 'gladia' | 'external_whisper';
+  gladiaApiKeys?: string[];
+  externalWhisperPath?: string;
+  externalWhisperModelPath?: string;
 }
 
 export function isTargetDriveAvailable(targetDir: string): boolean {
@@ -158,6 +162,10 @@ function getDefaultSettings(): AppSettings {
     mcpEnabled: false,
     mcpServerName: 'split-studio',
     updateChannel: 'stable',
+    asrProvider: 'gladia',
+    gladiaApiKeys: [],
+    externalWhisperPath: '',
+    externalWhisperModelPath: '',
   };
 }
 
@@ -207,6 +215,18 @@ export function getSettings(): AppSettings {
     }
     if (!merged.encoder) {
       merged.encoder = 'auto';
+      healed = true;
+    }
+    if (!Array.isArray(merged.gladiaApiKeys)) {
+      merged.gladiaApiKeys = [];
+      healed = true;
+    }
+    if (isDevHardcodedPath(merged.externalWhisperPath)) {
+      merged.externalWhisperPath = '';
+      healed = true;
+    }
+    if (isDevHardcodedPath(merged.externalWhisperModelPath)) {
+      merged.externalWhisperModelPath = '';
       healed = true;
     }
 

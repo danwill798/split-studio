@@ -62,6 +62,10 @@ const COLUMN_EXTS: Record<string, string[]> = {
   shortLoop3: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
   shortLoop4: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
   shortLoop5: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop6: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop7: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop8: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop9: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
   bgm: ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg'],
   cover: ['.jpg', '.jpeg', '.png', '.webp', '.mp4'],
 };
@@ -98,6 +102,22 @@ const UNIFIED_COLUMNS: ColumnDef[] = [
   { key: 'shortLoop5', label: '🎬 6号副视频', group: 'cv', width: 215 },
   { key: 'short5Framing', label: '6号取景 (Y/X/Z)', group: 'cv', width: 140 },
   { key: 'short5Volume', label: '6号音量', group: 'cv', width: 105 },
+
+  { key: 'shortLoop6', label: '🎬 7号副视频', group: 'cv', width: 215 },
+  { key: 'short6Framing', label: '7号取景 (Y/X/Z)', group: 'cv', width: 140 },
+  { key: 'short6Volume', label: '7号音量', group: 'cv', width: 105 },
+
+  { key: 'shortLoop7', label: '🎬 8号副视频', group: 'cv', width: 215 },
+  { key: 'short7Framing', label: '8号取景 (Y/X/Z)', group: 'cv', width: 140 },
+  { key: 'short7Volume', label: '8号音量', group: 'cv', width: 105 },
+
+  { key: 'shortLoop8', label: '🎬 9号副视频', group: 'cv', width: 215 },
+  { key: 'short8Framing', label: '9号取景 (Y/X/Z)', group: 'cv', width: 140 },
+  { key: 'short8Volume', label: '9号音量', group: 'cv', width: 105 },
+
+  { key: 'shortLoop9', label: '🎬 10号副视频', group: 'cv', width: 215 },
+  { key: 'short9Framing', label: '10号取景 (Y/X/Z)', group: 'cv', width: 140 },
+  { key: 'short9Volume', label: '10号音量', group: 'cv', width: 105 },
 
   { key: 'text:title', label: '💬 标题文案 (提取1号)', group: 'ovl', width: 195 },
   { key: 'text:invite', label: '💬 邀请文案', group: 'ovl', width: 195 },
@@ -227,7 +247,7 @@ export const VideoKitBatchTable: React.FC = () => {
       });
     }
     if (currentTab.mediaPools) {
-      for (const k of ['shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5'] as const) {
+      for (const k of ['shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9'] as const) {
         const mp = currentTab.mediaPools[k];
         if (mp?.folderPath) folders.add(mp.folderPath);
         mp?.files?.forEach((file) => file && poolFiles.add(file));
@@ -251,7 +271,7 @@ export const VideoKitBatchTable: React.FC = () => {
   // 收集当前批次所有尚未缓存时长的媒体路径
   const unprobedMediaPaths = useMemo(() => {
     const missing = new Set<string>();
-    const cols: Array<keyof Row> = ['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'];
+    const cols: Array<keyof Row> = ['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'];
     for (const r of rows) {
       for (const c of cols) {
         const val = ((r[c] as string) || '').trim();
@@ -420,7 +440,7 @@ export const VideoKitBatchTable: React.FC = () => {
   const isPip = currentTab.layout === 'pip';
   const isGrid = currentTab.layout === 'grid';
   const hasSplit3Row = rows.some((r) => r.layout === 'split3' || r.shortLoopRight);
-  const hasGridRow = rows.some((r) => r.layout === 'grid' || r.shortLoop3 || r.shortLoop4 || r.shortLoop5);
+  const hasGridRow = rows.some((r) => r.layout === 'grid' || r.shortLoop3 || r.shortLoop4 || r.shortLoop5 || r.shortLoop6 || r.shortLoop7 || r.shortLoop8 || r.shortLoop9);
 
   const allColumns = useMemo(() => {
     // 统一以 1号主视频、2号副视频、3号副视频... 命名体系
@@ -439,7 +459,7 @@ export const VideoKitBatchTable: React.FC = () => {
         return need3;
       }
       // 4号/5号/6号副视频智能默认显示
-      if (['shortLoop3', 'short3Framing', 'short3Volume', 'shortLoop4', 'short4Framing', 'short4Volume', 'shortLoop5', 'short5Framing', 'short5Volume'].includes(c.key)) {
+      if (['shortLoop3', 'short3Framing', 'short3Volume', 'shortLoop4', 'short4Framing', 'short4Volume', 'shortLoop5', 'short5Framing', 'short5Volume', 'shortLoop6', 'short6Framing', 'short6Volume', 'shortLoop7', 'short7Framing', 'short7Volume', 'shortLoop8', 'short8Framing', 'short8Volume', 'shortLoop9', 'short9Framing', 'short9Volume'].includes(c.key)) {
         return need4And5;
       }
       return true;
@@ -621,7 +641,7 @@ export const VideoKitBatchTable: React.FC = () => {
   // 一键重新随机洗牌刷新某列素材（支持从已挂载文件夹池、当前表格记忆素材池、现有文件同级目录自动发现、或未挂载时直接选文件夹）
   const handleReshuffleColumn = async (colKey: string, specificRowIds?: string[] | null) => {
     const exts = COLUMN_EXTS[colKey] || COLUMN_EXTS.shortLoop;
-    const isSubSlot = ['shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5'].includes(colKey);
+    const isSubSlot = ['shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9'].includes(colKey);
     let poolFiles = currentTab.mediaPools?.[colKey]?.files || [];
 
     // 若当前是副视频槽位且专属列池为空/不足2个，自动使用当前表格已记忆的副视频素材池
@@ -724,7 +744,7 @@ export const VideoKitBatchTable: React.FC = () => {
         }
       }
       if (isGrid) {
-        for (const extraCol of ['shortLoop3', 'shortLoop4', 'shortLoop5'] as const) {
+        for (const extraCol of ['shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9'] as const) {
           const ep = currentTab.mediaPools?.[extraCol]?.files || [];
           const hasEx = rows.some((r) => Boolean((r as any)[extraCol]));
           if (ep.length >= 2 || hasEx) {
@@ -1411,7 +1431,7 @@ export const VideoKitBatchTable: React.FC = () => {
                   key={col.key}
                   className="vk-th"
                   onDragOver={(e) => {
-                    if (['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'].includes(col.key)) {
+                    if (['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'].includes(col.key)) {
                       e.preventDefault();
                       e.stopPropagation();
                       if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
@@ -1419,12 +1439,12 @@ export const VideoKitBatchTable: React.FC = () => {
                     }
                   }}
                   onDragLeave={(e) => {
-                    if (['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'].includes(col.key)) {
+                    if (['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'].includes(col.key)) {
                       e.currentTarget.style.boxShadow = `inset 0 3px 0 ${barColor}`;
                     }
                   }}
                   onDrop={async (e) => {
-                    if (['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'].includes(col.key)) {
+                    if (['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'].includes(col.key)) {
                       e.preventDefault();
                       e.stopPropagation();
                       e.currentTarget.style.boxShadow = `inset 0 3px 0 ${barColor}`;
@@ -1513,7 +1533,7 @@ export const VideoKitBatchTable: React.FC = () => {
                       </>
                     )}
 
-                    {['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'].includes(col.key) && (
+                    {['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'].includes(col.key) && (
                       <>
                         <button
                           onClick={() => handleReshuffleColumn(col.key)}
@@ -1758,7 +1778,7 @@ export const VideoKitBatchTable: React.FC = () => {
 
                     {/* 动态列渲染 */}
                     {allColumns.map((col) => {
-                      const isMediaCol = ['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'].includes(col.key);
+                      const isMediaCol = ['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'].includes(col.key);
                       return (
                         <div
                           key={col.key}
@@ -1839,13 +1859,17 @@ const TRIM_CONFIG: Record<string, { startKey: keyof Row; endKey: keyof Row; labe
   shortLoop3: { startKey: 'shortLoop3Start', endKey: 'shortLoop3End', label: '副视频3' },
   shortLoop4: { startKey: 'shortLoop4Start', endKey: 'shortLoop4End', label: '副视频4' },
   shortLoop5: { startKey: 'shortLoop5Start', endKey: 'shortLoop5End', label: '副视频5' },
+  shortLoop6: { startKey: 'shortLoop6Start', endKey: 'shortLoop6End', label: '副视频6' },
+  shortLoop7: { startKey: 'shortLoop7Start', endKey: 'shortLoop7End', label: '副视频7' },
+  shortLoop8: { startKey: 'shortLoop8Start', endKey: 'shortLoop8End', label: '副视频8' },
+  shortLoop9: { startKey: 'shortLoop9Start', endKey: 'shortLoop9End', label: '副视频9' },
   shortOutro: { startKey: 'shortOutroStart', endKey: 'shortOutroEnd', label: '后置收尾视频' },
 };
 
 /** 单个素材单元格组件，支持悬停高亮、拖放文件与单选文件，并内嵌独立开关与片段秒数截取 */
 const VkMediaCell: React.FC<{
   row: Row;
-  colKey: 'longVideo' | 'shortIntro' | 'shortOutro' | 'shortLoop' | 'shortLoopRight' | 'shortLoop3' | 'shortLoop4' | 'shortLoop5' | 'bgm';
+  colKey: 'longVideo' | 'shortIntro' | 'shortOutro' | 'shortLoop' | 'shortLoopRight' | 'shortLoop3' | 'shortLoop4' | 'shortLoop5' | 'shortLoop6' | 'shortLoop7' | 'shortLoop8' | 'shortLoop9' | 'bgm';
   probeMap: Record<string, any>;
   updateRow: (id: string, patch: Partial<Row>) => void;
   probePaths: (paths: string[], force?: boolean) => Promise<void>;
@@ -1893,7 +1917,7 @@ const VkMediaCell: React.FC<{
     e.stopPropagation();
     const curTab = project.tabs.find((t) => t.id === activeTabId) || project.tabs[0];
     const exts = COLUMN_EXTS[colKey] || COLUMN_EXTS.shortLoop;
-    const isSubSlot = ['shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5'].includes(colKey);
+    const isSubSlot = ['shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9'].includes(colKey);
     let poolFiles = curTab?.mediaPools?.[colKey]?.files || [];
 
     // 若当前是副视频槽位且专属池为空/不足，自动使用当前表格已记忆的副视频素材池
@@ -1903,7 +1927,7 @@ const VkMediaCell: React.FC<{
         curTab.randomAssignConfig.subVideoFiles.forEach((f) => f && allSubFiles.add(f));
       }
       if (curTab?.mediaPools) {
-        for (const k of ['shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5'] as const) {
+        for (const k of ['shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9'] as const) {
           curTab.mediaPools[k]?.files?.forEach((f) => f && allSubFiles.add(f));
         }
       }
@@ -2761,7 +2785,7 @@ function renderCell(
   }
 
   // 4. 素材文件格 (longVideo, shortIntro, shortOutro, shortLoop, shortLoopRight, shortLoop3, shortLoop4, shortLoop5, bgm)
-  if (['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'bgm'].includes(key)) {
+  if (['longVideo', 'shortIntro', 'shortOutro', 'shortLoop', 'shortLoopRight', 'shortLoop3', 'shortLoop4', 'shortLoop5', 'shortLoop6', 'shortLoop7', 'shortLoop8', 'shortLoop9', 'bgm'].includes(key)) {
     return (
       <VkMediaCell
         row={row}
@@ -2878,7 +2902,7 @@ function renderCell(
   }
 
   // 7. 取景 (长视频 / 短视频 / 右副视频 / 副视频3 / 副视频4 / 副视频5)
-  if (key === 'longFraming' || key === 'shortFraming' || key === 'shortRightFraming' || key === 'short3Framing' || key === 'short4Framing' || key === 'short5Framing') {
+  if (key === 'longFraming' || key === 'shortFraming' || key === 'shortRightFraming' || key === 'short3Framing' || key === 'short4Framing' || key === 'short5Framing' || key === 'short6Framing' || key === 'short7Framing' || key === 'short8Framing' || key === 'short9Framing') {
     const framing = (row as any)[key] || {};
     const def = (defaults as any)[key] || defaults.shortFraming;
     return (
@@ -2938,6 +2962,10 @@ function renderCell(
     key === 'short3Volume' ||
     key === 'short4Volume' ||
     key === 'short5Volume' ||
+    key === 'short6Volume' ||
+    key === 'short7Volume' ||
+    key === 'short8Volume' ||
+    key === 'short9Volume' ||
     key === 'bgmVolume'
   ) {
     const rawV = (row as any)[key];

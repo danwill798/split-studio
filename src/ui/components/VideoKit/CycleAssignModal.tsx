@@ -14,6 +14,10 @@ type CycleColKey =
   | 'shortLoop3'
   | 'shortLoop4'
   | 'shortLoop5'
+  | 'shortLoop6'
+  | 'shortLoop7'
+  | 'shortLoop8'
+  | 'shortLoop9'
   | 'shortOutro'
   | 'bgm';
 
@@ -26,6 +30,10 @@ const CYCLE_COL_EXTS: Record<CycleColKey, string[]> = {
   shortLoop3: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
   shortLoop4: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
   shortLoop5: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop6: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop7: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop8: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
+  shortLoop9: ['.mp4', '.mov', '.mkv', '.webm', '.avi', '.m4v'],
   bgm: ['.mp3', '.wav', '.m4a', '.aac', '.flac', '.ogg'],
 };
 
@@ -173,6 +181,10 @@ export const CycleAssignModal: React.FC = () => {
                     <option value="shortLoop3">🎬 宫格位 3</option>
                     <option value="shortLoop4">🎬 宫格位 4</option>
                     <option value="shortLoop5">🎬 宫格位 5</option>
+                    <option value="shortLoop6">🎬 宫格位 6</option>
+                    <option value="shortLoop7">🎬 宫格位 7</option>
+                    <option value="shortLoop8">🎬 宫格位 8</option>
+                    <option value="shortLoop9">🎬 宫格位 9</option>
                     <option value="shortIntro">下屏开头段 (可选Hook)</option>
                     <option value="shortOutro">结尾追加段 (可选Outro)</option>
                     <option value="bgm">🎵 BGM 背景配乐</option>
@@ -185,6 +197,10 @@ export const CycleAssignModal: React.FC = () => {
                     <option value="shortLoop3">🎬 宫格位 3</option>
                     <option value="shortLoop4">🎬 宫格位 4</option>
                     <option value="shortLoop5">🎬 宫格位 5</option>
+                    <option value="shortLoop6">🎬 宫格位 6</option>
+                    <option value="shortLoop7">🎬 宫格位 7</option>
+                    <option value="shortLoop8">🎬 宫格位 8</option>
+                    <option value="shortLoop9">🎬 宫格位 9</option>
                     <option value="shortIntro">下屏开头段 (可选)</option>
                     <option value="shortOutro">结尾追加段 (可选Outro)</option>
                     <option value="bgm">🎵 BGM 背景配乐</option>

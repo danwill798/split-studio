@@ -61,6 +61,18 @@ export const ColumnSettingsModal: React.FC = () => {
         { key: 'shortLoop5', label: '🎬 6号副视频' },
         { key: 'short5Framing', label: '6号取景 (Y/X/Z)' },
         { key: 'short5Volume', label: '6号音量' },
+        { key: 'shortLoop6', label: '🎬 7号副视频' },
+        { key: 'short6Framing', label: '7号取景 (Y/X/Z)' },
+        { key: 'short6Volume', label: '7号音量' },
+        { key: 'shortLoop7', label: '🎬 8号副视频' },
+        { key: 'short7Framing', label: '8号取景 (Y/X/Z)' },
+        { key: 'short7Volume', label: '8号音量' },
+        { key: 'shortLoop8', label: '🎬 9号副视频' },
+        { key: 'short8Framing', label: '9号取景 (Y/X/Z)' },
+        { key: 'short8Volume', label: '9号音量' },
+        { key: 'shortLoop9', label: '🎬 10号副视频' },
+        { key: 'short9Framing', label: '10号取景 (Y/X/Z)' },
+        { key: 'short9Volume', label: '10号音量' },
       ],
     },
     {
@@ -93,6 +105,10 @@ export const ColumnSettingsModal: React.FC = () => {
         patch['shortLoop3'] = true;
         patch['shortLoop4'] = true;
         patch['shortLoop5'] = true;
+        patch['shortLoop6'] = true;
+        patch['shortLoop7'] = true;
+        patch['shortLoop8'] = true;
+        patch['shortLoop9'] = true;
       }
       patch['splitY'] = !isGrid;
       patch['text:title'] = true;
@@ -113,6 +129,14 @@ export const ColumnSettingsModal: React.FC = () => {
       patch['short4Volume'] = false;
       patch['short5Framing'] = false;
       patch['short5Volume'] = false;
+      patch['short6Framing'] = false;
+      patch['short6Volume'] = false;
+      patch['short7Framing'] = false;
+      patch['short7Volume'] = false;
+      patch['short8Framing'] = false;
+      patch['short8Volume'] = false;
+      patch['short9Framing'] = false;
+      patch['short9Volume'] = false;
       patch['text:invite'] = false;
       patch['bgm'] = false;
       patch['bgmVolume'] = false;

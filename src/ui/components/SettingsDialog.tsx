@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo, useRef } from 'react';
+import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
 import * as api from '../api/index.js';
 import {
@@ -44,7 +45,17 @@ import {
 } from 'lucide-react';
 
 export const SettingsDialog: React.FC = () => {
-  const { dialogs, closeDialog, settings, project, presets, activeTabId, setOutputDir: setProjectOutputDir } = useStore();
+  const { dialogs, closeDialog, settings, project, presets, activeTabId, setOutputDir: setProjectOutputDir } = useStore(
+    useShallow((s) => ({
+      dialogs: s.dialogs,
+      closeDialog: s.closeDialog,
+      settings: s.settings,
+      project: s.project,
+      presets: s.presets,
+      activeTabId: s.activeTabId,
+      setOutputDir: s.setOutputDir,
+    }))
+  );
 
   const [ffmpegPath, setFfmpegPath] = useState('');
   const [ffprobePath, setFfprobePath] = useState('');
@@ -71,6 +82,15 @@ export const SettingsDialog: React.FC = () => {
   const [showMcpSnippet, setShowMcpSnippet] = useState(false);
   const [copiedMcpTip, setCopiedMcpTip] = useState('');
   const [showAdvancedToolchain, setShowAdvancedToolchain] = useState(false);
+
+  // 语音字幕识别配置（Gladia API / 外部独立 Whisper，绝不内置）
+  const [asrProvider, setAsrProvider] = useState<'gladia' | 'external_whisper'>('gladia');
+  const [gladiaKeysText, setGladiaKeysText] = useState('');
+  const [showGladiaKeys, setShowGladiaKeys] = useState(false);
+  const [externalWhisperPath, setExternalWhisperPath] = useState('');
+  const [externalWhisperModelPath, setExternalWhisperModelPath] = useState('');
+  const [isTestingGladia, setIsTestingGladia] = useState(false);
+  const [gladiaTestResult, setGladiaTestResult] = useState<{ ok: boolean; latencyMs?: number; error?: string } | null>(null);
 
   const [checkResult, setCheckResult] = useState<any>(null);
   const [isChecking, setIsChecking] = useState(false);
@@ -101,6 +121,12 @@ export const SettingsDialog: React.FC = () => {
       setMcpServerName(settings?.mcpServerName || 'split-studio');
       setMcpTestResult(null);
       setCopiedMcpTip('');
+      setAsrProvider(settings?.asrProvider === 'external_whisper' ? 'external_whisper' : 'gladia');
+      setGladiaKeysText((settings?.gladiaApiKeys || []).join('\n'));
+      setShowGladiaKeys(false);
+      setExternalWhisperPath(settings?.externalWhisperPath || '');
+      setExternalWhisperModelPath(settings?.externalWhisperModelPath || '');
+      setGladiaTestResult(null);
       api
         .fetchMcpStatus()
         .then((st) => {
@@ -239,6 +265,27 @@ export const SettingsDialog: React.FC = () => {
     }
   };
 
+  const handleTestGladia = async () => {
+    const keys = gladiaKeysText
+      .split(/\r?\n/)
+      .map((s) => s.trim())
+      .filter(Boolean);
+    if (keys.length === 0) {
+      setGladiaTestResult({ ok: false, error: '请先输入至少一个 Gladia API Key' });
+      return;
+    }
+    setIsTestingGladia(true);
+    setGladiaTestResult(null);
+    try {
+      const res = await api.testGladiaApiKey(keys[0]);
+      setGladiaTestResult(res);
+    } catch (err) {
+      setGladiaTestResult({ ok: false, error: (err as Error).message || '测试失败' });
+    } finally {
+      setIsTestingGladia(false);
+    }
+  };
+
   const handleSave = async () => {
     try {
       const clampedConc = Math.max(1, Math.min(4, concurrency));
@@ -248,6 +295,10 @@ export const SettingsDialog: React.FC = () => {
           .replace(/[^a-zA-Z0-9_-]+/g, '-')
           .replace(/^-+|-+$/g, '') || 'split-studio';
       const serverNamingPatch = exportNamingConfigToServerPatch(exportConfig);
+      const parsedGladiaKeys = gladiaKeysText
+        .split(/\r?\n/)
+        .map((s) => s.trim())
+        .filter(Boolean);
       const updated = await api.saveSettings({
         ffmpegPath,
         ffprobePath,
@@ -259,6 +310,10 @@ export const SettingsDialog: React.FC = () => {
         importTitleRule: importRule,
         mcpEnabled,
         mcpServerName: cleanMcpName,
+        asrProvider,
+        gladiaApiKeys: parsedGladiaKeys,
+        externalWhisperPath: externalWhisperPath.trim(),
+        externalWhisperModelPath: externalWhisperModelPath.trim(),
         outputDir,
       });
 
@@ -1161,6 +1216,199 @@ export const SettingsDialog: React.FC = () => {
                 </div>
               );
             })()}
+          </div>
+
+          {/* ══════════ 4.5 语音字幕识别 (Gladia API / 外部独立 Whisper) ══════════ */}
+          <div
+            style={{
+              background: '#171730',
+              border: '1px solid #26264a',
+              borderRadius: 10,
+              padding: '14px 16px',
+              display: 'flex',
+              flexDirection: 'column',
+              gap: 10,
+            }}
+          >
+            <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+              <div style={{ display: 'flex', alignItems: 'center', gap: 8 }}>
+                <Sparkles size={15} color="#facc15" />
+                <span style={{ fontWeight: 700, fontSize: 13.5, color: '#f8fafc' }}>
+                  动态英文字幕语音识别（Gladia / 外部 Whisper）
+                </span>
+              </div>
+              <span style={{ fontSize: 11, color: '#94a3b8' }}>
+                识别结果按主视频永久缓存 · 重复合拍 0 消耗
+              </span>
+            </div>
+
+            <div style={{ display: 'flex', gap: 8 }}>
+              <button
+                type="button"
+                onClick={() => setAsrProvider('gladia')}
+                style={{
+                  flex: 1,
+                  padding: '8px 10px',
+                  borderRadius: 7,
+                  border: asrProvider === 'gladia' ? '1px solid #facc15' : '1px solid #2a2a50',
+                  background: asrProvider === 'gladia' ? 'rgba(250, 204, 21, 0.14)' : '#101024',
+                  color: asrProvider === 'gladia' ? '#fde047' : '#cbd5e1',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                ☁️ Gladia 云端 API（推荐 · 逐词精准）
+              </button>
+              <button
+                type="button"
+                onClick={() => setAsrProvider('external_whisper')}
+                style={{
+                  flex: 1,
+                  padding: '8px 10px',
+                  borderRadius: 7,
+                  border: asrProvider === 'external_whisper' ? '1px solid #38bdf8' : '1px solid #2a2a50',
+                  background: asrProvider === 'external_whisper' ? 'rgba(56, 189, 248, 0.14)' : '#101024',
+                  color: asrProvider === 'external_whisper' ? '#7dd3fc' : '#cbd5e1',
+                  fontSize: 12,
+                  fontWeight: 600,
+                  cursor: 'pointer',
+                  textAlign: 'left',
+                }}
+              >
+                💻 外部独立 Whisper（不内置到软件）
+              </button>
+            </div>
+
+            {asrProvider === 'gladia' ? (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
+                  <span style={{ fontSize: 11.5, color: '#cbd5e1' }}>
+                    Gladia API Keys（每行一个，支持多 Key 自动轮询防限额，仅存本机 settings.json）
+                  </span>
+                  <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
+                    <button
+                      type="button"
+                      className="ghost"
+                      onClick={() => setShowGladiaKeys((v) => !v)}
+                      style={{ fontSize: 11, padding: '2px 8px' }}
+                    >
+                      {showGladiaKeys ? '隐藏明文' : '显示明文'}
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost"
+                      disabled={isTestingGladia}
+                      onClick={() => void handleTestGladia()}
+                      style={{
+                        fontSize: 11,
+                        padding: '3px 9px',
+                        border: '1px solid rgba(250, 204, 21, 0.4)',
+                        color: '#fde047',
+                      }}
+                    >
+                      {isTestingGladia ? '测试中...' : '测试第 1 个 Key'}
+                    </button>
+                  </div>
+                </div>
+                {showGladiaKeys ? (
+                  <textarea
+                    rows={3}
+                    value={gladiaKeysText}
+                    onChange={(e) => setGladiaKeysText(e.target.value)}
+                    placeholder="每行粘贴一个 Gladia API Key..."
+                    style={{
+                      width: '100%',
+                      background: '#0b0d18',
+                      border: '1px solid #2b2d56',
+                      borderRadius: 6,
+                      color: '#f8fafc',
+                      padding: '8px 10px',
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                      resize: 'vertical',
+                    }}
+                  />
+                ) : (
+                  <input
+                    type="password"
+                    value={gladiaKeysText.split(/\r?\n/)[0] || ''}
+                    onChange={(e) => {
+                      const rest = gladiaKeysText.split(/\r?\n/).slice(1);
+                      setGladiaKeysText([e.target.value, ...rest].filter((x, i) => i === 0 || x.trim()).join('\n'));
+                    }}
+                    placeholder="粘贴 Gladia API Key（多 Key 请点右上角「显示明文」按行粘贴）"
+                    style={{
+                      width: '100%',
+                      background: '#0b0d18',
+                      border: '1px solid #2b2d56',
+                      borderRadius: 6,
+                      color: '#f8fafc',
+                      padding: '7px 10px',
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                    }}
+                  />
+                )}
+                {gladiaTestResult && (
+                  <div
+                    style={{
+                      fontSize: 11.5,
+                      color: gladiaTestResult.ok ? '#34d399' : '#f87171',
+                    }}
+                  >
+                    {gladiaTestResult.ok
+                      ? `✅ Gladia Key 验证通过（耗时 ${gladiaTestResult.latencyMs ?? 0}ms）`
+                      : `❌ ${gladiaTestResult.error || '验证失败'}`}
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div style={{ display: 'flex', flexDirection: 'column', gap: 8 }}>
+                <div style={{ fontSize: 11.5, color: '#94a3b8', lineHeight: 1.5 }}>
+                  Whisper 仅指向你电脑外部已安装的程序与模型，<strong style={{ color: '#e2e8f0' }}>绝不内置或拷贝到本软件目录</strong>。若主视频同目录已有同名 <code style={{ color: '#cbd5e1' }}>.srt</code> 也会优先直接复用。
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: '#cbd5e1' }}>外部 Whisper 可执行文件路径（如 whisper-cli.exe 或 whisper.exe）</span>
+                  <input
+                    type="text"
+                    value={externalWhisperPath}
+                    onChange={(e) => setExternalWhisperPath(e.target.value)}
+                    placeholder="例如：D:\Tools\whisper\whisper-cli.exe"
+                    style={{
+                      width: '100%',
+                      background: '#0b0d18',
+                      border: '1px solid #2b2d56',
+                      borderRadius: 6,
+                      color: '#f8fafc',
+                      padding: '7px 10px',
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                    }}
+                  />
+                </div>
+                <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
+                  <span style={{ fontSize: 11.5, color: '#cbd5e1' }}>外部模型文件路径（whisper-cli.exe 必填，如 ggml-base.en.bin）</span>
+                  <input
+                    type="text"
+                    value={externalWhisperModelPath}
+                    onChange={(e) => setExternalWhisperModelPath(e.target.value)}
+                    placeholder="例如：D:\Tools\whisper\models\ggml-base.en.bin"
+                    style={{
+                      width: '100%',
+                      background: '#0b0d18',
+                      border: '1px solid #2b2d56',
+                      borderRadius: 6,
+                      color: '#f8fafc',
+                      padding: '7px 10px',
+                      fontSize: 12,
+                      fontFamily: 'monospace',
+                    }}
+                  />
+                </div>
+              </div>
+            )}
           </div>
 
           {/* ══════════ 5. 软件版本与更新通道（VideoKit 同款双通道） ══════════ */}
