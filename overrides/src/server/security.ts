@@ -95,7 +95,44 @@ export function validateBinaryPath(
     return { ok: false, error: `${label} 路径不允许使用网络共享路径 (UNC)` };
   }
 
-  const resolved = path.resolve(baseDir, trimmed);
+  const isBareCommand = !trimmed.includes('/') && !trimmed.includes('\\') && !trimmed.includes(':');
+  let resolved = path.resolve(baseDir, trimmed);
+  if (isBareCommand) {
+    const extCandidates =
+      process.platform === 'win32'
+        ? trimmed.toLowerCase().endsWith('.exe')
+          ? [trimmed]
+          : [`${trimmed}.exe`, trimmed]
+        : [trimmed];
+    const pathEnvDirs = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+    const extraAppBins = [
+      process.env.SPLIT_STUDIO_EXE_DIR ? path.join(process.env.SPLIT_STUDIO_EXE_DIR, 'bin') : '',
+      process.env.SPLIT_STUDIO_USER_DATA_DIR ? path.join(process.env.SPLIT_STUDIO_USER_DATA_DIR, 'bin') : '',
+      path.join(baseDir, 'bin'),
+    ].filter(Boolean);
+    const searchDirs =
+      process.platform === 'win32'
+        ? [...extraAppBins, ...pathEnvDirs]
+        : [...extraAppBins, '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', ...pathEnvDirs];
+    let foundPath: string | null = null;
+    for (const dir of searchDirs) {
+      if (!dir || /^(\\\\|\/\/)/.test(dir)) continue;
+      for (const name of extCandidates) {
+        const candidate = path.resolve(dir, name);
+        try {
+          if (fs.existsSync(candidate) && fs.statSync(candidate).isFile()) {
+            foundPath = candidate;
+            break;
+          }
+        } catch {}
+      }
+      if (foundPath) break;
+    }
+    if (foundPath) {
+      resolved = foundPath;
+    }
+  }
+
   if (/^(\\\\|\/\/)/.test(resolved)) {
     return { ok: false, error: `${label} 路径不允许使用网络共享路径 (UNC)` };
   }

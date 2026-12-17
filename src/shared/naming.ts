@@ -1,4 +1,5 @@
 import type { NamingSettings } from './types.js';
+import { stripTraceTagsFromTitleEdges } from './watermark-trace.js';
 
 const KNOWN_MEDIA_EXT_RE =
   /\.(?:mp4|mov|mkv|webm|avi|flv|wmv|m4v|mpg|mpeg|ts|3gp|mp3|wav|aac|m4a|flac|ogg|wma|srt|vtt|ass|lrc|txt|png|jpe?g|webp|gif|bmp|part)$/i;
@@ -121,11 +122,21 @@ function stripLeadingSequencePrefix(input: string): string {
 /**
  * 判断一段文本是否带有典型的未清洗文件名特征（如末尾含 .mp4/.mov 后缀、_1/-2 副本序号，或开头含 007_ / 01. / 06- / 日期批次 序号前缀）
  */
-export function hasRawFilenameArtifacts(text: string): boolean {
+export function hasRawFilenameArtifacts(
+  text: string,
+  tracePrefixes?: string[] | null
+): boolean {
   if (!text) return false;
   const trimmed = text.replace(/[\uFEFF\u200B-\u200D\u2060]/g, '').trim();
   if (!trimmed) return false;
   if (KNOWN_MEDIA_EXT_RE.test(trimmed)) return true;
+  if (
+    Array.isArray(tracePrefixes) &&
+    tracePrefixes.length > 0 &&
+    stripTraceTagsFromTitleEdges(trimmed, tracePrefixes) !== trimmed
+  ) {
+    return true;
+  }
   if (stripLeadingSequencePrefix(trimmed) !== trimmed) return true;
   if (stripTrailingDuplicateSuffix(trimmed) !== trimmed) return true;
   // Windows 文件名中用下划线+空格代替句中问号/冒号（如 "Is God Male or Female_ The Bible..."）
@@ -161,6 +172,8 @@ export interface ImportTitleRule {
   joinWith: 'delimiter' | 'space';
   /** 额外要自动删掉的关键词/标签（自动同时兼容 _词、-词、空格词、[词]、(词)） */
   ignoreWords: string[];
+  /** 运行时同步自项目「已开启的动态溯源水印」识别前缀列表（仅用于首尾链式剥离，不写死固定代号） */
+  tracePrefixes?: string[];
 }
 
 export const DEFAULT_IMPORT_TITLE_RULE: ImportTitleRule = {
@@ -219,6 +232,11 @@ export function normalizeImportTitleRule(raw?: Partial<ImportTitleRule> | null):
       : 0;
   const joinWith = raw.joinWith === 'space' ? 'space' : 'delimiter';
 
+  const tracePrefixes = Array.isArray(raw.tracePrefixes)
+    ? raw.tracePrefixes
+        .map((x) => (typeof x === 'string' ? x.trim() : ''))
+        .filter(Boolean)
+    : undefined;
   return {
     enabled: typeof raw.enabled === 'boolean' ? raw.enabled : true,
     conflictPolicy,
@@ -232,6 +250,7 @@ export function normalizeImportTitleRule(raw?: Partial<ImportTitleRule> | null):
     skipTrailingSegments,
     joinWith,
     ignoreWords: parseIgnoreWordsInput(raw.ignoreWords),
+    ...(tracePrefixes && tracePrefixes.length > 0 ? { tracePrefixes } : {}),
   };
 }
 
@@ -341,9 +360,13 @@ export function previewImportTitleExtraction(
   }
 
   // mode === 'smart'
+  const activeTracePrefixes = Array.isArray(r.tracePrefixes) ? r.tracePrefixes : [];
   let name = rawBase;
   if (r.ignoreWords.length > 0) {
     name = stripCustomIgnoreWords(name, r.ignoreWords) || name;
+  }
+  if (activeTracePrefixes.length > 0) {
+    name = stripTraceTagsFromTitleEdges(name, activeTracePrefixes);
   }
   if (r.stripTrailingSuffix) {
     name = stripTrailingDuplicateSuffix(name);
@@ -351,8 +374,14 @@ export function previewImportTitleExtraction(
   if (r.stripLeadingIndex) {
     name = stripLeadingSequencePrefix(name);
   }
+  if (activeTracePrefixes.length > 0) {
+    name = stripTraceTagsFromTitleEdges(name, activeTracePrefixes);
+  }
   if (r.stripTrailingSuffix) {
     name = stripTrailingDuplicateSuffix(name);
+  }
+  if (activeTracePrefixes.length > 0) {
+    name = stripTraceTagsFromTitleEdges(name, activeTracePrefixes);
   }
   if (r.ignoreWords.length > 0) {
     name = stripCustomIgnoreWords(name, r.ignoreWords) || name;

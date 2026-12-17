@@ -294,7 +294,7 @@ try {
   tab.rows[0].longVideo = mainVideo;
   tab.rows[0].shortLoop = subVideo;
   tab.rows[0].presetId = firstPreset.id;
-  tab.rows[0].texts = { title: 'Split Studio v1.1.3 Test' };
+  tab.rows[0].texts = { title: 'Split Studio v1.1.4 Test' };
   tab.rows[0].exportName = 'smoke_output';
   defaultProj.outputDir = outDir;
 
@@ -340,7 +340,7 @@ try {
   // 4. Verify generated transparent PNG still
   const stillsDir = path.join(userDataDir, 'cache', 'stills');
   const pngFiles = fs.existsSync(stillsDir)
-    ? fs.readdirSync(stillsDir).filter((f) => f.endsWith('.png'))
+    ? fs.readdirSync(stillsDir).filter((f) => f.endsWith('.png') && !f.endsWith('_trim.png'))
     : [];
   if (pngFiles.length === 0) {
     throw new Error(`No cached still PNG found in ${stillsDir}`);

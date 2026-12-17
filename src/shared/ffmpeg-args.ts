@@ -1705,7 +1705,9 @@ export function buildFfmpegArgs(
     // 若此处强行置空 stillCrop 并按 isFullFrame=true 处理，会导致卡片以裁切后的小图直接贴到 (0,0) 或按整画布公式严重偏移。
     // buildFfmpegLayerAnimSpec 的非全画幅分支已原生支持围绕 (posX + origW/2, posY + origH/2) 精准居中缩放，且性能更高。
     const stillCrop = isStillCard ? options.stillCrops?.[layer.id] || null : null;
-    const isFullFrame = isStillCard && !stillCrop;
+    const rawStillPath = isStillCard ? stillPaths[layer.id] || '' : '';
+    const isOrphanTrimmedPng = isStillCard && !stillCrop && /_trim\.png$/i.test(rawStillPath);
+    const isFullFrame = isStillCard && !stillCrop && !isOrphanTrimmedPng;
     let posX = stillCrop ? stillCrop.x : isFullFrame ? 0 : Math.round(layer.x);
     let posY = stillCrop ? stillCrop.y : isFullFrame ? 0 : Math.round(layer.y);
     let mediaBoundW = stillCrop ? stillCrop.w : Math.round(layer.w);

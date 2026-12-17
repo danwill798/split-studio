@@ -30,7 +30,12 @@ import {
   computeExportPreviewBaseNames,
   loadExportNamingConfig,
   loadImportTitleRule,
+  syncUiActiveTracePrefixes,
 } from '../utils/namingPrefs.js';
+import {
+  collectActiveTracePrefixes,
+  stripTraceTagsFromTitleEdges,
+} from '../../shared/watermark-trace.js';
 import { executeFindReplace, FindReplaceOptions } from '../../shared/find-replace.js';
 import { EditHistory, isMeaningfulChange } from './history.js';
 import { groupLooseFilesByDir, resolvePrimaryFolderPath } from '../../shared/media-pool.js';
@@ -401,6 +406,8 @@ interface AppStore {
   updateWatermark: (index: number, patch: Partial<WatermarkItem>) => void;
   addWatermark: (item?: Partial<WatermarkItem>) => void;
   removeWatermark: (index: number) => void;
+  /** 按当前已启用的动态溯源识别前缀，精准清洗当前批次已有封面标题首尾残留的溯源编号 */
+  cleanCurrentTabTitlesByTracePrefixes: () => number;
 
   // 模态输入弹窗 (替代 Electron 下失效的 window.prompt)
   promptModal: PromptModalState | null;
@@ -3027,9 +3034,11 @@ export const useStore = create<AppStore>()(
 
     batchSmartPunctuateTitles: (rowIds) => {
       let count = 0;
+      const tracePrefixes = collectActiveTracePrefixes(get().watermarks);
+      const traceRule = tracePrefixes.length > 0 ? { tracePrefixes } : undefined;
       const formatTitle = (raw: string) =>
-        hasRawFilenameArtifacts(raw)
-          ? cleanTitleFromFilename(raw) || raw
+        hasRawFilenameArtifacts(raw, tracePrefixes)
+          ? cleanTitleFromFilename(raw, traceRule) || raw
           : ensureQuestionPunctuation(raw);
 
       set((state) => {
@@ -3045,7 +3054,7 @@ export const useStore = create<AppStore>()(
         for (const row of tab.rows) {
           if (targetIds && !targetIds.includes(row.id)) continue;
           const rawTitle = (row.texts?.title || '').trim();
-          const fromVideo = row.longVideo ? cleanTitleFromFilename(row.longVideo) : '';
+          const fromVideo = row.longVideo ? cleanTitleFromFilename(row.longVideo, traceRule) : '';
           const baseTitle = rawTitle || fromVideo;
           const nextTitle = baseTitle ? formatTitle(baseTitle) : '';
 
@@ -3947,8 +3956,74 @@ export const useStore = create<AppStore>()(
       }
       scheduleAutoSave(get().saveProjectNow);
     },
+
+    cleanCurrentTabTitlesByTracePrefixes: () => {
+      const tracePrefixes = collectActiveTracePrefixes(get().watermarks);
+      if (tracePrefixes.length === 0) return 0;
+      let count = 0;
+      const stripEdges = (s: string) =>
+        stripTraceTagsFromTitleEdges(s, tracePrefixes)
+          .replace(/^[\s\-_.:]+|[\s\-_.:]+$/g, '')
+          .trim();
+
+      set((state) => {
+        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
+        if (!tab) return;
+        for (const row of tab.rows) {
+          let changed = false;
+          const curTitle = row.texts?.title || '';
+          if (curTitle.trim()) {
+            const nextTitle = stripEdges(curTitle);
+            if (nextTitle && nextTitle !== curTitle) {
+              const prevExport = (row.exportName || '').trim();
+              const isDerivedExport =
+                !prevExport ||
+                prevExport === curTitle.trim() ||
+                prevExport === sanitizeFilename(curTitle);
+              row.texts = { ...row.texts, title: nextTitle };
+              if (isDerivedExport) {
+                row.exportName = sanitizeFilename(nextTitle);
+              }
+              changed = true;
+            }
+          }
+          if (Array.isArray(row.customLayers)) {
+            for (const layer of row.customLayers) {
+              if (
+                layer &&
+                layer.type === 'textCard' &&
+                (layer.slot === 'title' || layer.id === 'title') &&
+                typeof layer.defaultText === 'string' &&
+                layer.defaultText.trim()
+              ) {
+                const nextLayerText = stripEdges(layer.defaultText);
+                if (nextLayerText && nextLayerText !== layer.defaultText) {
+                  layer.defaultText = nextLayerText;
+                  changed = true;
+                }
+              }
+            }
+          }
+          if (changed) count++;
+        }
+      });
+      if (count > 0) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
+      return count;
+    },
   }))
 );
+
+// 将项目动态溯源水印的识别前缀实时同步到前端封面清洗规则（支持增删/改前缀/切工程/撤销重做）
+let _prevSyncedWatermarks: WatermarkItem[] | null = null;
+useStore.subscribe((state) => {
+  if (state.watermarks !== _prevSyncedWatermarks) {
+    _prevSyncedWatermarks = state.watermarks;
+    syncUiActiveTracePrefixes(state.watermarks);
+  }
+});
+syncUiActiveTracePrefixes(useStore.getState().watermarks);
 
 let gestureActive = false;
 let deferredSaveFn: (() => Promise<void>) | null = null;

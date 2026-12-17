@@ -30,9 +30,12 @@ import {
 } from '../../shared/templates.js';
 import {
   computeSplitAnchorOffset,
+  DEFAULT_GRID_LAYOUT,
   detectSplitAnchorBias,
   getCanvasDimensions,
   layerAnchor,
+  primaryHorizontalSplitPx,
+  resolveGridWindow,
   resolveLayerY,
   splitPxFor,
 } from '../../shared/layout.js';
@@ -1169,7 +1172,16 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
 
   const activeSplitRatio = activeRow?.splitY ?? (project.defaults as any)?.splitY ?? 0.5;
   const defaultSplitRatio = (project.defaults as any)?.splitY ?? 0.5;
-  const activeSplitPx = splitPxFor(activeSplitRatio, activeCanvasH);
+  const activeLayout = activeRow?.layout || currentTab?.layout || 'split2';
+  const activeGridLayout = activeRow?.gridLayout || currentTab?.gridLayout || DEFAULT_GRID_LAYOUT;
+  const activeGridWin =
+    activeLayout === 'grid'
+      ? resolveGridWindow(activeRow?.gridWindowY, activeRow?.gridWindowH, activeCanvasH)
+      : null;
+  const activeSplitPx =
+    activeLayout === 'grid' && !activeGridWin
+      ? primaryHorizontalSplitPx(activeGridLayout, activeCanvasH)
+      : splitPxFor(activeSplitRatio, activeCanvasH);
   const defaultSplitPx = splitPxFor(defaultSplitRatio, activeCanvasH);
 
   const handleCenterScale = (targetW: number) => {

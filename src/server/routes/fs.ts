@@ -267,6 +267,43 @@ function runPowerShellLines(script: string, timeoutMs = 0): Promise<string[]> {
   });
 }
 
+/** macOS 原生 osascript 执行器（供浏览器非 Electron 模式下调用 Finder 原生对话框与窗口路径探测） */
+function runAppleScriptLines(script: string, timeoutMs = 0): Promise<string[]> {
+  if (process.platform !== 'darwin') return Promise.resolve([]);
+  const bin = fs.existsSync('/usr/bin/osascript') ? '/usr/bin/osascript' : 'osascript';
+  return new Promise((resolve) => {
+    const proc = spawn(bin, ['-e', script]);
+    const chunks: Buffer[] = [];
+    let settled = false;
+    let timer: NodeJS.Timeout | null = null;
+    const finish = (lines: string[]) => {
+      if (settled) return;
+      settled = true;
+      if (timer) clearTimeout(timer);
+      resolve(lines);
+    };
+    if (timeoutMs > 0) {
+      timer = setTimeout(() => {
+        try {
+          proc.kill();
+        } catch {}
+        finish([]);
+      }, timeoutMs);
+    }
+    proc.stdout.on('data', (d: Buffer) => chunks.push(d));
+    proc.on('close', () => {
+      const out = Buffer.concat(chunks).toString('utf8').replace(/^\uFEFF/, '');
+      finish(
+        out
+          .split(/\r?\n/)
+          .map((l) => l.trim())
+          .filter(Boolean)
+      );
+    });
+    proc.on('error', () => finish([]));
+  });
+}
+
 /** 用一个置顶的隐藏窗体作为对话框的父窗口，保证对话框弹在浏览器前面 */
 const OWNER_FORM = `
 Add-Type -AssemblyName System.Windows.Forms
@@ -513,14 +550,24 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       } catch {}
     };
 
-    // 1a. 获取当前打开的 Windows Explorer 窗口路径（耗时约 50~150ms，设 500ms 超时兜底）
+    // 1a. 获取当前打开的资源管理器 / Finder 窗口路径（设 500ms 超时兜底）
     try {
-      const explorerPaths = await runPowerShellLines(
-        `(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { try { $_.Document.Folder.Self.Path } catch {} }`,
-        500
-      );
-      for (const ep of explorerPaths) {
-        addRoot(ep);
+      if (process.platform === 'win32') {
+        const explorerPaths = await runPowerShellLines(
+          `(New-Object -ComObject Shell.Application).Windows() | ForEach-Object { try { $_.Document.Folder.Self.Path } catch {} }`,
+          500
+        );
+        for (const ep of explorerPaths) {
+          addRoot(ep);
+        }
+      } else if (process.platform === 'darwin') {
+        const finderPaths = await runAppleScriptLines(
+          'tell application "Finder"\nset outList to {}\nrepeat with w in Finder windows\ntry\nset end of outList to POSIX path of (target of w as alias)\nend try\nend repeat\nset AppleScript\'s text item delimiters to linefeed\nreturn outList as text\nend tell',
+          500
+        );
+        for (const fp of finderPaths) {
+          addRoot(fp);
+        }
       }
     } catch {}
 
@@ -538,18 +585,21 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
       } catch {}
     }
 
-    // 1c. 用户常用目录与盘符根目录
+    // 1c. 用户常用目录与盘符 / 外接磁盘根目录（兼容 Windows 盘符与 macOS Movies / Volumes）
     const home = os.homedir();
-    for (const sub of ['Desktop', 'Downloads', 'Videos', 'Documents']) {
+    for (const sub of ['Desktop', 'Downloads', 'Videos', 'Movies', 'Documents']) {
       addRoot(path.join(home, sub));
     }
     if (process.platform === 'win32') {
       for (const drive of ['D:\\', 'E:\\', 'F:\\', 'G:\\', 'H:\\', 'C:\\']) {
         addRoot(drive);
       }
-    } else if (process.platform === 'darwin') {
-      addRoot('/Volumes');
-      addRoot(home);
+    } else if (process.platform === 'darwin' && fs.existsSync('/Volumes')) {
+      try {
+        for (const vol of fs.readdirSync('/Volumes')) {
+          addRoot(path.join('/Volumes', vol));
+        }
+      } catch {}
     }
 
     // 校验某个目录是否匹配拖入的 folder 描述
@@ -732,8 +782,19 @@ export const fsRoutes: FastifyPluginAsync = async (fastify) => {
     async (req) => {
       const kind = req.body?.kind && FILE_FILTERS[req.body.kind] ? req.body.kind : 'media';
       const multiple = req.body?.multiple !== false;
-      const title = multiple ? '选择文件（可按住 Ctrl / Shift 多选）' : '选择文件';
 
+      if (process.platform === 'darwin') {
+        const promptText = multiple ? '选择文件（可按住 Cmd / Shift 多选）' : '选择文件';
+        const multiClause = multiple ? ' with multiple selections allowed' : '';
+        const script = multiple
+          ? `set chosen to choose file with prompt "${promptText}"${multiClause}\nset outList to {}\nrepeat with f in chosen\nset end of outList to POSIX path of f\nend repeat\nset AppleScript's text item delimiters to linefeed\nreturn outList as text`
+          : `set chosen to choose file with prompt "${promptText}"\nreturn POSIX path of chosen`;
+        const lines = await runAppleScriptLines(script);
+        const paths = lines.filter((p) => fs.existsSync(p)).sort(naturalSort);
+        return { paths };
+      }
+
+      const title = multiple ? '选择文件（可按住 Ctrl / Shift 多选）' : '选择文件';
       const lines = await runPowerShellLines(`${OWNER_FORM}
 $dlg = New-Object System.Windows.Forms.OpenFileDialog
 $dlg.Multiselect = $${multiple ? 'true' : 'false'}
@@ -751,6 +812,14 @@ $owner.Dispose()
 
   /** 原生"选择文件夹"对话框（只在需要整个文件夹时使用） */
   fastify.post('/api/fs/pick-folder', async () => {
+    if (process.platform === 'darwin') {
+      const lines = await runAppleScriptLines(
+        'set chosen to choose folder with prompt "选择文件夹（若选总目录将自动递归读取子文件夹）"\nreturn POSIX path of chosen'
+      );
+      const picked = lines[0] ? path.resolve(lines[0]) : '';
+      return { path: picked && fs.existsSync(picked) ? picked : null };
+    }
+
     const lines = await runPowerShellLines(`${OWNER_FORM}
 $dlg = New-Object System.Windows.Forms.FolderBrowserDialog
 $dlg.Description = '选择文件夹（若选总目录将自动递归读取子文件夹）'
@@ -764,20 +833,30 @@ $owner.Dispose()
     return { path: picked && fs.existsSync(picked) ? picked : null };
   });
 
-  /** 在资源管理器中打开指定文件夹 */
+  /** 在资源管理器 / macOS Finder 中打开指定文件夹 */
   fastify.post<{ Body: { path: string } }>('/api/fs/open-folder', async (req, reply) => {
     const check = validateOpenFolderPath(req.body?.path);
     if (!check.ok) {
       return reply.status(400).send({ ok: false, error: check.error });
     }
     try {
-      const cmd =
+      const openBin =
         process.platform === 'win32'
           ? resolveWindowsBin(['explorer.exe'], 'explorer.exe')
           : process.platform === 'darwin'
-          ? '/usr/bin/open'
+          ? fs.existsSync('/usr/bin/open')
+            ? '/usr/bin/open'
+            : 'open'
           : 'xdg-open';
-      spawn(cmd, [check.resolved], { detached: true, stdio: 'ignore' });
+      const child = spawn(openBin, [check.resolved], {
+        detached: true,
+        stdio: 'ignore',
+        windowsHide: true,
+      });
+      child.on('error', () => {
+        // 捕获启动异常，绝不让未处理的 EventEmitter error 击穿 Node 主进程
+      });
+      child.unref();
       return { ok: true };
     } catch (err) {
       return reply.status(500).send({ ok: false, error: (err as Error).message });

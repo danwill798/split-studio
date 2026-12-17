@@ -1,5 +1,6 @@
-import type { Project, Preset, Row, Tab } from '../../shared/types.js';
+import type { Project, Preset, Row, Tab, WatermarkItem } from '../../shared/types.js';
 import type { AppSettings } from '../api/index.js';
+import { collectActiveTracePrefixes } from '../../shared/watermark-trace.js';
 import {
   DEFAULT_EXPORT_NAMING_CONFIG,
   DEFAULT_IMPORT_TITLE_RULE,
@@ -13,6 +14,29 @@ import {
 
 const LS_IMPORT_RULE_KEY = 'split_studio_import_title_rule_v1';
 const LS_EXPORT_CONFIG_KEY = 'split_studio_export_naming_v2';
+
+let uiActiveTracePrefixes: string[] | null = null;
+
+/** 将当前工程已启用的动态溯源水印前缀同步至前端封面清洗规则，保持封面识别与溯源规则实时一致 */
+export function syncUiActiveTracePrefixes(watermarks?: WatermarkItem[] | null): void {
+  uiActiveTracePrefixes = collectActiveTracePrefixes(watermarks);
+}
+
+export function getUiActiveTracePrefixes(): string[] {
+  if (uiActiveTracePrefixes !== null) return uiActiveTracePrefixes;
+  const rawWms = safeReadLocalStorage('reels_watermarks');
+  if (rawWms) {
+    try {
+      const parsed = JSON.parse(rawWms);
+      if (Array.isArray(parsed)) {
+        return collectActiveTracePrefixes(parsed);
+      }
+    } catch {
+      // ignore
+    }
+  }
+  return [];
+}
 
 function safeReadLocalStorage(key: string): string | null {
   try {
@@ -43,23 +67,27 @@ function dispatchSettingsChanged(): void {
 }
 
 export function loadImportTitleRule(settings?: Partial<AppSettings> | null): ImportTitleRule {
+  let base: ImportTitleRule = { ...DEFAULT_IMPORT_TITLE_RULE, ignoreWords: [] };
   const rawLs = safeReadLocalStorage(LS_IMPORT_RULE_KEY);
+  let loadedFromLs = false;
   if (rawLs) {
     try {
-      return normalizeImportTitleRule(JSON.parse(rawLs));
+      base = normalizeImportTitleRule(JSON.parse(rawLs));
+      loadedFromLs = true;
     } catch {
       // fall through
     }
   }
-  if (settings?.importTitleRule) {
-    return normalizeImportTitleRule(settings.importTitleRule);
+  if (!loadedFromLs && settings?.importTitleRule) {
+    base = normalizeImportTitleRule(settings.importTitleRule);
   }
-  return { ...DEFAULT_IMPORT_TITLE_RULE, ignoreWords: [] };
+  const tracePrefixes = getUiActiveTracePrefixes();
+  return tracePrefixes.length > 0 ? { ...base, tracePrefixes } : { ...base, tracePrefixes: undefined };
 }
 
 export function persistImportTitleRule(rule: ImportTitleRule): void {
-  const norm = normalizeImportTitleRule(rule);
-  safeWriteLocalStorage(LS_IMPORT_RULE_KEY, JSON.stringify(norm));
+  const { tracePrefixes: _runtimeOnly, ...rest } = normalizeImportTitleRule(rule);
+  safeWriteLocalStorage(LS_IMPORT_RULE_KEY, JSON.stringify(rest));
   dispatchSettingsChanged();
 }
 

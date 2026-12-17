@@ -116,23 +116,51 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-function findWindowsZipAsset(assets: GitHubReleaseAsset[] | undefined): GitHubReleaseAsset | null {
+function findUpdateZipAsset(
+  assets: GitHubReleaseAsset[] | undefined,
+  platform: string = typeof process !== 'undefined' ? process.platform : 'win32'
+): GitHubReleaseAsset | null {
   if (!Array.isArray(assets) || assets.length === 0) return null;
-  const preferred = assets.find((a) => {
-    const n = String(a?.name || '').toLowerCase();
-    return n.endsWith('.zip') && (n.includes('win') || n.includes('split') || n.includes('setup') || n.includes('update'));
+  const zips = assets.filter((a) => String(a?.name || '').toLowerCase().endsWith('.zip'));
+  if (zips.length === 0) return null;
+
+  if (platform === 'darwin') {
+    const macPreferred = zips.find((a) => {
+      const n = String(a.name).toLowerCase();
+      return n.includes('mac') || n.includes('darwin') || n.includes('osx') || n.includes('universal');
+    });
+    if (macPreferred) return macPreferred;
+  } else if (platform === 'win32') {
+    const nonMacZips = zips.filter((a) => {
+      const n = String(a.name).toLowerCase();
+      return !n.includes('mac') && !n.includes('darwin') && !n.includes('osx');
+    });
+    const winPreferred = nonMacZips.find((a) => {
+      const n = String(a.name).toLowerCase();
+      return n.includes('win') || n.includes('split') || n.includes('setup') || n.includes('update');
+    });
+    if (winPreferred) return winPreferred;
+    if (nonMacZips.length > 0) return nonMacZips[0];
+  }
+
+  // 绿色代码更新包（纯跨平台源码 + 前端构建产物）双系统通用兜底
+  const genericPreferred = zips.find((a) => {
+    const n = String(a.name).toLowerCase();
+    return n.includes('split') || n.includes('update') || n.includes('win');
   });
-  if (preferred) return preferred;
-  const anyZip = assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.zip'));
-  if (anyZip) return anyZip;
-  return null;
+  return genericPreferred || zips[0];
 }
 
 function findWindowsDownloadAsset(assets: GitHubReleaseAsset[] | undefined): GitHubReleaseAsset | null {
-  const zip = findWindowsZipAsset(assets);
+  const zip = findUpdateZipAsset(assets);
   if (zip) return zip;
   if (!Array.isArray(assets)) return null;
-  return assets.find((a) => String(a?.name || '').toLowerCase().endsWith('.exe')) || null;
+  return (
+    assets.find((a) => {
+      const n = String(a?.name || '').toLowerCase();
+      return n.endsWith('.exe') || n.endsWith('.dmg');
+    }) || null
+  );
 }
 
 /**
@@ -141,7 +169,8 @@ function findWindowsDownloadAsset(assets: GitHubReleaseAsset[] | undefined): Git
 export function selectTargetRelease(
   releases: GitHubReleaseItem[],
   currentVersion: string,
-  channel: UpdateChannel
+  channel: UpdateChannel,
+  platform?: string
 ): ResolvedReleaseInfo | null {
   if (!Array.isArray(releases) || releases.length === 0) return null;
 
@@ -168,7 +197,7 @@ export function selectTargetRelease(
       continue;
     }
 
-    const zipAsset = findWindowsZipAsset(rel.assets);
+    const zipAsset = findUpdateZipAsset(rel.assets, platform);
     const rawHtmlUrl = String(rel.html_url || '').trim();
     const safeHtmlUrl = isAllowedUpdateDownloadUrl(rawHtmlUrl) ? rawHtmlUrl : '';
     const rawDownloadUrl = zipAsset?.browser_download_url
@@ -269,9 +298,11 @@ export function isSafeUpdateRelativePath(relPath: string): boolean {
   if (/^[a-zA-Z]:/.test(norm)) return false;
   const parts = norm.split('/').filter(Boolean);
   if (parts.length === 0) return false;
-  if (parts.some((p) => p === '..' || p === '.')) return false;
+  if (parts.some((p) => p === '..' || p === '.' || p === '__MACOSX' || p === '.DS_Store' || p.startsWith('._'))) {
+    return false;
+  }
   const top = parts[0].toLowerCase();
-  if (PROTECTED_TOP_DIRS.has(top)) return false;
+  if (PROTECTED_TOP_DIRS.has(top) || top === '__macosx') return false;
   if (top === '.env' || top.startsWith('.env.')) return false;
   return true;
 }

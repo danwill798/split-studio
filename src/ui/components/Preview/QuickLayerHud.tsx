@@ -11,11 +11,12 @@ import {
   buildResetSizePatch,
   buildResetAllPatch,
   isSplitAnchoredLayer,
+  measureLiveTextCardHeight,
   DEFAULT_FONT_SIZE,
   CANVAS_W,
   CANVAS_H,
 } from '../layer-editor/quickTransform.js';
-import { computeSplitAnchorOffset, detectSplitAnchorBias } from '../../../shared/layout.js';
+import { buildSplitBiasPatch, detectSplitAnchorBias } from '../../../shared/layout.js';
 import {
   buildGroupCenterPositionPatches,
   buildGroupSplitAlignPatches,
@@ -444,7 +445,7 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
       onBatchPatch(buildGroupSplitAlignPatches(groupMembers, b, { splitPx }));
       return;
     }
-    onPatch({ anchor: 'split', anchorBias: b, anchorOffsetY: computeSplitAnchorOffset(b, layer.h || 0, 0) });
+    onPatch(buildSplitBiasPatch(layer, b, measureLiveTextCardHeight(layer)));
   };
 
   const applySplitOffset = (v: number) => {

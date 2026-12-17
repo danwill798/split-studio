@@ -7,6 +7,16 @@ if (process.env.SPLIT_STUDIO_USER_DATA_DIR) {
   app.setPath('userData', process.env.SPLIT_STUDIO_USER_DATA_DIR);
 }
 
+// macOS 从 Finder / Dock 启动 GUI 应用时环境变量 PATH 仅含 /usr/bin:/bin，提前补齐 Homebrew 与常用路径
+if (process.platform !== 'win32') {
+  const extraDirs = ['/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'];
+  const curParts = (process.env.PATH || '').split(path.delimiter).filter(Boolean);
+  for (const d of extraDirs) {
+    if (!curParts.includes(d)) curParts.push(d);
+  }
+  process.env.PATH = curParts.join(path.delimiter);
+}
+
 let mainWindow = null;
 let stillWindow = null;
 let serverHandle = null;

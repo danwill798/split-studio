@@ -135,36 +135,75 @@ export function getFontFaceCssForFamily(familyStr?: string, weight: number = 700
     const fontFiles = fs.readdirSync(fontDir).filter((f) => /\.(ttf|otf)$/i.test(f));
     if (fontFiles.length === 0) return null;
 
-    const variableFile = fontFiles.find((f) => /variable/i.test(f) && !/italic/i.test(f));
-    let targetFile = variableFile || fontFiles[0];
-    if (!variableFile) {
-      if (weight >= 800) {
-        targetFile =
-          fontFiles.find(
-            (f) => /black|extra[\s_-]*bold|heavy|ultra[\s_-]*bold/i.test(f) && !/italic/i.test(f)
-          ) ||
-          fontFiles.find((f) => /bold/i.test(f) && !/italic/i.test(f)) ||
-          fontFiles[0];
-      } else if (weight >= 600) {
-        targetFile =
-          fontFiles.find(
-            (f) => /semi[\s_-]*bold|demi[\s_-]*bold|bold/i.test(f) && !/italic/i.test(f)
-          ) || fontFiles[0];
-      } else {
-        targetFile =
-          fontFiles.find((f) => /regular|normal|book/i.test(f) && !/italic/i.test(f)) ||
-          fontFiles[0];
+    const toFaceRule = (file: string, weightRange: string, style: 'normal' | 'italic'): string | null => {
+      const filePath = path.join(fontDir!, file);
+      if (!fs.existsSync(filePath)) return null;
+      const ext = path.extname(file).toLowerCase();
+      const format = ext === '.otf' ? 'opentype' : 'truetype';
+      const base64 = fs.readFileSync(filePath).toString('base64');
+      const dataUri = `data:font/${format};charset=utf-8;base64,${base64}`;
+      return `@font-face {\n  font-family: '${primaryFamily}';\n  src: url('${dataUri}') format('${format}');\n  font-weight: ${weightRange};\n  font-style: ${style};\n  font-display: block;\n}`;
+    };
+
+    const rules: string[] = [];
+    const varNormal = fontFiles.find((f) => /variable/i.test(f) && !/italic/i.test(f));
+    const varItalic = fontFiles.find((f) => /variable/i.test(f) && /italic/i.test(f));
+
+    if (varNormal) {
+      const r = toFaceRule(varNormal, '100 900', 'normal');
+      if (r) rules.push(r);
+      if (varItalic) {
+        const ri = toFaceRule(varItalic, '100 900', 'italic');
+        if (ri) rules.push(ri);
+      }
+    } else {
+      const normalFiles = fontFiles.filter((f) => !/italic/i.test(f));
+      const italicFiles = fontFiles.filter((f) => /italic/i.test(f));
+
+      const regFile =
+        normalFiles.find((f) => /regular|normal|book/i.test(f)) || normalFiles[0] || fontFiles[0];
+      const boldFile = normalFiles.find(
+        (f) =>
+          /(?:^|[-_\s])bold(?:\.|$)/i.test(f) ||
+          (/bold/i.test(f) && !/extra|semi|demi|ultra/i.test(f))
+      );
+      const blackFile = normalFiles.find((f) =>
+        /black|extra[\s_-]*bold|heavy|ultra[\s_-]*bold/i.test(f)
+      );
+
+      if (regFile && (boldFile || blackFile)) {
+        const rReg = toFaceRule(regFile, '100 500', 'normal');
+        if (rReg) rules.push(rReg);
+        if (boldFile && blackFile && boldFile !== blackFile) {
+          const rBold = toFaceRule(boldFile, '600 799', 'normal');
+          const rBlack = toFaceRule(blackFile, '800 900', 'normal');
+          if (rBold) rules.push(rBold);
+          if (rBlack) rules.push(rBlack);
+        } else {
+          const heavyFile = boldFile || blackFile!;
+          const rHeavy = toFaceRule(heavyFile, '600 900', 'normal');
+          if (rHeavy) rules.push(rHeavy);
+        }
+      } else if (regFile) {
+        const rOnly = toFaceRule(regFile, '100 900', 'normal');
+        if (rOnly) rules.push(rOnly);
+      }
+
+      const regItalic = italicFiles.find((f) => !/bold|black|heavy/i.test(f));
+      const boldItalic = italicFiles.find((f) => /bold|black|heavy/i.test(f));
+      if (regItalic && boldItalic) {
+        const r1 = toFaceRule(regItalic, '100 500', 'italic');
+        const r2 = toFaceRule(boldItalic, '600 900', 'italic');
+        if (r1) rules.push(r1);
+        if (r2) rules.push(r2);
+      } else if (regItalic || boldItalic) {
+        const rI = toFaceRule((regItalic || boldItalic)!, '100 900', 'italic');
+        if (rI) rules.push(rI);
       }
     }
 
-    const filePath = path.join(fontDir, targetFile);
-    if (!fs.existsSync(filePath)) return null;
-
-    const ext = path.extname(targetFile).toLowerCase();
-    const format = ext === '.otf' ? 'opentype' : 'truetype';
-    const base64 = fs.readFileSync(filePath).toString('base64');
-    const dataUri = `data:font/${format};charset=utf-8;base64,${base64}`;
-    const cssRule = `@font-face {\n  font-family: '${primaryFamily}';\n  src: url('${dataUri}') format('${format}');\n  font-weight: 100 900;\n  font-style: normal;\n  font-display: block;\n}`;
+    if (rules.length === 0) return null;
+    const cssRule = rules.join('\n');
     fontCssCache.set(cacheKey, cssRule);
     return cssRule;
   } catch (err) {
@@ -185,7 +224,11 @@ const trimMetaMemoryCache = new Map<
   { filePath: string; crop: { x: number; y: number; w: number; h: number } | null }
 >();
 
-function resolveTrimmedStill(fullPngPath: string): {
+function resolveTrimmedStill(
+  fullPngPath: string,
+  expectedW?: number,
+  expectedH?: number
+): {
   filePath: string;
   crop: { x: number; y: number; w: number; h: number } | null;
 } {
@@ -205,12 +248,18 @@ function resolveTrimmedStill(fullPngPath: string): {
         trimMetaMemoryCache.set(fullPngPath, res);
         return res;
       }
+      const dimsOk =
+        (!expectedW || !parsed?.fullW || parsed.fullW === expectedW) &&
+        (!expectedH || !parsed?.fullH || parsed.fullH === expectedH);
       if (
+        dimsOk &&
         parsed &&
         typeof parsed.x === 'number' &&
         typeof parsed.y === 'number' &&
         typeof parsed.w === 'number' &&
         typeof parsed.h === 'number' &&
+        parsed.w > 0 &&
+        parsed.h > 0 &&
         fs.existsSync(trimPngPath) &&
         fs.statSync(trimPngPath).size > 0
       ) {
@@ -225,10 +274,25 @@ function resolveTrimmedStill(fullPngPath: string): {
   }
 
   const rect: PngCropRect | null = trimTransparentPng(fullPngPath, trimPngPath);
+  if (
+    rect &&
+    ((expectedW && rect.fullW !== expectedW) || (expectedH && rect.fullH !== expectedH))
+  ) {
+    try {
+      if (fs.existsSync(trimPngPath)) fs.unlinkSync(trimPngPath);
+    } catch {}
+    const res = { filePath: fullPngPath, crop: null };
+    trimMetaMemoryCache.set(fullPngPath, res);
+    return res;
+  }
   try {
     fs.writeFileSync(
       cropMetaPath,
-      JSON.stringify(rect ? { x: rect.x, y: rect.y, w: rect.w, h: rect.h } : { none: true }),
+      JSON.stringify(
+        rect
+          ? { x: rect.x, y: rect.y, w: rect.w, h: rect.h, fullW: rect.fullW, fullH: rect.fullH }
+          : { none: true }
+      ),
       'utf8'
     );
   } catch {}
@@ -280,7 +344,7 @@ export async function renderCardStill(
   } = layer as StillLayer & { text?: string };
 
   const cachePayload = {
-    cacheVersion: 7,
+    cacheVersion: 8,
     canvas: [canvasW, canvasH],
     layer: styleOnly,
     text: displayText,
@@ -295,7 +359,7 @@ export async function renderCardStill(
   const filePath = path.join(stillsCacheDir, `${hash}.png`);
 
   if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
-    const trimmed = resolveTrimmedStill(filePath);
+    const trimmed = resolveTrimmedStill(filePath, canvasW, canvasH);
     return { filePath: trimmed.filePath, crop: trimmed.crop, cacheHit: true, hash };
   }
 
@@ -348,7 +412,7 @@ export async function renderCardStill(
     writeFileAtomic(filePath, pngBuf);
   });
 
-  const trimmed = resolveTrimmedStill(filePath);
+  const trimmed = resolveTrimmedStill(filePath, canvasW, canvasH);
   return { filePath: trimmed.filePath, crop: trimmed.crop, cacheHit, hash };
 }
 
@@ -379,13 +443,13 @@ export async function renderWatermarkStill(
 
   const hash = crypto
     .createHash('sha256')
-    .update(JSON.stringify({ renderVersion: 2, watermarks: preparedWatermarks, canvas: [canvasW, canvasH] }))
+    .update(JSON.stringify({ renderVersion: 3, watermarks: preparedWatermarks, canvas: [canvasW, canvasH] }))
     .digest('hex')
     .slice(0, 40);
 
   const filePath = path.join(stillsCacheDir, `wm_${hash}.png`);
   if (fs.existsSync(filePath) && fs.statSync(filePath).size > 0) {
-    const trimmed = resolveTrimmedStill(filePath);
+    const trimmed = resolveTrimmedStill(filePath, canvasW, canvasH);
     return { filePath: trimmed.filePath, crop: trimmed.crop, cacheHit: true, hash };
   }
 
@@ -409,7 +473,7 @@ export async function renderWatermarkStill(
     writeFileAtomic(filePath, pngBuf);
   });
 
-  const trimmed = resolveTrimmedStill(filePath);
+  const trimmed = resolveTrimmedStill(filePath, canvasW, canvasH);
   return { filePath: trimmed.filePath, crop: trimmed.crop, cacheHit, hash };
 }
 

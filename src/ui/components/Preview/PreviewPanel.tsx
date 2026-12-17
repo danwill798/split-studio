@@ -20,6 +20,7 @@ import {
 } from '../../../shared/layout.js';
 import { CanvasRatio, GridNode, Row } from '../../../shared/types.js';
 import { WatermarkOverlay } from '../WatermarkOverlay.js';
+import { resolveWatermarksForRow } from '../../../shared/watermark-trace.js';
 import { DynamicSubtitleOverlay } from './DynamicSubtitleOverlay.js';
 import { QuickLayerHud } from './QuickLayerHud.js';
 import { getEnhanceCssFilter } from '../../../shared/video-enhance.js';
@@ -1788,8 +1789,17 @@ export const PreviewPanel: React.FC<PreviewPanelProps> = ({ hideTopHeader }) => 
           {/* 动态高亮英文字幕实时预览 */}
           <DynamicSubtitleOverlay spec={spec} previewTime={previewTime} previewScale={previewScale} />
 
-          {/* AI 水印 */}
-          <WatermarkOverlay watermarks={watermarks} width={canvasW} height={canvasH} scale={previewScale} />
+          {/* AI 水印（支持每条任务动态溯源变量实时解析） */}
+          <WatermarkOverlay
+            watermarks={resolveWatermarksForRow(watermarks, activeRow, {
+              layout: currentTab?.layout,
+              gridLayout: currentTab?.gridLayout,
+              defaults,
+            })}
+            width={canvasW}
+            height={canvasH}
+            scale={previewScale}
+          />
 
           {/* 平台安全区参考（仅预览，pointer-events: none，不进入导出） */}
           <SafeZoneOverlay mode={safeZone} />

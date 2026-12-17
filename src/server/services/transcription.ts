@@ -3,7 +3,8 @@ import path from 'path';
 import crypto from 'crypto';
 import https from 'https';
 import { execFile } from 'child_process';
-import { cacheDir, getSettings } from './storage.js';
+import { cacheDir, getSettings, rootDir } from './storage.js';
+import { validateBinaryPath } from '../security.js';
 import type { TranscriptWord } from '../../shared/types.js';
 import { parseSrtToWords } from '../../shared/subtitles-ass.js';
 
@@ -115,6 +116,10 @@ function httpsRequest(
 
 async function extractMonoAudio(videoPath: string, format: 'mp3' | 'wav'): Promise<string> {
   const settings = getSettings();
+  const ffCheck = validateBinaryPath(settings.ffmpegPath, 'ffmpeg', rootDir);
+  if (!ffCheck.ok) {
+    throw new Error(ffCheck.error);
+  }
   const tmpDir = path.join(subtitlesCacheDir, '_tmp');
   fs.mkdirSync(tmpDir, { recursive: true });
   const outPath = path.join(tmpDir, `asr_${Date.now()}_${Math.random().toString(36).slice(2, 8)}.${format}`);
@@ -122,7 +127,7 @@ async function extractMonoAudio(videoPath: string, format: 'mp3' | 'wav'): Promi
     format === 'wav'
       ? ['-y', '-i', videoPath, '-vn', '-ar', '16000', '-ac', '1', outPath]
       : ['-y', '-i', videoPath, '-vn', '-ar', '16000', '-ac', '1', '-b:a', '64k', outPath];
-  await execFilePromise(settings.ffmpegPath, args, 180000);
+  await execFilePromise(ffCheck.resolved, args, 180000);
   return outPath;
 }
 

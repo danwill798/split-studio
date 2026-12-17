@@ -328,15 +328,78 @@ export async function renderRowWithFfmpeg(
   };
 
   const useCudaDecode = activeEncoder === 'h264_nvenc';
+
+  // 防呆兜底校验：绝不允许任何 *_trim.png 在缺失对应 stillCrop 时传入 FFmpeg
+  const safeStillPaths: Record<string, string> = { ...(options.stillPaths || {}) };
+  const safeStillCrops: Record<string, { x: number; y: number; w: number; h: number }> = {
+    ...(options.stillCrops || {}),
+  };
+  for (const [layerId, pngPath] of Object.entries(safeStillPaths)) {
+    if (pngPath && /_trim\.png$/i.test(pngPath) && !safeStillCrops[layerId]) {
+      const baseNoTrim = pngPath.replace(/_trim\.png$/i, '');
+      const cropMetaPath = `${baseNoTrim}.crop.json`;
+      const fullPngPath = `${baseNoTrim}.png`;
+      let recovered = false;
+      if (fs.existsSync(cropMetaPath)) {
+        try {
+          const parsed = JSON.parse(fs.readFileSync(cropMetaPath, 'utf8'));
+          if (
+            parsed &&
+            typeof parsed.x === 'number' &&
+            typeof parsed.y === 'number' &&
+            typeof parsed.w === 'number' &&
+            typeof parsed.h === 'number' &&
+            parsed.w > 0 &&
+            parsed.h > 0
+          ) {
+            safeStillCrops[layerId] = { x: parsed.x, y: parsed.y, w: parsed.w, h: parsed.h };
+            recovered = true;
+          }
+        } catch {}
+      }
+      if (!recovered && fs.existsSync(fullPngPath)) {
+        safeStillPaths[layerId] = fullPngPath;
+      }
+    }
+  }
+  let safeWatermarkPath = options.watermarkPath;
+  let safeWatermarkCrop = options.watermarkCrop;
+  if (safeWatermarkPath && /_trim\.png$/i.test(safeWatermarkPath) && !safeWatermarkCrop) {
+    const baseNoTrim = safeWatermarkPath.replace(/_trim\.png$/i, '');
+    const cropMetaPath = `${baseNoTrim}.crop.json`;
+    const fullPngPath = `${baseNoTrim}.png`;
+    let recovered = false;
+    if (fs.existsSync(cropMetaPath)) {
+      try {
+        const parsed = JSON.parse(fs.readFileSync(cropMetaPath, 'utf8'));
+        if (
+          parsed &&
+          typeof parsed.x === 'number' &&
+          typeof parsed.y === 'number' &&
+          typeof parsed.w === 'number' &&
+          typeof parsed.h === 'number' &&
+          parsed.w > 0 &&
+          parsed.h > 0
+        ) {
+          safeWatermarkCrop = { x: parsed.x, y: parsed.y, w: parsed.w, h: parsed.h };
+          recovered = true;
+        }
+      } catch {}
+    }
+    if (!recovered && fs.existsSync(fullPngPath)) {
+      safeWatermarkPath = fullPngPath;
+    }
+  }
+
   const args = buildFfmpegArgs(
     { ...spec, outputPath: partPath },
     {
       encoder: activeEncoder,
       quality: activeQuality,
-      stillPaths: options.stillPaths,
-      stillCrops: options.stillCrops,
-      watermarkPath: options.watermarkPath,
-      watermarkCrop: options.watermarkCrop,
+      stillPaths: safeStillPaths,
+      stillCrops: safeStillCrops,
+      watermarkPath: safeWatermarkPath,
+      watermarkCrop: safeWatermarkCrop,
       threads,
       inputThreads: 1,
       filterThreads,
@@ -376,15 +439,17 @@ export async function renderRowWithFfmpeg(
         {
           encoder: activeEncoder,
           quality: activeQuality,
-          stillPaths: options.stillPaths,
-          watermarkPath: options.watermarkPath,
+          stillPaths: safeStillPaths,
+          stillCrops: safeStillCrops,
+          watermarkPath: safeWatermarkPath,
+          watermarkCrop: safeWatermarkCrop,
           threads: wasCrash ? 1 : threads,
           inputThreads: 1,
           filterThreads: wasCrash ? 1 : filterThreads,
           hwDecode: false,
           nvencBRef: false,
           maxFileSizeMB: options.maxFileSizeMB,
-      subtitleAssPath,
+          subtitleAssPath,
         }
       );
       result = await runFfmpegProcess(
@@ -410,14 +475,16 @@ export async function renderRowWithFfmpeg(
         {
           encoder: activeEncoder,
           quality: activeQuality,
-          stillPaths: options.stillPaths,
-          watermarkPath: options.watermarkPath,
+          stillPaths: safeStillPaths,
+          stillCrops: safeStillCrops,
+          watermarkPath: safeWatermarkPath,
+          watermarkCrop: safeWatermarkCrop,
           threads: Math.max(2, Math.min(8, threads || 4)),
           inputThreads: 1,
           filterThreads: Math.max(1, Math.min(4, filterThreads || 2)),
           hwDecode: false,
           maxFileSizeMB: options.maxFileSizeMB,
-      subtitleAssPath,
+          subtitleAssPath,
         }
       );
 
@@ -440,14 +507,16 @@ export async function renderRowWithFfmpeg(
             {
               encoder: 'libx264',
               quality: activeQuality,
-              stillPaths: options.stillPaths,
-              watermarkPath: options.watermarkPath,
+              stillPaths: safeStillPaths,
+              stillCrops: safeStillCrops,
+              watermarkPath: safeWatermarkPath,
+              watermarkCrop: safeWatermarkCrop,
               threads: 1,
               inputThreads: 1,
               filterThreads: 1,
               hwDecode: false,
               maxFileSizeMB: options.maxFileSizeMB,
-      subtitleAssPath,
+              subtitleAssPath,
             }
           );
           result = await runFfmpegProcess(

@@ -2,6 +2,7 @@ import { nanoid } from 'nanoid';
 import { Project, Row, Preset, TabLayout } from './types.js';
 import { BUILTIN_PRESETS, DEFAULT_PROJECT_DEFAULTS, DEFAULT_WATERMARKS, createEmptyRow } from './defaults.js';
 import { DEFAULT_NAMING, cleanTitleFromFilename, hasRawFilenameArtifacts } from './naming.js';
+import { collectActiveTracePrefixes } from './watermark-trace.js';
 import { migrateLegacyWaLayer } from './wa-card.js';
 import { normalizeGridTree } from './layout.js';
 import { parseRuns, serializeRuns } from './rich-runs.js';
@@ -46,13 +47,18 @@ function normalizeTitleCompare(s: string): string {
  * 1. 先清理现有标题中残留的后缀/前缀序号与扩展名（如 "-2"、"007_"、".mp4"）
  * 2. 若现有标题为空或属于错删了自然开头的数字（如源视频是 "3 Truths..." 而标题被历史版本误裁成 "Truths..."），则用视频源名重新完整还原
  */
-export function recoverRowTitleFromVideo(currentTitle: string, longVideo?: string): string {
+export function recoverRowTitleFromVideo(
+  currentTitle: string,
+  longVideo?: string,
+  tracePrefixes?: string[]
+): string {
+  const rule = tracePrefixes && tracePrefixes.length > 0 ? { tracePrefixes } : undefined;
   let cleaned = String(currentTitle || '');
-  if (cleaned && hasRawFilenameArtifacts(cleaned)) {
-    cleaned = cleanTitleFromFilename(cleaned) || cleaned;
+  if (cleaned && hasRawFilenameArtifacts(cleaned, tracePrefixes)) {
+    cleaned = cleanTitleFromFilename(cleaned, rule) || cleaned;
   }
   if (!longVideo) return cleaned;
-  const fromVideo = cleanTitleFromFilename(longVideo);
+  const fromVideo = cleanTitleFromFilename(longVideo, rule);
   if (!fromVideo) return cleaned;
 
   const trimmed = cleaned.trim();
@@ -243,6 +249,8 @@ export function sanitizeAndMigrateProject(raw: any): Project {
   const watermarks = Array.isArray(raw.watermarks)
     ? raw.watermarks
     : JSON.parse(JSON.stringify(DEFAULT_WATERMARKS));
+  const tracePrefixes = collectActiveTracePrefixes(watermarks);
+  const traceTitleRule = tracePrefixes.length > 0 ? { tracePrefixes } : undefined;
 
   const naming = {
     ...DEFAULT_NAMING,
@@ -282,9 +290,9 @@ export function sanitizeAndMigrateProject(raw: any): Project {
         for (const [k, v] of Object.entries(row.texts)) {
           if (v !== undefined && v !== null) {
             let str = sanitizeCorruptedRichText(String(v));
-            // 自动清洗标题中残留的开头序号（如 007_）、后缀序号（如 -2）或结尾扩展名，并在误删开头自然数字时用源文件名恢复
+            // 自动清洗标题中残留的开头序号（如 007_）、后缀序号（如 -2）、已开启的溯源前缀或结尾扩展名
             if (k === 'title') {
-              str = recoverRowTitleFromVideo(str, longVideo);
+              str = recoverRowTitleFromVideo(str, longVideo, tracePrefixes);
             }
             texts[k] = str;
           }
@@ -305,7 +313,11 @@ export function sanitizeAndMigrateProject(raw: any): Project {
                 layer.defaultText.trim() &&
                 !sampleTitles.has(layer.defaultText.trim())
               ) {
-                const recovered = recoverRowTitleFromVideo(layer.defaultText, longVideo);
+                const recovered = recoverRowTitleFromVideo(
+                  layer.defaultText,
+                  longVideo,
+                  tracePrefixes
+                );
                 if (recovered && !recoveredLayerTitle) recoveredLayerTitle = recovered;
                 if (recovered !== layer.defaultText) {
                   return { ...layer, defaultText: recovered };
@@ -319,7 +331,7 @@ export function sanitizeAndMigrateProject(raw: any): Project {
         if (recoveredLayerTitle) {
           texts.title = recoveredLayerTitle;
         } else if (longVideo) {
-          texts.title = cleanTitleFromFilename(longVideo);
+          texts.title = cleanTitleFromFilename(longVideo, traceTitleRule);
         }
       }
 

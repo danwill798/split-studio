@@ -18,6 +18,7 @@ import {
 } from '../../shared/naming.js';
 import { probeFiles } from './probe.js';
 import { renderCardStill, renderWatermarkStill, rasterizeSvgToPng } from './stills.js';
+import { resolveWatermarksForRow } from '../../shared/watermark-trace.js';
 import { renderRowWithFfmpeg, RenderRowProgress, killFfmpegProcess } from './ffmpeg.js';
 import { getSettings, allocateDateOutputDir, resolveSafeOutputBaseDir, rootDir } from './storage.js';
 import { detectGpuCapabilities } from './gpu-probe.js';
@@ -593,7 +594,11 @@ export class RenderQueue extends EventEmitter {
             if (this.cancelledIds.has(next.id) || next.status !== 'pending') break;
             await renderCardStill(layer as any, layer.text, spec.width, spec.height);
           }
-          const activeWatermarks = (proj.watermarks || []).filter((w) => w.enabled);
+          const activeWatermarks = resolveWatermarksForRow(proj.watermarks, next.row, {
+            layout: next.tabLayout,
+            gridLayout: next.tabGridLayout,
+            defaults: proj.defaults,
+          }).filter((w) => w.enabled && (w.type === 'image' || Boolean((w.text || '').trim())));
           if (
             activeWatermarks.length > 0 &&
             !this.cancelledIds.has(next.id) &&
@@ -898,10 +903,14 @@ export class RenderQueue extends EventEmitter {
         }
       }
 
-      // 渲染启用中的 AI 水印 (VideoKit 架构移植)
+      // 渲染启用中的 AI 水印（按当前任务主/副视频自动解析溯源变量，每条任务独立缓存渲染）
       let watermarkPath: string | undefined;
       let watermarkCrop: { x: number; y: number; w: number; h: number } | undefined;
-      const activeWatermarks = (project.watermarks || []).filter((w) => w.enabled);
+      const activeWatermarks = resolveWatermarksForRow(project.watermarks, item.row, {
+        layout: item.tabLayout,
+        gridLayout: item.tabGridLayout,
+        defaults: project.defaults,
+      }).filter((w) => w.enabled && (w.type === 'image' || Boolean((w.text || '').trim())));
       if (activeWatermarks.length > 0) {
         try {
           const wmRes = await renderWatermarkStill(activeWatermarks, spec.width, spec.height);

@@ -15,6 +15,7 @@ import {
   ensureQuestionPunctuation,
   sanitizeFilename,
 } from '../../shared/naming.js';
+import { collectActiveTracePrefixes } from '../../shared/watermark-trace.js';
 import { resolveRow } from '../../shared/resolve.js';
 import { getRowLayers } from '../../shared/row-layers.js';
 import type {
@@ -316,13 +317,17 @@ function sanitizeRowMediaSlotPath(raw: unknown): string | null {
   return trimmed;
 }
 
-function applyRowPatch(row: Row, patch: Record<string, unknown>): void {
+function applyRowPatch(row: Row, patch: Record<string, unknown>, tracePrefixes?: string[]): void {
   const nextLong = sanitizeRowMediaSlotPath(patch.longVideo);
   if (nextLong !== null && nextLong !== row.longVideo) {
     row.longVideo = nextLong;
     row.duration = null;
     if (nextLong) {
-      const clean = cleanTitleFromFilename(nextLong) || baseNameOf(nextLong).replace(/\.[^.]+$/, '');
+      const clean =
+        cleanTitleFromFilename(
+          nextLong,
+          tracePrefixes && tracePrefixes.length > 0 ? { tracePrefixes } : undefined
+        ) || baseNameOf(nextLong).replace(/\.[^.]+$/, '');
       if (clean) {
         if (patch.exportName === undefined) row.exportName = sanitizeFilename(clean);
         if (patch.title === undefined) {
@@ -997,7 +1002,7 @@ export async function callMcpTool(
         );
         const tab = findTab(project, typeof args.tabId === 'string' ? args.tabId : undefined);
         const newRow = createEmptyRow();
-        applyRowPatch(newRow, args);
+        applyRowPatch(newRow, args, collectActiveTracePrefixes(project.watermarks));
         tab.rows.push(newRow);
         saveProjectAndNotify(filePath, projectId, project, `MCP 新增任务 #${tab.rows.length}`);
         return jsonText({
@@ -1026,7 +1031,7 @@ export async function callMcpTool(
           typeof args.rowId === 'string' ? args.rowId : undefined,
           typeof args.rowIndex === 'number' ? args.rowIndex : undefined
         );
-        applyRowPatch(row, patch);
+        applyRowPatch(row, patch, collectActiveTracePrefixes(project.watermarks));
         saveProjectAndNotify(filePath, projectId, project, `MCP 更新任务 #${index + 1}`);
         return jsonText({
           ok: true,
@@ -1061,10 +1066,11 @@ export async function callMcpTool(
         let updatedWaCards = 0;
         let punctuatedCount = 0;
 
+        const tracePrefixes = collectActiveTracePrefixes(project.watermarks);
         for (const row of targetRows) {
           let touched = false;
           if (patch) {
-            applyRowPatch(row, patch);
+            applyRowPatch(row, patch, tracePrefixes);
             touched = true;
           }
           if (punctuateTitles && row.texts?.title) {
@@ -1740,10 +1746,18 @@ export async function callMcpTool(
             groupMap.set(compKey, g);
             groups.push(g);
           }
+          const contactTracePrefixes = collectActiveTracePrefixes(project.watermarks);
           g.rows.push({
             rowIndex,
             rowId: row.id,
-            title: row.texts?.title || cleanTitleFromFilename(row.longVideo || '') || row.exportName || '',
+            title:
+              row.texts?.title ||
+              cleanTitleFromFilename(
+                row.longVideo || '',
+                contactTracePrefixes.length > 0 ? { tracePrefixes: contactTracePrefixes } : undefined
+              ) ||
+              row.exportName ||
+              '',
           });
         }
 

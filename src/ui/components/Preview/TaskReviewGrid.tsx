@@ -49,6 +49,10 @@ import {
 import { TextCard, cleanAllRichTextArtifacts } from '../../../remotion/components/TextCard';
 import { WaCard } from '../../../remotion/components/WaCard';
 import { WatermarkOverlay } from '../WatermarkOverlay.js';
+import {
+  collectActiveTracePrefixes,
+  resolveWatermarksForRow,
+} from '../../../shared/watermark-trace.js';
 import { computeLayerAnimFrame } from '../../../shared/layer-anim.js';
 
 function getLayoutBadge(layout?: TabLayout | null) {
@@ -352,9 +356,15 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
       ? row.customLayers!.length
       : presetObj?.layers?.length || 0;
 
+    const tracePrefixes = collectActiveTracePrefixes(watermarks);
     const rawTitle =
       (row.texts?.title || '').trim() ||
-      (row.longVideo ? cleanTitleFromFilename(row.longVideo) : '') ||
+      (row.longVideo
+        ? cleanTitleFromFilename(
+            row.longVideo,
+            tracePrefixes.length > 0 ? { tracePrefixes } : undefined
+          )
+        : '') ||
       (row.exportName || '').trim() ||
       `任务 #${origIndex + 1}`;
     const displayTitle = cleanAllRichTextArtifacts(rawTitle) || rawTitle;
@@ -647,8 +657,17 @@ const ReviewTaskCard: React.FC<ReviewCardProps> = React.memo(
                 );
               })}
 
-              {/* AI 水印 */}
-              <WatermarkOverlay watermarks={watermarks} width={canvasW} height={canvasH} scale={stageScale} />
+              {/* AI 水印（每张卡片按各自素材实时解析溯源水印） */}
+              <WatermarkOverlay
+                watermarks={resolveWatermarksForRow(watermarks, row, {
+                  layout: tabLayout,
+                  gridLayout: tabGridLayout,
+                  defaults: resolveProjectStub.defaults,
+                })}
+                width={canvasW}
+                height={canvasH}
+                scale={stageScale}
+              />
             </div>
           ) : (
             <div style={{ color: '#475569', fontSize: 11 }}>加载预览中...</div>

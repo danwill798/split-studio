@@ -166,9 +166,13 @@ export function usePreviewLayerDrag({
     const applyAnchor = (patch: Record<string, any>, newY: number, newH: number) => {
       if (ref.isSplitAnchored) {
         const newOffset = Math.round(newY + newH / 2 - actualSplitPx);
+        const nextBias = detectSplitAnchorBias(newOffset);
         patch.anchor = 'split';
-        patch.anchorBias = detectSplitAnchorBias(newOffset);
+        patch.anchorBias = nextBias;
         patch.anchorOffsetY = newOffset;
+        if (ref.layerType === 'textCard' && ref.normalizedH) {
+          patch.growFrom = nextBias === 'above' ? 'bottom' : nextBias === 'below' ? 'top' : 'center';
+        }
       } else {
         patch.anchor = 'canvas';
         patch.anchorOffsetY = undefined;

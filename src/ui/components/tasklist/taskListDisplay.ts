@@ -1,4 +1,5 @@
 import { cleanTitleFromFilename } from '../../../shared/naming.js';
+import { getUiActiveTracePrefixes } from '../../utils/namingPrefs.js';
 import {
   BUILTIN_GRID_PRESETS,
   describeGridTreeStructure,
@@ -101,7 +102,15 @@ export function getTaskDisplayTitle(
   const fromTitle = collapseWhitespace(stripRichTextMarkup(row.texts?.title));
   if (fromTitle) return stripTabPrefix(fromTitle, tabName);
 
-  const fromVideo = row.longVideo ? collapseWhitespace(cleanTitleFromFilename(row.longVideo)) : '';
+  const tracePrefixes = getUiActiveTracePrefixes();
+  const fromVideo = row.longVideo
+    ? collapseWhitespace(
+        cleanTitleFromFilename(
+          row.longVideo,
+          tracePrefixes.length > 0 ? { tracePrefixes } : undefined
+        )
+      )
+    : '';
   if (fromVideo) return stripTabPrefix(fromVideo, tabName);
 
   const fromExport = collapseWhitespace(row.exportName);

@@ -894,7 +894,8 @@ export function primaryHorizontalSplitPx(
   const tree = root ? normalizeGridTree(root) : DEFAULT_GRID_LAYOUT;
   if (tree.type === 'split' && tree.dir === 'h') {
     const r = Math.max(SPLIT_MIN, Math.min(SPLIT_MAX, tree.ratio || 0.5));
-    return Math.round(totalH * r);
+    // 与 resolveGridTree 的首段高度公式保持 0 像素误差
+    return Math.max(40, Math.min(totalH - 40, evenFloor(totalH * r)));
   }
   const { cells, lines } = resolveGridTree(tree, 1080, totalH);
   const longCell = cells.find((c) => c.role === 'long');
@@ -1378,6 +1379,42 @@ export function detectSplitAnchorBias(offset: number): SplitAnchorBias {
   if (offset <= -20) return 'above';
   if (offset >= 20) return 'below';
   return 'center';
+}
+
+/**
+ * 构造点击「偏上 / 居中 / 偏下」对齐分界线的统一补丁：
+ * - 优先使用高自适应/全自适应文字卡的实时渲染高度 measuredVisualH，消除过期设计框高度导致的贴缝偏差；
+ * - 同步设置文字卡的生长方向 growFrom（偏上=bottom 向上长、偏下=top 向下长、居中=center），
+ *   确保同批次 1/2/3 行不同长度标题都牢牢钉在分界线同侧，绝不「漏」过分界线。
+ */
+export function buildSplitBiasPatch(
+  layer: {
+    type?: string;
+    h?: number;
+    sizing?: string;
+    heightMode?: string;
+  },
+  bias: SplitAnchorBias,
+  measuredVisualH?: number | null
+): Record<string, any> {
+  const isAutoText =
+    layer.type === 'textCard' &&
+    layer.sizing !== 'fixed' &&
+    !(layer.sizing === undefined && layer.heightMode === 'fixed');
+  const effH =
+    isAutoText && typeof measuredVisualH === 'number' && Number.isFinite(measuredVisualH) && measuredVisualH > 0
+      ? Math.max(20, Math.round(measuredVisualH))
+      : Math.max(0, Math.round(layer.h || 0));
+  const patch: Record<string, any> = {
+    anchor: 'split',
+    anchorBias: bias,
+    anchorOffsetY: computeSplitAnchorOffset(bias, effH, 0),
+  };
+  if (isAutoText) {
+    if (effH > 0) patch.h = effH;
+    patch.growFrom = bias === 'above' ? 'bottom' : bias === 'below' ? 'top' : 'center';
+  }
+  return patch;
 }
 
 /** 图层的有效锚点（缺省：title 文字卡与 WA 邀约卡默认跟随分界线） */

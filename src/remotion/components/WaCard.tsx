@@ -525,7 +525,10 @@ function phoneRowGeom(layer: WaCardLayer, phoneSize: number, phoneCount: number)
 
 /** 号码行（不含外层内边距）的宽度 */
 function phoneRowWidth(layer: WaCardLayer, phones: string[], g: PhoneRowGeom): number {
-  const family = layer.fontFamily || WA_FONT_FAMILY;
+  const rawFamily = layer.fontFamily || WA_FONT_FAMILY;
+  const family = /Emoji/i.test(rawFamily)
+    ? rawFamily
+    : `${rawFamily}, 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji'`;
   const isHorizontal =
     (layer.phoneLayout ?? (layer.variant === 'sandwich' ? 'horizontal' : 'vertical')) === 'horizontal';
   let pw = 0;
@@ -622,7 +625,10 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
     : undefined;
   const isHorizontalPhones =
     (layer.phoneLayout ?? (layer.variant === 'sandwich' ? 'horizontal' : 'vertical')) === 'horizontal';
-  const family = layer.fontFamily || WA_FONT_FAMILY;
+  const rawFamily = layer.fontFamily || WA_FONT_FAMILY;
+  const family = /Emoji/i.test(rawFamily)
+    ? rawFamily
+    : `${rawFamily}, 'Apple Color Emoji', 'Segoe UI Emoji', 'Noto Color Emoji'`;
   const availW = isFullWidth
     ? Math.max(300, Math.round(layer.w || 1080))
     : isFixed

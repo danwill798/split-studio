@@ -59,6 +59,11 @@ import {
   preserveExistingPhonesOnPresetSwitch,
 } from '../../../shared/phone-groups.js';
 import {
+  getPresetTopicFolders,
+  isPresetInTopicFolder,
+  loadBuiltinPresetFolderMap,
+} from '../../../shared/preset-folders.js';
+import {
   analyzePresetLayoutCoverage,
   assignPresetsByRowLayout,
   buildLayoutPatchFromPreset,
@@ -511,14 +516,22 @@ export const MultiPresetAssignModal: React.FC = () => {
     return tags;
   }, [allLayoutChoices, selectedLayoutIds]);
 
+  const builtinFolderMap = useMemo(
+    () => loadBuiltinPresetFolderMap(),
+    [presets, dialogs.multiPresetAssign]
+  );
+
   const presetCategories = useMemo(() => {
     const cats = new Set<string>();
     for (const p of presets) {
       const c = getPresetCategory(p);
       if (c && c !== '未分类') cats.add(c);
+      for (const f of getPresetTopicFolders(p, builtinFolderMap)) {
+        cats.add(f);
+      }
     }
     return Array.from(cats).sort();
-  }, [presets]);
+  }, [presets, builtinFolderMap]);
 
   const filteredPresets = useMemo(() => {
     const tokens = extractPresetTokens(presetKeyword);
@@ -542,7 +555,10 @@ export const MultiPresetAssignModal: React.FC = () => {
         const hasExplicitOtherCat = tokens.some((t) =>
           presetCategories.some((c) => c !== presetCategoryFilter && c.toLowerCase().includes(t))
         );
-        if (!hasExplicitOtherCat && pCat !== presetCategoryFilter) {
+        const matchesCat =
+          pCat === presetCategoryFilter ||
+          isPresetInTopicFolder(p, presetCategoryFilter, builtinFolderMap);
+        if (!hasExplicitOtherCat && !matchesCat) {
           return false;
         }
       }
@@ -567,7 +583,7 @@ export const MultiPresetAssignModal: React.FC = () => {
 
       return true;
     });
-  }, [presets, presetKeyword, presetCategoryFilter, presetLayoutFilter, presetRatioFilter, presetPreviewSpecById, selectedLayoutTags, presetCategories]);
+  }, [presets, presetKeyword, presetCategoryFilter, presetLayoutFilter, presetRatioFilter, presetPreviewSpecById, selectedLayoutTags, presetCategories, builtinFolderMap]);
 
   const [selectedPresetIds, setSelectedPresetIds] = useState<string[]>(
     savedCfg?.selectedPresetIds || []

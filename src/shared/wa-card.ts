@@ -436,7 +436,10 @@ export function buildWaVariantPatch(
       ? { ...layer, defaultText: WA_PILL_DEFAULT_TEXT }
       : layer;
     const themePatch = buildWaPillThemePatch(nextLayer, themeId);
-    const fullWidthReset = layer.sizing === 'fullWidth' ? { sizing: 'auto' as const, w: 880, x: 100 } : {};
+    const fullWidthReset =
+      layer.sizing === 'fullWidth'
+        ? { sizing: 'auto' as const, w: 880, x: Math.round((cw - 880) / 2) }
+        : {};
     const phonesRestore =
       layer.phones === WA_SANDWICH_DEFAULT_PHONES ||
       layer.phones === '+00 000000000\n+00 1111111111' ||
@@ -491,10 +494,15 @@ export function buildWaVariantPatch(
   }
   const fromPill = layer.variant === 'dual-pill';
   const fromSandwich = layer.variant === 'sandwich';
+  const fullWidthReset =
+    layer.sizing === 'fullWidth'
+      ? { sizing: 'auto' as const, w: 880, x: Math.round((cw - 880) / 2) }
+      : {};
   const bg = fromPill ? '#FFFFFF' : layer.cardBg || '#FFFFFF';
   const isLight = isLightColor(bg);
   return {
     variant,
+    ...fullWidthReset,
     cardBg: bg,
     cardBorderColor: fromPill ? 'rgba(15, 23, 42, 0.08)' : layer.cardBorderColor,
     cardBorderWidth: fromPill ? 1 : layer.cardBorderWidth,

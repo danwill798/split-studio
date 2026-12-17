@@ -489,6 +489,27 @@ export type WatermarkPosition =
   | 'bottom-right'
   | 'custom';
 
+export interface WatermarkTraceConfig {
+  /** 是否为该水印启用动态溯源（默认 false；新建溯源水印或已有含 {主}/{副}/{全部} 变量的水印自动开启） */
+  enabled?: boolean;
+  /** 识别触发前缀列表，支持逗号/空格/引号分隔多字符词组（默认 '#, @, &'，如 '#, @, &, JD'） */
+  prefixes?: string;
+  /** 多个编号之间的拼接连接符（默认 '-'） */
+  separator?: string;
+  /** 是否扫描素材文件名（默认 true） */
+  fromFilename?: boolean;
+  /** 是否扫描素材父文件夹名（默认 true） */
+  fromParentDir?: boolean;
+  /** 主/副视频出现相同标记时是否全局去重（默认 true） */
+  dedupeAcrossRoles?: boolean;
+  /** 是否不区分大小写去重（默认 true） */
+  caseInsensitiveDedupe?: boolean;
+  /** 文本超宽时是否自动缩小字号保持单行（默认 true） */
+  singleLineAutoShrink?: boolean;
+  /** 单行自动缩小的最小字号 px（默认 10） */
+  minFontSize?: number;
+}
+
 export interface WatermarkItem {
   id: string;
   enabled: boolean;
@@ -501,6 +522,8 @@ export interface WatermarkItem {
   textOpacity?: number; // 0..1, 默认 0.8
   bgColor?: string; // 默认 #000000
   bgOpacity?: number; // 0..1, 默认 0.5
+  /** 动态溯源水印解析与单行缩放配置（当 text 含 {主}/{副}/{全部} 变量或开启单行缩放时生效） */
+  trace?: WatermarkTraceConfig;
   // 图片水印字段
   imagePath?: string;
   imageScale?: number; // 10..500 %, 默认 100
@@ -904,6 +927,8 @@ export interface Preset {
   layoutSnapshot?: PresetLayoutSnapshot;
   isBuiltin?: boolean; // true = 官方系统预设, false/undefined = 个人自定义预设
   category?: string; // 模板分类/分组：如 "竖屏爆款", "方形对播", "信息流", "官方精选" 或自定义名称
+  /** 多自定义专题文件夹列表：允许同一套预设同时归属多个自定义文件夹（互不覆盖、自动去重） */
+  folders?: string[];
   styleGroup?: PresetStyleGroupId; // 风格系列二级分类（经典纯色边框 / 流光渐变 / 无框羽化 / 杂志衬线高奢 / 毛玻璃清透 / Ins连体条）
   tags?: string[]; // 语义风格标签（用于搜索与快速筛选，如 纯色 / 渐变 / 边框 / 无框 / 衬线 / 毛玻璃 / 连体）
   layoutTag?: string; // 适用布局标签：'grid' (五格/六格), 'split2' (上下双分屏), 'split3' (T型三分屏), 'duet' (左右对播), 'pip' (画中画), 'all' (通用)

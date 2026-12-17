@@ -245,3 +245,31 @@ export function buildResetAllPatch(
   }
   return patch;
 }
+
+/**
+ * 读取预览画布中 autoHeight/hug 文字卡实际渲染的 [data-tc-box] 逻辑像素高度（1080×1920 坐标系）。
+ * 用于点「偏上/偏下」时按真实卡片高度贴紧分界线，避免旧的设计框高度导致悬空或漏线。
+ */
+export function measureLiveTextCardHeight(layer: AnyLayer | null | undefined): number | null {
+  if (!layer || layer.type !== 'textCard' || !layer.id || typeof document === 'undefined') {
+    return null;
+  }
+  if (layer.sizing === 'fixed' || (layer.sizing === undefined && layer.heightMode === 'fixed')) {
+    return null;
+  }
+  const layerW = Number(layer.w) || 0;
+  if (layerW <= 0) return null;
+  const escapedId =
+    typeof CSS !== 'undefined' && typeof CSS.escape === 'function'
+      ? CSS.escape(String(layer.id))
+      : String(layer.id).replace(/"/g, '\\"');
+  const wrap = document.querySelector<HTMLElement>(`[data-pv-layer-id="${escapedId}"]`);
+  const box = wrap?.querySelector('[data-tc-box]');
+  if (!wrap || !box) return null;
+  const wrapRect = wrap.getBoundingClientRect();
+  const boxRect = box.getBoundingClientRect();
+  if (wrapRect.width <= 0 || boxRect.height <= 0) return null;
+  const scale = wrapRect.width / layerW;
+  if (scale <= 0) return null;
+  return Math.max(20, Math.round(boxRect.height / scale));
+}

@@ -2,8 +2,17 @@ import React, { useEffect, useRef, useState } from 'react';
 import { Image as ImageIcon } from 'lucide-react';
 import { useShallow } from 'zustand/react/shallow';
 import { useStore } from '../store/index.js';
-import { WatermarkItem, WatermarkPosition } from '../../shared/types.js';
+import { WatermarkItem, WatermarkPosition, WatermarkTraceConfig } from '../../shared/types.js';
 import { ALL_FONTS } from '../../shared/fonts.js';
+import {
+  DEFAULT_WATERMARK_TRACE_CONFIG,
+  hasWatermarkTraceVariables,
+  isWatermarkTraceEnabled,
+  normalizeWatermarkTraceConfig,
+  parseTracePrefixes,
+  resolveWatermarkTraceForRow,
+  stripTraceVariables,
+} from '../../shared/watermark-trace.js';
 import { pickFiles } from '../api/index.js';
 import {
   IxButton,
@@ -89,26 +98,103 @@ function basename(filePath?: string): string {
 export const WatermarkPanel: React.FC = () => {
   const {
     watermarks,
+    project,
+    activeTabId,
+    activeRowId,
     updateWatermark,
     addWatermark,
     removeWatermark,
     setWatermarks,
+    cleanCurrentTabTitlesByTracePrefixes,
     showPrompt,
   } = useStore(
     useShallow((s) => ({
       watermarks: s.watermarks,
+      project: s.project,
+      activeTabId: s.activeTabId,
+      activeRowId: s.activeRowId,
       updateWatermark: s.updateWatermark,
       addWatermark: s.addWatermark,
       removeWatermark: s.removeWatermark,
       setWatermarks: s.setWatermarks,
+      cleanCurrentTabTitlesByTracePrefixes: s.cleanCurrentTabTitlesByTracePrefixes,
       showPrompt: s.showPrompt,
     }))
   );
+
+  const currentTab =
+    project?.tabs?.find((t) => t.id === activeTabId) || project?.tabs?.[0];
+  const activeRow =
+    currentTab?.rows?.find((r) => r.id === activeRowId) || currentTab?.rows?.[0] || null;
+  const traceRowCtx = {
+    layout: currentTab?.layout,
+    gridLayout: currentTab?.gridLayout,
+    defaults: project?.defaults,
+  };
 
   const [presets, setPresets] = useState<Record<string, WatermarkItem[]>>({});
   const [selectedPreset, setSelectedPreset] = useState<string>('');
   const [flashNote, flash] = useFlashNote(2500);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  const textInputRefs = useRef<Record<string, HTMLInputElement | null>>({});
+
+  const insertTraceToken = (idx: number, wmId: string, wm: WatermarkItem, token: string) => {
+    const current = wm.text || '';
+    const sep = normalizeWatermarkTraceConfig(wm.trace).separator;
+    const input = textInputRefs.current[wmId];
+    let nextText: string;
+    let nextCursor: number;
+
+    if (input && typeof input.selectionStart === 'number' && typeof input.selectionEnd === 'number') {
+      const start = input.selectionStart;
+      const end = input.selectionEnd;
+      const before = current.slice(0, start);
+      const after = current.slice(end);
+      const needLeadingSep = before.length > 0 && before.endsWith('}') && !before.endsWith(sep);
+      const needTrailingSep = after.length > 0 && after.startsWith('{') && !after.startsWith(sep);
+      const inserted = `${needLeadingSep ? sep : ''}${token}${needTrailingSep ? sep : ''}`;
+      nextText = `${before}${inserted}${after}`;
+      nextCursor = start + inserted.length;
+    } else {
+      const needSep = current.length > 0 && !current.endsWith(sep) && !/\s$/.test(current);
+      nextText = `${current}${needSep ? sep : ''}${token}`;
+      nextCursor = nextText.length;
+    }
+
+    updateWatermark(idx, { text: nextText });
+    requestAnimationFrame(() => {
+      const el = textInputRefs.current[wmId];
+      if (el) {
+        el.focus();
+        el.setSelectionRange(nextCursor, nextCursor);
+      }
+    });
+  };
+
+  const applyDefaultTraceTemplate = (idx: number, wm: WatermarkItem) => {
+    const sep = normalizeWatermarkTraceConfig(wm.trace).separator;
+    const current = (wm.text || '').trim();
+    const nextText = current
+      ? `{主}${sep}{副}${sep}${current}`
+      : `{主}${sep}{副}${sep}`;
+    updateWatermark(idx, {
+      text: nextText,
+      trace: { ...DEFAULT_WATERMARK_TRACE_CONFIG, ...(wm.trace || {}), enabled: true },
+    });
+  };
+
+  const patchWatermarkTrace = (
+    idx: number,
+    wm: WatermarkItem,
+    patch: Partial<WatermarkTraceConfig>
+  ) => {
+    updateWatermark(idx, {
+      trace: {
+        ...(wm.trace || {}),
+        ...patch,
+      },
+    });
+  };
 
   useEffect(() => {
     setPresets(getWatermarkPresets());
@@ -297,10 +383,27 @@ export const WatermarkPanel: React.FC = () => {
           const opacityPct = isImage
             ? Math.round((wm.opacity ?? 1.0) * 100)
             : Math.round((wm.textOpacity ?? 0.8) * 100);
+          const traceEnabled = !isImage && isWatermarkTraceEnabled(wm);
+          const rawHasVars = !isImage && hasWatermarkTraceVariables(wm.text);
+          const hasVars = traceEnabled && rawHasVars;
+          const traceCfg = normalizeWatermarkTraceConfig(wm.trace);
+          const parsedPrefixes = parseTracePrefixes(
+            wm.trace?.prefixes ?? DEFAULT_WATERMARK_TRACE_CONFIG.prefixes
+          );
+          const traceRes = traceEnabled
+            ? resolveWatermarkTraceForRow(wm, activeRow, traceRowCtx)
+            : null;
+          const staticDisplayText =
+            !isImage && !traceEnabled && rawHasVars
+              ? stripTraceVariables(wm.text || '', traceCfg.separator)
+              : wm.text || '';
           const title = isImage
             ? basename(wm.imagePath) || '未命名水印'
-            : (wm.text || '').trim().split(/\r?\n/)[0] || '未命名水印';
-          const subtitle = `${isImage ? '图片' : '文字'} · ${posLabel} · ${opacityPct}%`;
+            : hasVars
+              ? (traceRes?.resolvedText || wm.text || '').trim().split(/\r?\n/)[0] || '动态溯源水印'
+              : staticDisplayText.trim().split(/\r?\n/)[0] ||
+                (rawHasVars ? '（已关闭溯源）' : '未命名水印');
+          const subtitle = `${isImage ? '图片' : traceEnabled ? '动态溯源' : '文字'} · ${posLabel} · ${opacityPct}%`;
 
           return (
             <IxCard
@@ -363,13 +466,155 @@ export const WatermarkPanel: React.FC = () => {
                   <>
                     <IxRow label="文字">
                       <input
+                        ref={(el) => {
+                          textInputRefs.current[wmId] = el;
+                        }}
                         type="text"
                         className="ix-input"
                         value={wm.text || ''}
-                        placeholder="输入水印文字"
+                        placeholder={
+                          traceEnabled ? '如 {主}-{副}-JD001，可自由编排顺序' : '输入水印文字'
+                        }
                         onChange={(e) => updateWatermark(idx, { text: e.target.value })}
                       />
                     </IxRow>
+                    {!traceEnabled && rawHasVars && (
+                      <div
+                        style={{
+                          padding: '4px 8px',
+                          marginBottom: 6,
+                          borderRadius: 5,
+                          background: 'rgba(255,255,255,0.03)',
+                          border: '1px dashed var(--ix-line)',
+                          fontSize: 10.5,
+                          color: 'var(--ix-tx3)',
+                          wordBreak: 'break-all',
+                        }}
+                      >
+                        溯源已关闭，实际显示：{staticDisplayText || '（空：将隐藏）'}（模板已保留）
+                      </div>
+                    )}
+                    {traceEnabled && (
+                      <>
+                        <div
+                          style={{
+                            display: 'flex',
+                            flexWrap: 'wrap',
+                            alignItems: 'center',
+                            gap: 4,
+                            paddingLeft: 2,
+                            marginTop: -2,
+                            marginBottom: 4,
+                          }}
+                        >
+                          <span style={{ fontSize: 10.5, color: 'var(--ix-tx3)', marginRight: 2 }}>
+                            变量:
+                          </span>
+                          {(
+                            [
+                              { token: '{主}', tip: '插入当前任务主视频提取的溯源编号' },
+                              { token: '{副}', tip: '插入当前任务启用中副视频提取的编号（自动去重累加）' },
+                              { token: '{全部}', tip: '插入主+副全部去重后的编号' },
+                            ] as const
+                          ).map((item) => (
+                            <button
+                              key={item.token}
+                              type="button"
+                              title={item.tip}
+                              onClick={() => insertTraceToken(idx, wmId, wm, item.token)}
+                              style={{
+                                fontSize: 10.5,
+                                lineHeight: '18px',
+                                padding: '0 6px',
+                                borderRadius: 4,
+                                border: '1px solid var(--ix-line)',
+                                background: 'rgba(255,255,255,0.04)',
+                                color: 'var(--ix-tx2)',
+                                cursor: 'pointer',
+                              }}
+                            >
+                              +{item.token}
+                            </button>
+                          ))}
+                          {!hasVars && (
+                            <button
+                              type="button"
+                              title="将当前水印自动包裹为 {主}-{副}-本批次水印 模板"
+                              onClick={() => applyDefaultTraceTemplate(idx, wm)}
+                              style={{
+                                fontSize: 10.5,
+                                lineHeight: '18px',
+                                padding: '0 6px',
+                                borderRadius: 4,
+                                border: '1px solid rgba(56,189,248,0.45)',
+                                background: 'rgba(56,189,248,0.12)',
+                                color: '#7dd3fc',
+                                cursor: 'pointer',
+                                marginLeft: 'auto',
+                              }}
+                            >
+                              套用模板
+                            </button>
+                          )}
+                        </div>
+                        {hasVars && traceRes ? (
+                          <div
+                            style={{
+                              padding: '6px 8px',
+                              marginBottom: 6,
+                              borderRadius: 6,
+                              border: '1px solid rgba(56,189,248,0.28)',
+                              background: 'rgba(56,189,248,0.07)',
+                              fontSize: 11,
+                              lineHeight: 1.45,
+                            }}
+                          >
+                            <div
+                              style={{
+                                color: 'var(--ix-tx)',
+                                fontFamily:
+                                  'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                                wordBreak: 'break-all',
+                              }}
+                              title={traceRes.resolvedText || '（当前任务解析结果为空）'}
+                            >
+                              <span style={{ color: 'var(--ix-tx3)', fontFamily: 'inherit' }}>
+                                当前任务：
+                              </span>
+                              {traceRes.resolvedText || '（空：将隐藏）'}
+                            </div>
+                            <div style={{ fontSize: 10.5, color: 'var(--ix-tx3)', marginTop: 2 }}>
+                              主：
+                              {traceRes.mainTags.length > 0
+                                ? traceRes.mainTags.join(traceCfg.separator)
+                                : '无'}
+                              {' · '}
+                              副：
+                              {traceRes.subTags.length > 0
+                                ? traceRes.subTags.join(traceCfg.separator)
+                                : '无'}
+                            </div>
+                          </div>
+                        ) : traceRes ? (
+                          <div
+                            style={{
+                              padding: '4px 8px',
+                              marginBottom: 6,
+                              borderRadius: 5,
+                              background: 'rgba(255,255,255,0.03)',
+                              border: '1px dashed var(--ix-line)',
+                              fontSize: 10.5,
+                              color: 'var(--ix-tx3)',
+                              wordBreak: 'break-all',
+                            }}
+                          >
+                            {traceRes.allTags.length > 0
+                              ? `已识别当前素材编号：${traceRes.allTags.join(traceCfg.separator)}（点上方变量即可插入）`
+                              : '已开启溯源，点击上方 +{主} / +{副} 或「套用模板」即可动态拼接'}
+                          </div>
+                        ) : null}
+                      </>
+                    )}
                     <IxRow label="字体">
                       <IxSelect
                         value={wm.fontFamily || ''}
@@ -472,6 +717,27 @@ export const WatermarkPanel: React.FC = () => {
                       defaultValue={50}
                       onChange={(v) => updateWatermark(idx, { bgOpacity: v / 100 })}
                     />
+                    <IxRow
+                      label="单行缩字"
+                      title="水印文字超宽时自动缩小字号，始终保持单行不换行、不溢出画布"
+                    >
+                      <IxSwitch
+                        checked={traceCfg.singleLineAutoShrink}
+                        onChange={(v) => patchWatermarkTrace(idx, wm, { singleLineAutoShrink: v })}
+                      />
+                    </IxRow>
+                    {traceCfg.singleLineAutoShrink && (
+                      <IxSlider
+                        label="最小字号"
+                        min={6}
+                        max={32}
+                        step={1}
+                        unit="px"
+                        value={traceCfg.minFontSize}
+                        defaultValue={DEFAULT_WATERMARK_TRACE_CONFIG.minFontSize}
+                        onChange={(v) => patchWatermarkTrace(idx, wm, { minFontSize: v })}
+                      />
+                    )}
                   </>
                 )}
               </IxDisclosure>
@@ -507,17 +773,151 @@ export const WatermarkPanel: React.FC = () => {
                   onChange={(v) => updateWatermark(idx, { y: v })}
                 />
               </IxDisclosure>
+
+              {!isImage && (
+                <IxDisclosure
+                  id={`${wmId}-trace`}
+                  title="动态溯源"
+                  summary={traceEnabled ? `已开启 · ${parsedPrefixes.join(' / ')}` : '关闭'}
+                  defaultOpen={false}
+                >
+                  <IxRow
+                    label="启用溯源"
+                    title="开启后仅对该水印生效：自动提取主/副素材编号并按 {主}/{副} 变量动态拼接；关闭则作为普通静态文字水印"
+                  >
+                    <IxSwitch
+                      checked={traceEnabled}
+                      onChange={(v) => patchWatermarkTrace(idx, wm, { enabled: v })}
+                    />
+                  </IxRow>
+                  {traceEnabled && (
+                    <>
+                      <IxRow
+                        label="识别前缀"
+                        title="多个前缀用逗号或空格分开，支持多字符词组（如 #, @, &, JD 或 `#` `@` `&` `JD`）"
+                      >
+                        <input
+                          type="text"
+                          className="ix-input"
+                          value={wm.trace?.prefixes ?? DEFAULT_WATERMARK_TRACE_CONFIG.prefixes}
+                          placeholder="#, @, &, JD"
+                          onChange={(e) =>
+                            patchWatermarkTrace(idx, wm, { prefixes: e.target.value })
+                          }
+                        />
+                      </IxRow>
+                      <div
+                        style={{
+                          display: 'flex',
+                          flexWrap: 'wrap',
+                          alignItems: 'center',
+                          gap: 4,
+                          padding: '2px 2px 4px',
+                        }}
+                      >
+                        <span style={{ fontSize: 10, color: 'var(--ix-tx3)' }}>已拆为：</span>
+                        {parsedPrefixes.map((tok) => (
+                          <span
+                            key={tok}
+                            style={{
+                              fontSize: 10.5,
+                              lineHeight: '16px',
+                              padding: '0 6px',
+                              borderRadius: 4,
+                              background: 'rgba(56,189,248,0.14)',
+                              border: '1px solid rgba(56,189,248,0.32)',
+                              color: '#7dd3fc',
+                              fontFamily:
+                                'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace',
+                            }}
+                          >
+                            {tok}
+                          </span>
+                        ))}
+                        <span style={{ fontSize: 10, color: 'var(--ix-tx3)', width: '100%' }}>
+                          用逗号、空格或引号隔开（如 #, @, &, JD）；封面导入时会自动按此处前缀首尾剥离
+                        </span>
+                        <IxButton
+                          style={{ width: '100%', marginTop: 2 }}
+                          title="按上方已识别的溯源前缀，清洗当前批次已有封面标题首尾残留的编号（不影响正文）"
+                          onClick={() => {
+                            const cleaned = cleanCurrentTabTitlesByTracePrefixes();
+                            flash(
+                              cleaned > 0
+                                ? `已按溯源前缀清洗 ${cleaned} 条封面标题`
+                                : '当前批次封面标题均已干净，无需清洗'
+                            );
+                          }}
+                        >
+                          同步清洗当前批次封面中的溯源前缀
+                        </IxButton>
+                      </div>
+                      <IxRow
+                        label="连接符"
+                        title="同一变量内多个不同编号之间的拼接分隔符"
+                      >
+                        <input
+                          type="text"
+                          className="ix-input"
+                          value={wm.trace?.separator ?? DEFAULT_WATERMARK_TRACE_CONFIG.separator}
+                          placeholder="-"
+                          onChange={(e) =>
+                            patchWatermarkTrace(idx, wm, { separator: e.target.value })
+                          }
+                        />
+                      </IxRow>
+                      <IxRow label="扫文件名" title="从视频文件名中提取带识别前缀的编号">
+                        <IxSwitch
+                          checked={traceCfg.fromFilename}
+                          onChange={(v) => patchWatermarkTrace(idx, wm, { fromFilename: v })}
+                        />
+                      </IxRow>
+                      <IxRow label="扫父目录" title="从素材所在的上级文件夹名称中提取带识别前缀的编号">
+                        <IxSwitch
+                          checked={traceCfg.fromParentDir}
+                          onChange={(v) => patchWatermarkTrace(idx, wm, { fromParentDir: v })}
+                        />
+                      </IxRow>
+                      <IxRow
+                        label="主副去重"
+                        title="若副视频编号与主视频已出现的编号相同，自动跳过不重复叠加"
+                      >
+                        <IxSwitch
+                          checked={traceCfg.dedupeAcrossRoles}
+                          onChange={(v) => patchWatermarkTrace(idx, wm, { dedupeAcrossRoles: v })}
+                        />
+                      </IxRow>
+                    </>
+                  )}
+                </IxDisclosure>
+              )}
             </IxCard>
           );
         })
       )}
 
       <div style={{ padding: '10px 12px', display: 'flex', gap: 6 }}>
-        <IxButton style={{ flex: 1 }} onClick={() => addWatermark({ type: 'text' })}>
-          ＋ 文字水印
+        <IxButton
+          style={{ flex: 1, padding: '0 6px' }}
+          onClick={() => addWatermark({ type: 'text', trace: { enabled: false } })}
+        >
+          ＋ 文字
         </IxButton>
-        <IxButton style={{ flex: 1 }} onClick={() => addWatermark({ type: 'image' })}>
-          ＋ 图片水印
+        <IxButton
+          style={{ flex: 1, padding: '0 6px' }}
+          title="新增带 {主}-{副}- 动态变量的多工序溯源水印"
+          onClick={() =>
+            addWatermark({
+              type: 'text',
+              text: '{主}-{副}-',
+              trace: { ...DEFAULT_WATERMARK_TRACE_CONFIG, enabled: true },
+            })
+          }
+        >
+          ＋ 溯源水印
+        </IxButton>
+        <IxButton style={{ flex: 1, padding: '0 6px' }} onClick={() => addWatermark({ type: 'image' })}>
+          ＋ 图片
         </IxButton>
       </div>
     </IxPanel>

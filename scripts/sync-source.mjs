@@ -131,6 +131,14 @@ patchTextFile('src/shared/migrate.ts', [
   ],
 ]);
 
+patchTextFile('src/shared/watermark-trace.ts', [
+  ['#CZ05', '#TAG05'],
+]);
+
+patchTextFile('src/shared/rich-runs.ts', [
+  ['+39...\\n+358...', '+1...\\n+44...'],
+]);
+
 // 2. Add macOS VideoToolbox encoder support to shared ffmpeg-args builder
 patchTextFile('src/shared/ffmpeg-args.ts', [
   [
@@ -174,31 +182,6 @@ patchTextFile('src/server/routes/fs.ts', [
   [
     "  '.next',\n  '__pycache__',",
     "  '.next',\n  '__pycache__',\n  'library',\n  'applications',\n  'system',",
-  ],
-  [
-    'function runPowerShellLines(script: string, timeoutMs = 0): Promise<string[]> {\n  return new Promise((resolve) => {',
-    'function runPowerShellLines(script: string, timeoutMs = 0): Promise<string[]> {\n  if (process.platform !== \'win32\') return Promise.resolve([]);\n  return new Promise((resolve) => {',
-  ],
-  [
-    "    for (const drive of ['D:\\\\', 'E:\\\\', 'F:\\\\', 'G:\\\\', 'H:\\\\', 'C:\\\\']) {\n      addRoot(drive);\n    }",
-    `    if (process.platform === 'win32') {
-      for (const drive of ['D:\\\\', 'E:\\\\', 'F:\\\\', 'G:\\\\', 'H:\\\\', 'C:\\\\']) {
-        addRoot(drive);
-      }
-    } else if (process.platform === 'darwin') {
-      addRoot('/Volumes');
-      addRoot(home);
-    }`,
-  ],
-  [
-    "      const explorerExe = resolveWindowsBin(['explorer.exe'], 'explorer.exe');\n      spawn(explorerExe, [check.resolved], { detached: true, stdio: 'ignore' });",
-    `      const cmd =
-        process.platform === 'win32'
-          ? resolveWindowsBin(['explorer.exe'], 'explorer.exe')
-          : process.platform === 'darwin'
-          ? '/usr/bin/open'
-          : 'xdg-open';
-      spawn(cmd, [check.resolved], { detached: true, stdio: 'ignore' });`,
   ],
 ]);
 

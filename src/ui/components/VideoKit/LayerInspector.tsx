@@ -9,11 +9,13 @@ import {
 } from '../../../shared/layer-anim.js';
 import { buildWaFullWidthPatch } from '../../../shared/wa-card.js';
 import {
+  buildSplitBiasPatch,
   computeSplitAnchorOffset,
   detectSplitAnchorBias,
   layerAnchor,
   SplitAnchorBias,
 } from '../../../shared/layout.js';
+import { measureLiveTextCardHeight } from '../layer-editor/quickTransform.js';
 import { Eye, EyeOff, Copy, Trash2 } from 'lucide-react';
 import {
   GRADIENT_PRESETS,
@@ -217,12 +219,9 @@ export const LayerInspector: React.FC<LayerInspectorProps> = ({
                 { value: 'below', label: '偏下' },
               ]}
               onChange={(bias) => {
-                const offset = computeSplitAnchorOffset(bias, currentBoxH, 0);
-                handleUpdateSelected({
-                  anchor: 'split',
-                  anchorBias: bias,
-                  anchorOffsetY: offset,
-                });
+                handleUpdateSelected(
+                  buildSplitBiasPatch(selectedLayer as any, bias, measureLiveTextCardHeight(selectedLayer as any))
+                );
               }}
             />
           </IxRow>

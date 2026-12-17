@@ -298,8 +298,12 @@ function downloadFileChecked(
 }
 
 async function assertSafeUpdateZipEntries(zipPath: string): Promise<void> {
-  if (process.platform !== 'win32') return;
-  const tarCmd = resolveWindowsSystemExe(['System32', 'tar.exe'], 'tar');
+  const tarCmd =
+    process.platform === 'win32'
+      ? resolveWindowsSystemExe(['System32', 'tar.exe'], 'tar')
+      : fs.existsSync('/usr/bin/tar')
+      ? '/usr/bin/tar'
+      : 'tar';
   const listRes = await runProcessChecked(tarCmd, ['-tf', zipPath], 30000);
   if (listRes.code !== 0) {
     throw new Error(`更新包目录结构预检失败 (exit ${listRes.code})，已中止解压`);
@@ -327,21 +331,37 @@ async function assertSafeUpdateZipEntries(zipPath: string): Promise<void> {
   }
   for (const rawLine of verboseRes.stdout.split(/\r?\n/)) {
     const trimmed = rawLine.trim();
-    if (/^[lh][rwxst-]{9}\b/i.test(trimmed)) {
+    if (/^[lh][rwxst-]{9}/i.test(trimmed)) {
       throw new Error('检测到更新包内包含符号链接或硬链接条目，已拒绝解压');
     }
   }
 }
 
-async function expandZipWindows(zipPath: string, destDir: string): Promise<void> {
+async function expandZipArchive(zipPath: string, destDir: string): Promise<void> {
   await assertSafeUpdateZipEntries(zipPath);
-  const psCmd = resolveWindowsSystemExe(
-    ['System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'],
-    'powershell.exe'
-  );
-  const esc = (p: string) => p.replace(/'/g, "''");
-  const cmd = `Expand-Archive -LiteralPath '${esc(zipPath)}' -DestinationPath '${esc(destDir)}' -Force`;
-  const res = await runProcessChecked(psCmd, ['-NoProfile', '-NonInteractive', '-Command', cmd], 180000);
+  if (process.platform === 'win32') {
+    const psCmd = resolveWindowsSystemExe(
+      ['System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'],
+      'powershell.exe'
+    );
+    const esc = (p: string) => p.replace(/'/g, "''");
+    const cmd = `Expand-Archive -LiteralPath '${esc(zipPath)}' -DestinationPath '${esc(destDir)}' -Force`;
+    const res = await runProcessChecked(psCmd, ['-NoProfile', '-NonInteractive', '-Command', cmd], 180000);
+    if (res.code !== 0) {
+      throw new Error(res.stderr.trim() || `解压更新包失败 (exit ${res.code})`);
+    }
+    return;
+  }
+  // macOS 优先使用系统自带 /usr/bin/ditto 解压 zip（原生保留 UTF-8 中文文件名且无需额外依赖），Linux 回退 unzip / tar
+  if (process.platform === 'darwin' && fs.existsSync('/usr/bin/ditto')) {
+    const res = await runProcessChecked('/usr/bin/ditto', ['-x', '-k', zipPath, destDir], 180000);
+    if (res.code !== 0) {
+      throw new Error(res.stderr.trim() || `macOS 解压更新包失败 (exit ${res.code})`);
+    }
+    return;
+  }
+  const unzipCmd = fs.existsSync('/usr/bin/unzip') ? '/usr/bin/unzip' : 'unzip';
+  const res = await runProcessChecked(unzipCmd, ['-oq', zipPath, '-d', destDir], 180000);
   if (res.code !== 0) {
     throw new Error(res.stderr.trim() || `解压更新包失败 (exit ${res.code})`);
   }
@@ -546,11 +566,13 @@ export async function applyPendingUpdate() {
       }
     }
 
-    await expandZipWindows(zipPath, extractDir);
+    await expandZipArchive(zipPath, extractDir);
 
-    // 若 zip 顶层仅有一个包裹目录（如 SplitStudio-v1.2.0/），自动剥离该外层目录
+    // 若 zip 顶层仅有一个包裹目录（忽略 macOS __MACOSX / .DS_Store），自动剥离该外层目录
     let payloadRoot = extractDir;
-    const topEntries = fs.readdirSync(extractDir, { withFileTypes: true });
+    const topEntries = fs
+      .readdirSync(extractDir, { withFileTypes: true })
+      .filter((e) => e.name !== '__MACOSX' && e.name !== '.DS_Store' && !e.name.startsWith('._'));
     if (topEntries.length === 1 && topEntries[0].isDirectory() && !topEntries[0].isSymbolicLink()) {
       const candidate = path.join(extractDir, topEntries[0].name);
       if (
@@ -605,6 +627,11 @@ export async function applyPendingUpdate() {
         throw new Error(`检测到目标父目录越界符号链接，已拒绝写入: ${rel}`);
       }
       fs.copyFileSync(srcFile, destFile);
+      if (process.platform !== 'win32' && /\.(sh|command)$/i.test(destFile)) {
+        try {
+          fs.chmodSync(destFile, 0o755);
+        } catch {}
+      }
       copiedCount++;
     }
 
