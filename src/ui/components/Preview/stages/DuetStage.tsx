@@ -7,6 +7,7 @@ import { DropHighlight } from '../DropHighlight.js';
 import { MediaSlot } from '../MediaSlot.js';
 import { getLongVideoState, ShortVideoPlaybackState } from '../previewPlayback.js';
 import { FramingSlotType } from './GridStage.js';
+import { PREVIEW_Z, useSlotHover } from '../previewZIndex.js';
 
 export interface DuetStageProps {
   spec: RenderSpec;
@@ -108,6 +109,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
 
   const [isDraggingDuetSplit, setIsDraggingDuetSplit] = useState(false);
   const [duetSplitHovered, setDuetSplitHovered] = useState(false);
+  const slotHover = useSlotHover<'window' | 'left' | 'right'>();
 
   const duetSwap = Boolean(spec.duet?.swapVideos ?? activeRow.duetSwapVideos);
   const isSolidBg = spec.duet?.bgSource === 'color' || activeRow.duetBgSource === 'color';
@@ -426,6 +428,10 @@ export const DuetStage: React.FC<DuetStageProps> = ({
       {/* 左右对播主视窗 */}
       <div
         className="pv-win"
+        onMouseEnter={() => {
+          if (!slotHover.hovered) slotHover.enter('window');
+        }}
+        onMouseLeave={() => slotHover.leave('window')}
         style={{
           position: 'absolute',
           top: duetWindowY * previewScale,
@@ -437,115 +443,6 @@ export const DuetStage: React.FC<DuetStageProps> = ({
           overflow: 'visible',
         }}
       >
-        {/* 顶部视窗垂直位置拖动手柄（仅在手动开启视窗模式时显示，满屏时隐藏防误触） */}
-        {!isSquare && duetWindowH < canvasH && (
-          <div
-            className={isDraggingDuetY ? 'pv-hover-ctrl pv-show' : 'pv-hover-ctrl'}
-            onPointerDown={handleDuetYPointerDown}
-            onPointerMove={handleDuetYPointerMove}
-            onPointerUp={handleDuetYPointerUp}
-            onMouseEnter={() => setDuetYHovered(true)}
-            onMouseLeave={() => setDuetYHovered(false)}
-            style={{
-              position: 'absolute',
-              top: -28,
-              left: 0,
-              width: previewW,
-              height: 22,
-              cursor: 'ns-resize',
-              zIndex: 40,
-              display: 'flex',
-              alignItems: 'center',
-              justifyContent: 'center',
-              userSelect: 'none',
-            }}
-            title="上下拖动调整对播视窗垂直位置"
-          >
-            <div
-              style={{
-                background: isDraggingDuetY
-                  ? '#0284c7'
-                  : duetYHovered
-                  ? '#0ea5e9'
-                  : 'rgba(15, 23, 42, 0.95)',
-                border: `1px solid ${isDraggingDuetY ? '#38bdf8' : 'rgba(56, 189, 248, 0.5)'}`,
-                borderRadius: 8,
-                padding: '2px 8px',
-                fontSize: 9.5,
-                fontWeight: 700,
-                color: '#fff',
-                boxShadow: '0 2px 10px rgba(0,0,0,0.6)',
-                display: 'flex',
-                alignItems: 'center',
-                gap: 5,
-                pointerEvents: 'auto',
-              }}
-            >
-              <span>↕ 视窗 Y: {duetWindowY}px</span>
-              <span style={{ color: 'rgba(255,255,255,0.3)' }}>|</span>
-              {[
-                {
-                  label: '居中',
-                  title: '垂直居中',
-                  onClick: () => {
-                    const h = activeRow.duetWindowH ?? (isSquare ? 960 : 1080);
-                    onUpdateRow(activeRow.id, {
-                      duetWindowY: Math.max(0, Math.round((canvasH - h) / 2)),
-                    });
-                  },
-                },
-                {
-                  label: '满屏',
-                  title: '全高满屏铺满',
-                  onClick: () => onUpdateRow(activeRow.id, { duetWindowY: 0, duetWindowH: canvasH }),
-                },
-                {
-                  label: '留顶',
-                  title: '下移留出顶部大标题空间',
-                  onClick: () =>
-                    onUpdateRow(
-                      activeRow.id,
-                      isSquare
-                        ? { duetWindowY: 180, duetWindowH: 880 }
-                        : { duetWindowY: 520, duetWindowH: 1100 }
-                    ),
-                },
-                {
-                  label: '留底',
-                  title: '上移留出底部邀约卡空间',
-                  onClick: () =>
-                    onUpdateRow(
-                      activeRow.id,
-                      isSquare
-                        ? { duetWindowY: 20, duetWindowH: 880 }
-                        : { duetWindowY: 180, duetWindowH: 1100 }
-                    ),
-                },
-              ].map((btn) => (
-                <button
-                  key={btn.label}
-                  type="button"
-                  onPointerDown={(e) => e.stopPropagation()}
-                  onClick={btn.onClick}
-                  style={{
-                    background: 'rgba(56, 189, 248, 0.25)',
-                    border: '1px solid rgba(56, 189, 248, 0.55)',
-                    color: '#38bdf8',
-                    borderRadius: 3,
-                    padding: '1px 5px',
-                    fontSize: 8.5,
-                    fontWeight: 700,
-                    cursor: 'pointer',
-                  }}
-                  title={btn.title}
-                >
-                  {btn.label}
-                </button>
-              ))}
-            </div>
-          </div>
-        )}
-
         {/* 左右视频视窗包裹容器 */}
         <div
           style={{
@@ -559,6 +456,8 @@ export const DuetStage: React.FC<DuetStageProps> = ({
           {/* 左侧视频窗口 */}
           <div
             className="pv-win"
+            onMouseEnter={() => slotHover.enter('left')}
+            onMouseLeave={() => slotHover.leave('left')}
             onPointerDown={(e) => onFramingPointerDown(leftSlotType, e)}
             onPointerMove={(e) => onFramingPointerMove(leftSlotType, e)}
             onPointerUp={onFramingPointerUp}
@@ -641,46 +540,13 @@ export const DuetStage: React.FC<DuetStageProps> = ({
                 待选择左侧视频({Math.round(canvasW * duetSplitRatio)}宽)
               </div>
             )}
-
-            {showGuides && (
-              <div
-                className="pv-hover-ctrl"
-                onPointerDown={(e) => e.stopPropagation()}
-                style={{
-                  position: 'absolute',
-                  bottom: 4,
-                  left: 4,
-                  background: 'rgba(15, 23, 42, 0.85)',
-                  border: duetSwap
-                    ? '1px solid rgba(148, 163, 184, 0.4)'
-                    : '1px solid rgba(56, 189, 248, 0.4)',
-                  padding: '1px 5px',
-                  borderRadius: 4,
-                  fontSize: 8.5,
-                  fontWeight: 700,
-                  color: duetSwap ? '#cbd5e1' : '#7dd3fc',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  pointerEvents: 'auto',
-                  zIndex: 38,
-                }}
-              >
-                <span>
-                  左 ({duetSwap ? '副' : '主'}) {Math.round(canvasW * duetSplitRatio)}w
-                </span>
-                {renderSlotQuickActions(
-                  duetSwap ? 'shortLoop' : 'longVideo',
-                  'cell-left',
-                  duetSwap ? '左副视频' : '左主视频'
-                )}
-              </div>
-            )}
           </div>
 
           {/* 右侧视频窗口 */}
           <div
             className="pv-win"
+            onMouseEnter={() => slotHover.enter('right')}
+            onMouseLeave={() => slotHover.leave('right')}
             onPointerDown={(e) => onFramingPointerDown(rightSlotType, e)}
             onPointerMove={(e) => onFramingPointerMove(rightSlotType, e)}
             onPointerUp={onFramingPointerUp}
@@ -760,45 +626,202 @@ export const DuetStage: React.FC<DuetStageProps> = ({
                 }
               )
             )}
-
-            {showGuides && (
-              <div
-                className="pv-hover-ctrl"
-                onPointerDown={(e) => e.stopPropagation()}
-                style={{
-                  position: 'absolute',
-                  bottom: 4,
-                  right: 4,
-                  background: 'rgba(15, 23, 42, 0.85)',
-                  border: !duetSwap
-                    ? '1px solid rgba(148, 163, 184, 0.4)'
-                    : '1px solid rgba(56, 189, 248, 0.4)',
-                  padding: '1px 5px',
-                  borderRadius: 4,
-                  fontSize: 8.5,
-                  fontWeight: 700,
-                  color: !duetSwap ? '#cbd5e1' : '#7dd3fc',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 3,
-                  pointerEvents: 'auto',
-                  zIndex: 38,
-                }}
-              >
-                <span>
-                  右 ({duetSwap ? '主' : '副'}) {canvasW - Math.round(canvasW * duetSplitRatio)}w
-                </span>
-                {renderSlotQuickActions(
-                  duetSwap ? 'longVideo' : 'shortLoop',
-                  'cell-right',
-                  duetSwap ? '右主视频' : '右副视频'
-                )}
-              </div>
-            )}
           </div>
         </div>
 
       </div>
+
+      {/* 对播顶层悬浮操作条（脱离 zIndex: 10 视频窗，提升至 zIndex: 56，永不被水印与覆层标题卡遮挡） */}
+      {!isSquare && duetWindowH < canvasH && (isDraggingDuetY || slotHover.hovered !== null) && (
+        <div
+          className="pv-fade-in"
+          onPointerDown={handleDuetYPointerDown}
+          onPointerMove={handleDuetYPointerMove}
+          onPointerUp={handleDuetYPointerUp}
+          onMouseEnter={() => {
+            setDuetYHovered(true);
+            slotHover.enter('window');
+          }}
+          onMouseLeave={() => {
+            setDuetYHovered(false);
+            slotHover.leave('window');
+          }}
+          style={{
+            position: 'absolute',
+            top: Math.max(4, duetWindowY * previewScale - 28),
+            left: 0,
+            width: previewW,
+            height: 22,
+            cursor: 'ns-resize',
+            zIndex: isDraggingDuetY ? PREVIEW_Z.ACTIVE_DRAG : PREVIEW_Z.SLOT_CONTROLS,
+            display: 'flex',
+            alignItems: 'center',
+            justifyContent: 'center',
+            userSelect: 'none',
+            pointerEvents: 'none',
+          }}
+          title="上下拖动调整对播视窗垂直位置"
+        >
+          <div
+            style={{
+              background: isDraggingDuetY
+                ? '#0284c7'
+                : duetYHovered
+                ? '#0ea5e9'
+                : 'rgba(15, 23, 42, 0.95)',
+              border: `1px solid ${isDraggingDuetY ? '#38bdf8' : 'rgba(56, 189, 248, 0.55)'}`,
+              borderRadius: 8,
+              padding: '2px 8px',
+              fontSize: 9.5,
+              fontWeight: 700,
+              color: '#fff',
+              boxShadow: '0 2px 12px rgba(0,0,0,0.75)',
+              display: 'flex',
+              alignItems: 'center',
+              gap: 5,
+              pointerEvents: 'auto',
+            }}
+          >
+            <span>↕ 视窗 Y: {duetWindowY}px</span>
+            <span style={{ color: 'rgba(255,255,255,0.3)' }}>|</span>
+            {[
+              {
+                label: '居中',
+                title: '垂直居中',
+                onClick: () => {
+                  const h = activeRow.duetWindowH ?? (isSquare ? 960 : 1080);
+                  onUpdateRow(activeRow.id, {
+                    duetWindowY: Math.max(0, Math.round((canvasH - h) / 2)),
+                  });
+                },
+              },
+              {
+                label: '满屏',
+                title: '全高满屏铺满',
+                onClick: () => onUpdateRow(activeRow.id, { duetWindowY: 0, duetWindowH: canvasH }),
+              },
+              {
+                label: '留顶',
+                title: '下移留出顶部大标题空间',
+                onClick: () =>
+                  onUpdateRow(
+                    activeRow.id,
+                    isSquare
+                      ? { duetWindowY: 180, duetWindowH: 880 }
+                      : { duetWindowY: 520, duetWindowH: 1100 }
+                  ),
+              },
+              {
+                label: '留底',
+                title: '上移留出底部邀约卡空间',
+                onClick: () =>
+                  onUpdateRow(
+                    activeRow.id,
+                    isSquare
+                      ? { duetWindowY: 20, duetWindowH: 880 }
+                      : { duetWindowY: 180, duetWindowH: 1100 }
+                  ),
+              },
+            ].map((btn) => (
+              <button
+                key={btn.label}
+                type="button"
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={btn.onClick}
+                style={{
+                  background: 'rgba(56, 189, 248, 0.25)',
+                  border: '1px solid rgba(56, 189, 248, 0.55)',
+                  color: '#38bdf8',
+                  borderRadius: 3,
+                  padding: '1px 5px',
+                  fontSize: 8.5,
+                  fontWeight: 700,
+                  cursor: 'pointer',
+                }}
+                title={btn.title}
+              >
+                {btn.label}
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+
+      {showGuides && slotHover.hovered === 'left' && (
+        <div
+          className="pv-fade-in"
+          onMouseEnter={() => slotHover.enter('left')}
+          onMouseLeave={() => slotHover.leave('left')}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            top: (duetWindowY + duetWindowH) * previewScale - 24,
+            left: 4,
+            background: 'rgba(15, 23, 42, 0.92)',
+            border: duetSwap
+              ? '1px solid rgba(148, 163, 184, 0.45)'
+              : '1px solid rgba(56, 189, 248, 0.45)',
+            padding: '1px 5px',
+            borderRadius: 4,
+            fontSize: 8.5,
+            fontWeight: 700,
+            color: duetSwap ? '#cbd5e1' : '#7dd3fc',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            pointerEvents: 'auto',
+            zIndex: PREVIEW_Z.SLOT_CONTROLS,
+            boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
+          }}
+        >
+          <span>
+            左 ({duetSwap ? '副' : '主'}) {Math.round(canvasW * duetSplitRatio)}w
+          </span>
+          {renderSlotQuickActions(
+            duetSwap ? 'shortLoop' : 'longVideo',
+            'cell-left',
+            duetSwap ? '左副视频' : '左主视频'
+          )}
+        </div>
+      )}
+
+      {showGuides && slotHover.hovered === 'right' && (
+        <div
+          className="pv-fade-in"
+          onMouseEnter={() => slotHover.enter('right')}
+          onMouseLeave={() => slotHover.leave('right')}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            top: (duetWindowY + duetWindowH) * previewScale - 24,
+            right: 4,
+            background: 'rgba(15, 23, 42, 0.92)',
+            border: !duetSwap
+              ? '1px solid rgba(148, 163, 184, 0.45)'
+              : '1px solid rgba(56, 189, 248, 0.45)',
+            padding: '1px 5px',
+            borderRadius: 4,
+            fontSize: 8.5,
+            fontWeight: 700,
+            color: !duetSwap ? '#cbd5e1' : '#7dd3fc',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            pointerEvents: 'auto',
+            zIndex: PREVIEW_Z.SLOT_CONTROLS,
+            boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
+          }}
+        >
+          <span>
+            右 ({duetSwap ? '主' : '副'}) {canvasW - Math.round(canvasW * duetSplitRatio)}w
+          </span>
+          {renderSlotQuickActions(
+            duetSwap ? 'longVideo' : 'shortLoop',
+            'cell-right',
+            duetSwap ? '右主视频' : '右副视频'
+          )}
+        </div>
+      )}
 
       {/* 左右分界线拖动手柄（位于顶层 zIndex: 54，高于图层选框，不被文字/贴纸图层遮挡） */}
       <div
@@ -816,7 +839,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
           width: 16,
           height: duetWindowH * previewScale,
           cursor: 'ew-resize',
-          zIndex: isDraggingDuetSplit ? 58 : 54,
+          zIndex: isDraggingDuetSplit ? PREVIEW_Z.ACTIVE_DRAG : PREVIEW_Z.SPLIT_HANDLE,
           display: showGuides ? 'flex' : 'none',
           alignItems: 'center',
           justifyContent: 'center',
@@ -909,7 +932,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
               width: previewW,
               height: 12,
               cursor: 'ns-resize',
-              zIndex: isDraggingDuetTop ? 58 : 54,
+              zIndex: isDraggingDuetTop ? PREVIEW_Z.ACTIVE_DRAG : PREVIEW_Z.SPLIT_HANDLE,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',
@@ -973,7 +996,7 @@ export const DuetStage: React.FC<DuetStageProps> = ({
               width: previewW,
               height: 12,
               cursor: 'ns-resize',
-              zIndex: isDraggingDuetH ? 58 : 54,
+              zIndex: isDraggingDuetH ? PREVIEW_Z.ACTIVE_DRAG : PREVIEW_Z.SPLIT_HANDLE,
               display: 'flex',
               alignItems: 'center',
               justifyContent: 'center',

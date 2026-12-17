@@ -56,6 +56,7 @@ import {
   parseInlinePhoneGroups,
   generatePhoneGroupSequence,
   applyPhoneGroupToRow,
+  preserveExistingPhonesOnPresetSwitch,
 } from '../../../shared/phone-groups.js';
 import {
   analyzePresetLayoutCoverage,
@@ -1005,9 +1006,11 @@ export const MultiPresetAssignModal: React.FC = () => {
   // 布局与画布比例选择交互
   // ==========================
   const handleToggleLayout = (id: string) => {
+    const adding = !selectedLayoutIds.includes(id);
     setSelectedLayoutIds((prev) =>
       prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id]
     );
+    if (adding && !enableLayout) setEnableLayout(true);
   };
 
   const handleSelectAllLayouts = () => {
@@ -1045,9 +1048,11 @@ export const MultiPresetAssignModal: React.FC = () => {
   };
 
   const handleToggleRatio = (ratio: CanvasRatio) => {
+    const adding = !selectedRatios.includes(ratio);
     setSelectedRatios((prev) =>
       prev.includes(ratio) ? prev.filter((r) => r !== ratio) : [...prev, ratio]
     );
+    if (adding && !enableLayout) setEnableLayout(true);
   };
 
   const handleMoveRatioOrder = (ratio: CanvasRatio, delta: -1 | 1, e: React.MouseEvent) => {
@@ -1435,9 +1440,11 @@ export const MultiPresetAssignModal: React.FC = () => {
   };
 
   const handleTogglePreset = (id: string) => {
+    const adding = !selectedPresetIds.includes(id);
     setSelectedPresetIds((prev) =>
       prev.includes(id) ? prev.filter((pId) => pId !== id) : [...prev, id]
     );
+    if (adding && !enablePreset) setEnablePreset(true);
   };
 
   const swapPresetByVisibleId = (presetId: string, delta: -1 | 1, e: React.MouseEvent) => {
@@ -1482,6 +1489,7 @@ export const MultiPresetAssignModal: React.FC = () => {
   };
 
   const handleTogglePhoneGroup = (id: string) => {
+    const adding = !selectedPhoneGroupIds.includes(id);
     setSelectedPhoneGroupIds((prev) => {
       const next = prev.includes(id) ? prev.filter((x) => x !== id) : [...prev, id];
       return alignSelectedPhoneIds(
@@ -1489,6 +1497,8 @@ export const MultiPresetAssignModal: React.FC = () => {
         next
       );
     });
+    // 勾选号码组时自动开启「号码组配发」模块，避免选了号码组但忘了勾顶栏开关导致未注入
+    if (adding && !enablePhone) setEnablePhone(true);
   };
 
   const handleMovePhoneGroupVisual = (visualIdx: number, delta: -1 | 1, e: React.MouseEvent) => {
@@ -2030,6 +2040,20 @@ export const MultiPresetAssignModal: React.FC = () => {
             rowPatch.texts = phonePatch.texts;
           }
           phoneAppliedRowCount++;
+        }
+      } else if (enablePreset && presetAssignResult.presetByRowId[r.id]) {
+        // 未勾选号码组配发时：若新套用的预设号码为空白占位 `+`，自动保留该行原有真实号码不被洗白
+        const assignedPreset = presets.find((p) => p.id === presetAssignResult.presetByRowId[r.id]);
+        if (assignedPreset) {
+          const prevPid = r.presetId || project.defaults.presetId;
+          const prevPreset = presets.find((p) => p.id === prevPid) || presets[0];
+          const targetLayers = Array.isArray(rowPatch.customLayers)
+            ? rowPatch.customLayers
+            : assignedPreset.layers || [];
+          const kept = preserveExistingPhonesOnPresetSwitch(r, prevPreset?.layers, targetLayers);
+          if (kept.preserved) {
+            rowPatch.customLayers = kept.layers;
+          }
         }
       }
 
@@ -5460,7 +5484,10 @@ export const MultiPresetAssignModal: React.FC = () => {
                         <>
                           <button
                             type="button"
-                            onClick={() => setSelectedPhoneGroupIds(phoneGroups.map((g) => g.id))}
+                            onClick={() => {
+                              setSelectedPhoneGroupIds(phoneGroups.map((g) => g.id));
+                              if (phoneGroups.length > 0 && !enablePhone) setEnablePhone(true);
+                            }}
                             className="ghost"
                             style={{ padding: '2px 6px', fontSize: 10, color: '#38bdf8' }}
                           >
@@ -5553,7 +5580,7 @@ export const MultiPresetAssignModal: React.FC = () => {
                             </div>
                             <textarea
                               rows={3}
-                              placeholder={'手机号（每行 1 个；填 2 行即双号卡）\n例如：\n+39 371 646 1545\n+39 371 646 1888'}
+                              placeholder={'手机号（每行 1 个；填 2 行即双号卡）\n例如：\n+1 555 010 0101\n+1 555 010 0102'}
                               value={editingPhoneGroup.phones}
                               onChange={(e) =>
                                 setEditingPhoneGroup((prev) => (prev ? { ...prev, phones: e.target.value } : prev))
@@ -5919,13 +5946,17 @@ export const MultiPresetAssignModal: React.FC = () => {
                       /* 临时粘贴模式 */
                       <div style={{ display: 'flex', flexDirection: 'column', gap: 6 }}>
                         <div style={{ fontSize: 10.5, color: '#94a3b8', lineHeight: 1.45 }}>
-                          每行 1 个号码作为 1 组；双号卡可用 <code style={{ color: '#67e8f9' }}>|</code> 分隔（如 <code style={{ color: '#cbd5e1' }}>+39 111... | +39 222...</code>）或用空行分段：
+                          每行 1 个号码作为 1 组；双号卡可用 <code style={{ color: '#67e8f9' }}>|</code> 分隔（如 <code style={{ color: '#cbd5e1' }}>+1 555 010... | +1 555 011...</code>）或用空行分段：
                         </div>
                         <textarea
                           rows={7}
                           value={phoneInlineText}
-                          onChange={(e) => setPhoneInlineText(e.target.value)}
-                          placeholder={'+39 371 646 1545\n+39 371 646 1888\n+44 7700 900123 | +44 7700 900456'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setPhoneInlineText(val);
+                            if (val.trim() && !enablePhone) setEnablePhone(true);
+                          }}
+                          placeholder={'+1 555 010 0101\n+1 555 010 0102\n+1 555 010 0123 | +1 555 010 0456'}
                           style={{
                             width: '100%',
                             padding: '8px 10px',

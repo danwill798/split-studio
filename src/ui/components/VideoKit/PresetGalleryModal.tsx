@@ -1,6 +1,7 @@
 import React, { useState, useMemo, useRef, useEffect } from 'react';
 import { useShallow } from 'zustand/react/shallow';
 import { getRowLayers } from '../../../shared/row-layers.js';
+import { preserveExistingPhonesOnPresetSwitch } from '../../../shared/phone-groups.js';
 import { applyTemplateGeometry } from '../../../shared/layer-geometry.js';
 import {
   detectRowMirrorAxesRelativeToTemplate,
@@ -1077,6 +1078,15 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
         patch.customLayers = adapted.layers;
         mirrored = true;
       }
+      const prevPid = activeRow.presetId || currentDefaultPresetId || presets[0]?.id;
+      const prevPreset = presets.find((p) => p.id === prevPid) || presets[0];
+      const baseNextLayers = Array.isArray(patch.customLayers)
+        ? patch.customLayers
+        : preset.layers || [];
+      const kept = preserveExistingPhonesOnPresetSwitch(activeRow, prevPreset?.layers, baseNextLayers);
+      if (kept.preserved) {
+        patch.customLayers = kept.layers;
+      }
     }
     updateRow(activeRow.id, patch);
     setCopiedId(preset.id);
@@ -1140,6 +1150,15 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
           patch.customLayers = adapted.layers;
           mirroredCount += 1;
         }
+        const prevPid = r.presetId || currentDefaultPresetId || presets[0]?.id;
+        const prevPreset = presets.find((p) => p.id === prevPid) || presets[0];
+        const baseNextLayers = Array.isArray(patch.customLayers)
+          ? patch.customLayers
+          : preset.layers || [];
+        const kept = preserveExistingPhonesOnPresetSwitch(r, prevPreset?.layers, baseNextLayers);
+        if (kept.preserved) {
+          patch.customLayers = kept.layers;
+        }
       }
       if (Object.keys(patch).length > 0) {
         updateRow(r.id, patch);
@@ -1201,6 +1220,15 @@ export const PresetGalleryModal: React.FC<PresetGalleryModalProps> = ({ onClose 
         if (adapted.mirrored) {
           patch.customLayers = adapted.layers;
           mirroredCount += 1;
+        }
+        const prevPid = r.presetId || currentDefaultPresetId || presets[0]?.id;
+        const prevPreset = presets.find((p) => p.id === prevPid) || presets[0];
+        const baseNextLayers = Array.isArray(patch.customLayers)
+          ? patch.customLayers
+          : preset.layers || [];
+        const kept = preserveExistingPhonesOnPresetSwitch(r, prevPreset?.layers, baseNextLayers);
+        if (kept.preserved) {
+          patch.customLayers = kept.layers;
         }
       }
       if (Object.keys(patch).length > 0) {

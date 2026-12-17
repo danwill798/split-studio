@@ -10,7 +10,7 @@ import {
 import type { AssignAlgoMode } from './batch-assign.js';
 
 /**
- * 匹配文本中的常见国际/本地电话号码（兼容 +39 371 646 1545、+1 (202) 555-0194、0044 7700 900077、3-4-4 分组数字等），
+ * 匹配文本中的常见国际/本地电话号码（兼容 +1 555 010 0199、+1 (202) 555-0194、0044 7700 900077、3-4-4 分组数字等），
  * 同时避免误匹配四位年份（2026）、画幅比例（9:16）或颜色值（#38BDF8）。
  */
 const PHONE_MATCH_RE =
@@ -146,7 +146,7 @@ function splitInlineDualPhones(line: string): string[] {
 /**
  * 解析临时手动输入的号码列表为可分配的号码组列表：
  * - 若包含空行分段：每个段落作为 1 组（支持双号/多号卡片）
- * - 否则每行作为 1 组；单行内若用 `|` 或 ` / ` 分隔（如 `+39 111 222 3333 | +39 444 555 6666`），自动拆成该组双号（绝不破坏 [/color] 富文本闭合标签）
+ * - 否则每行作为 1 组；单行内若用 `|` 或 ` / ` 分隔（如 `+1 555 010 0101 | +1 555 010 0102`），自动拆成该组双号（绝不破坏 [/color] 富文本闭合标签）
  */
 export function parseInlinePhoneGroups(raw: string): PhoneGroupPreset[] {
   const trimmed = (raw || '').trim();
@@ -338,9 +338,9 @@ export function applyPhoneGroupToRow(
 }
 
 export interface ScannedPhoneSummary {
-  /** 最常见的原始展示格式，例如 '+39 371 646 1545' */
+  /** 最常见的原始展示格式，例如 '+1 555 010 0199' */
   displayPhone: string;
-  /** 归一化号码键，例如 '+393716461545' */
+  /** 归一化号码键，例如 '+15550100199' */
   normalizedKey: string;
   /** 出现该号码的任务行数 */
   rowCount: number;
@@ -460,4 +460,68 @@ export function scanBatchPhones(
       };
     })
     .sort((a, b) => b.rowCount - a.rowCount || a.displayPhone.localeCompare(b.displayPhone));
+}
+
+/** 判断邀约卡 phones 字符串是否为空白占位（空字符串或仅含 `+` 等无有效数字） */
+export function isBlankPhonePlaceholder(phones: string | null | undefined): boolean {
+  const plain = String(phones || '')
+    .replace(RICH_TAG_STRIP_RE, '')
+    .trim();
+  return plain.replace(/\D/g, '').length < 4;
+}
+
+/** 从当前行已有图层中提取真实有效的 WA 号码文本（去掉空/占位 `+`） */
+export function extractExistingRowWaPhones(
+  row: Row,
+  currentPresetLayers: Layer[] | undefined
+): string | null {
+  const curLayers = getRowLayers(row, currentPresetLayers);
+  for (const layer of curLayers) {
+    if (layer.type !== 'waCard') continue;
+    const wa = layer as WaCardLayer;
+    if (!isBlankPhonePlaceholder(wa.phones)) {
+      const lines = parsePhoneLines(wa.phones)
+        .map((l) => l.replace(RICH_TAG_STRIP_RE, '').trim())
+        .filter((l) => !isBlankPhonePlaceholder(l));
+      if (lines.length > 0) return lines.join('\n');
+    }
+  }
+  return null;
+}
+
+/**
+ * 切换/套用新预设时保护本行已有号码：
+ * 若目标预设的 WA 邀约卡为系统空白占位 (`+`)，且该行此前已有真实号码，则将原号码沿用到新预设卡片（同时保留新预设配色与富文本风格），
+ * 避免切换模板把已配好的手机号意外洗白成 `+`。
+ */
+export function preserveExistingPhonesOnPresetSwitch(
+  prevRow: Row,
+  prevPresetLayers: Layer[] | undefined,
+  nextTargetLayers: Layer[]
+): { layers: Layer[]; preserved: boolean } {
+  const hasBlankWa = nextTargetLayers.some(
+    (l) => l.type === 'waCard' && isBlankPhonePlaceholder((l as WaCardLayer).phones)
+  );
+  if (!hasBlankWa) return { layers: nextTargetLayers, preserved: false };
+  const existingPhones = extractExistingRowWaPhones(prevRow, prevPresetLayers);
+  if (!existingPhones) return { layers: nextTargetLayers, preserved: false };
+
+  let preserved = false;
+  const nextLayers = structuredClone(nextTargetLayers).map((layer) => {
+    if (layer.type !== 'waCard') return layer;
+    const wa = layer as WaCardLayer;
+    if (!isBlankPhonePlaceholder(wa.phones)) return layer;
+    const uniformPhoneColor = extractUniformRichColor(wa.phones);
+    const styled =
+      wa.phones && /\[(?:color|c|bg|mark|size|b|i|u|s)(?:=|\])|<c\s+/i.test(wa.phones)
+        ? applyUniformRichStyleToPlainText(wa.phones, existingPhones)
+        : existingPhones;
+    preserved = true;
+    return {
+      ...wa,
+      phones: styled,
+      ...(uniformPhoneColor ? { phoneColor: uniformPhoneColor } : {}),
+    };
+  });
+  return { layers: nextLayers, preserved };
 }

@@ -22,6 +22,7 @@ import {
   ShortRightPlaybackState,
 } from '../previewPlayback.js';
 import { FramingSlotType } from './GridStage.js';
+import { PREVIEW_Z, useSlotHover } from '../previewZIndex.js';
 
 export interface SplitStageProps {
   spec: RenderSpec;
@@ -127,6 +128,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
   const [isBottomRightDragOver, setIsBottomRightDragOver] = useState(false);
   const [isDraggingSplit, setIsDraggingSplit] = useState(false);
   const [splitHovered, setSplitHovered] = useState(false);
+  const slotHover = useSlotHover<'single' | 'top' | 'bottom' | 'bottomLeft' | 'bottomRight' | 'split3Swap'>();
 
   const splitRatio = activeRow.splitY ?? defaults.splitY ?? 0.5;
   const nominalTopHeight = Math.round(splitRatio * previewH);
@@ -333,14 +335,20 @@ export const SplitStage: React.FC<SplitStageProps> = ({
     </>
   );
 
-  const renderMainQuickBadge = (leafId: string, posStyle: React.CSSProperties) => (
+  const renderMainQuickBadge = (
+    leafId: string,
+    posStyle: React.CSSProperties,
+    hoverSlot: 'top' | 'bottom'
+  ) => (
     <div
-      className="pv-hover-ctrl"
+      className="pv-fade-in"
+      onMouseEnter={() => slotHover.enter(hoverSlot)}
+      onMouseLeave={() => slotHover.leave(hoverSlot)}
       onPointerDown={(e) => e.stopPropagation()}
       style={{
         position: 'absolute',
         ...posStyle,
-        background: 'rgba(15, 23, 42, 0.88)',
+        background: 'rgba(15, 23, 42, 0.92)',
         border: '1px solid rgba(56, 189, 248, 0.45)',
         padding: '2px 5px',
         borderRadius: 5,
@@ -351,8 +359,8 @@ export const SplitStage: React.FC<SplitStageProps> = ({
         alignItems: 'center',
         gap: 3,
         pointerEvents: 'auto',
-        zIndex: 38,
-        boxShadow: '0 2px 6px rgba(0,0,0,0.7)',
+        zIndex: PREVIEW_Z.SLOT_CONTROLS,
+        boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
       }}
     >
       <span>主屏</span>
@@ -443,8 +451,11 @@ export const SplitStage: React.FC<SplitStageProps> = ({
 
   if (isSingle) {
     return (
+      <>
       <div
         className="pv-win"
+        onMouseEnter={() => slotHover.enter('single')}
+        onMouseLeave={() => slotHover.leave('single')}
         onPointerDown={(e) => onFramingPointerDown('long', e)}
         onPointerMove={(e) => onFramingPointerMove('long', e)}
         onPointerUp={onFramingPointerUp}
@@ -510,10 +521,13 @@ export const SplitStage: React.FC<SplitStageProps> = ({
             <span>待选择主视频 (拖入或点击下方更换)</span>
           </div>
         )}
+      </div>
 
-        {showGuides && (
+        {showGuides && slotHover.hovered === 'single' && (
           <div
-            className="pv-hover-ctrl"
+            className="pv-fade-in"
+            onMouseEnter={() => slotHover.enter('single')}
+            onMouseLeave={() => slotHover.leave('single')}
             onPointerDown={(e) => e.stopPropagation()}
             style={{
               position: 'absolute',
@@ -522,8 +536,8 @@ export const SplitStage: React.FC<SplitStageProps> = ({
               display: 'flex',
               alignItems: 'center',
               gap: 4,
-              zIndex: 30,
-              background: 'rgba(15, 23, 42, 0.85)',
+              zIndex: PREVIEW_Z.SLOT_CONTROLS,
+              background: 'rgba(15, 23, 42, 0.92)',
               backdropFilter: 'blur(8px)',
               borderRadius: 5,
               padding: '3px 6px',
@@ -531,6 +545,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
               fontSize: 10,
               color: '#e2e8f0',
               pointerEvents: 'auto',
+              boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
             }}
           >
             <span style={{ color: '#38bdf8', fontWeight: 700 }}>◻ 主视频</span>
@@ -587,7 +602,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
             {renderCutButtons('cell-main', '单屏画面')}
           </div>
         )}
-      </div>
+      </>
     );
   }
 
@@ -596,6 +611,8 @@ export const SplitStage: React.FC<SplitStageProps> = ({
       {/* 通栏/上半部分视窗 */}
       <div
         className="pv-win"
+        onMouseEnter={() => slotHover.enter('top')}
+        onMouseLeave={() => slotHover.leave('top')}
         onPointerDown={(e) => onFramingPointerDown(isSplit3 || isLongTop ? 'long' : 'short', e)}
         onPointerMove={(e) => onFramingPointerMove(isSplit3 || isLongTop ? 'long' : 'short', e)}
         onPointerUp={onFramingPointerUp}
@@ -661,136 +678,146 @@ export const SplitStage: React.FC<SplitStageProps> = ({
         ) : (
           renderShortVideoStack(videoTopRef, '待选择上方副视频')
         )}
+      </div>
 
-        {(isSplit3 || isLongTop) && showGuides && !stageActive &&
-          renderMainQuickBadge(isSplit3 ? 'cell-main' : 'cell-top', { top: 4, left: 4 })}
+      {/* 上半部分槽位悬浮操作条（提升至顶层 zIndex: 56，永不被水印与覆层卡片遮挡） */}
+      {(isSplit3 || isLongTop) && showGuides && !stageActive && slotHover.hovered === 'top' &&
+        renderMainQuickBadge(
+          isSplit3 ? 'cell-main' : 'cell-top',
+          {
+            top: (isSplit3 && !isLongTop ? Math.max(0, nominalTopHeight - halfFeatherPx) : 0) + 4,
+            left: 4,
+          },
+          'top'
+        )}
 
-        {!isSplit3 && !isLongTop && showGuides && !stageActive && (
-          <div
-            className="pv-hover-ctrl"
-            onPointerDown={(e) => e.stopPropagation()}
+      {!isSplit3 && !isLongTop && showGuides && !stageActive && slotHover.hovered === 'top' && (
+        <div
+          className="pv-fade-in"
+          onMouseEnter={() => slotHover.enter('top')}
+          onMouseLeave={() => slotHover.leave('top')}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            top: 4,
+            left: 4,
+            background: 'rgba(15, 23, 42, 0.92)',
+            border: '1px solid rgba(148, 163, 184, 0.45)',
+            padding: '2px 5px',
+            borderRadius: 5,
+            fontSize: 8.5,
+            fontWeight: 700,
+            color: '#cbd5e1',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            pointerEvents: 'auto',
+            zIndex: PREVIEW_Z.SLOT_CONTROLS,
+            boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
+          }}
+        >
+          <span>副屏</span>
+          <button
+            type="button"
+            onClick={toggleSubEnhance}
             style={{
-              position: 'absolute',
-              top: 4,
-              left: 4,
-              background: 'rgba(15, 23, 42, 0.85)',
-              border: '1px solid rgba(148, 163, 184, 0.4)',
-              padding: '2px 5px',
-              borderRadius: 5,
-              fontSize: 8.5,
+              height: 16,
+              padding: '0 4px',
+              background: isEnhanceActive ? 'rgba(56, 189, 248, 0.3)' : 'rgba(148, 163, 184, 0.15)',
+              color: isEnhanceActive ? '#38bdf8' : '#94a3b8',
+              border: isEnhanceActive
+                ? '1px solid rgba(56, 189, 248, 0.65)'
+                : '1px solid rgba(148, 163, 184, 0.3)',
+              borderRadius: 3,
+              fontSize: 8,
               fontWeight: 700,
-              color: '#cbd5e1',
+              cursor: 'pointer',
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 3,
-              pointerEvents: 'auto',
-              zIndex: 38,
-              boxShadow: '0 2px 6px rgba(0,0,0,0.65)',
+              gap: 1.5,
             }}
           >
-            <span>副屏</span>
-            <button
-              type="button"
-              onClick={toggleSubEnhance}
-              style={{
-                height: 16,
-                padding: '0 4px',
-                background: isEnhanceActive ? 'rgba(56, 189, 248, 0.3)' : 'rgba(148, 163, 184, 0.15)',
-                color: isEnhanceActive ? '#38bdf8' : '#94a3b8',
-                border: isEnhanceActive
-                  ? '1px solid rgba(56, 189, 248, 0.65)'
-                  : '1px solid rgba(148, 163, 184, 0.3)',
-                borderRadius: 3,
-                fontSize: 8,
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 1.5,
-              }}
-            >
-              <Sparkles size={8.5} />
-              <span>{isEnhanceActive ? '通透' : '原画'}</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                const curF = activeRow.shortFraming || defaults.shortFraming || {};
-                onUpdateRow(activeRow.id, {
-                  shortFraming: { ...curF, focusX: 50, focusY: 50, zoom: curF.zoom ?? 1.0 },
-                });
-              }}
-              style={{
-                height: 16,
-                padding: '0 4px',
-                background: 'rgba(56, 189, 248, 0.22)',
-                color: '#38bdf8',
-                border: '1px solid rgba(56, 189, 248, 0.5)',
-                borderRadius: 3,
-                fontSize: 8,
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 1.5,
-              }}
-              title="一键将人物居中对准窗口正中央 (FocusX: 50%, FocusY: 50%)"
-            >
-              <span>🎯 居中</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: 'shortLoop' });
-              }}
-              style={{
-                height: 16,
-                padding: '0 4px',
-                background: 'rgba(148, 163, 184, 0.22)',
-                color: '#e2e8f0',
-                border: '1px solid rgba(148, 163, 184, 0.45)',
-                borderRadius: 3,
-                fontSize: 8,
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 2,
-              }}
-            >
-              <Shuffle size={8.5} />
-              <span>换</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onExcludeSubVideo({ rowId: activeRow.id, slotKey: 'shortLoop' });
-              }}
-              style={{
-                height: 16,
-                padding: '0 4px',
-                background: 'rgba(239, 68, 68, 0.25)',
-                color: '#fca5a5',
-                border: '1px solid rgba(248, 113, 113, 0.65)',
-                borderRadius: 3,
-                fontSize: 8,
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 1.5,
-              }}
-            >
-              <Ban size={8.5} />
-              <span>排除</span>
-            </button>
-            {renderCutButtons('cell-top', '此副屏')}
-          </div>
-        )}
-      </div>
+            <Sparkles size={8.5} />
+            <span>{isEnhanceActive ? '通透' : '原画'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const curF = activeRow.shortFraming || defaults.shortFraming || {};
+              onUpdateRow(activeRow.id, {
+                shortFraming: { ...curF, focusX: 50, focusY: 50, zoom: curF.zoom ?? 1.0 },
+              });
+            }}
+            style={{
+              height: 16,
+              padding: '0 4px',
+              background: 'rgba(56, 189, 248, 0.22)',
+              color: '#38bdf8',
+              border: '1px solid rgba(56, 189, 248, 0.5)',
+              borderRadius: 3,
+              fontSize: 8,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+            title="一键将人物居中对准窗口正中央 (FocusX: 50%, FocusY: 50%)"
+          >
+            <span>🎯 居中</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: 'shortLoop' });
+            }}
+            style={{
+              height: 16,
+              padding: '0 4px',
+              background: 'rgba(148, 163, 184, 0.22)',
+              color: '#e2e8f0',
+              border: '1px solid rgba(148, 163, 184, 0.45)',
+              borderRadius: 3,
+              fontSize: 8,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 2,
+            }}
+          >
+            <Shuffle size={8.5} />
+            <span>换</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExcludeSubVideo({ rowId: activeRow.id, slotKey: 'shortLoop' });
+            }}
+            style={{
+              height: 16,
+              padding: '0 4px',
+              background: 'rgba(239, 68, 68, 0.25)',
+              color: '#fca5a5',
+              border: '1px solid rgba(248, 113, 113, 0.65)',
+              borderRadius: 3,
+              fontSize: 8,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+          >
+            <Ban size={8.5} />
+            <span>排除</span>
+          </button>
+          {renderCutButtons('cell-top', '此副屏')}
+        </div>
+      )}
 
       {/* 交互式分界线拖动手柄 */}
       <div
@@ -815,7 +842,7 @@ export const SplitStage: React.FC<SplitStageProps> = ({
           padding: '0 4px',
           boxSizing: 'border-box',
           cursor: 'ns-resize',
-          zIndex: isDraggingSplit ? 58 : 54,
+          zIndex: isDraggingSplit ? PREVIEW_Z.ACTIVE_DRAG : PREVIEW_Z.SPLIT_HANDLE,
           userSelect: 'none',
         }}
         title="上下拖动调整画幅分界线，双击恢复默认50%"
@@ -922,6 +949,8 @@ export const SplitStage: React.FC<SplitStageProps> = ({
           {/* 左副视频视窗 */}
           <div
             className="pv-win"
+            onMouseEnter={() => slotHover.enter('bottomLeft')}
+            onMouseLeave={() => slotHover.leave('bottomLeft')}
             onPointerDown={(e) => onFramingPointerDown('short', e)}
             onPointerMove={(e) => onFramingPointerMove('short', e)}
             onPointerUp={onFramingPointerUp}
@@ -975,17 +1004,161 @@ export const SplitStage: React.FC<SplitStageProps> = ({
               textAlign: 'center',
               padding: 4,
             })}
+          </div>
 
-            {showGuides && (
+          {/* 右副视频视窗 */}
+          <div
+            className="pv-win"
+            onMouseEnter={() => slotHover.enter('bottomRight')}
+            onMouseLeave={() => slotHover.leave('bottomRight')}
+            onPointerDown={(e) => onFramingPointerDown('shortRight', e)}
+            onPointerMove={(e) => onFramingPointerMove('shortRight', e)}
+            onPointerUp={onFramingPointerUp}
+            onWheel={(e) => onFramingWheel('shortRight', e)}
+            onDragOver={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+              if (!isBottomRightDragOver) setIsBottomRightDragOver(true);
+            }}
+            onDragEnter={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsBottomRightDragOver(true);
+            }}
+            onDragLeave={(e) => {
+              e.preventDefault();
+              e.stopPropagation();
+              setIsBottomRightDragOver(false);
+            }}
+            onDrop={handleBottomRightDrop}
+            style={{
+              position: 'relative',
+              width: previewW / 2,
+              height: '100%',
+              overflow: 'hidden',
+              cursor: 'grab',
+              boxSizing: 'border-box',
+            }}
+            title="右副屏窗口(540宽)：可拖入视频，拖拽调整取景，滚轮缩放"
+          >
+            <DropHighlight
+              visible={isBottomRightDragOver}
+              text="右副屏"
+              background="rgba(56, 189, 248, 0.7)"
+              borderColor="#38bdf8"
+              iconSize={20}
+              fontSize={11}
+            />
+
+            {shortRightState?.src ? (
+              <MediaSlot
+                src={shortRightState.src}
+                probe={probeMap[shortRightState.src]}
+                transform={shortRightState.transform}
+                previewScale={previewScale}
+                videoRef={videoBottomRightRef}
+                muted={muted}
+                loop
+                isPlaying={isPlaying}
+                onProbe={(info) => onUpdateProbeInfo(shortRightState.src, info)}
+                onMetadata={onVideoMetadata(shortRightState.src)}
+                getStartTime={() => shortRightState.currentTime || 0.001}
+                style={enhanceCss ? { filter: enhanceCss } : undefined}
+              />
+            ) : (
+              <div style={{ color: '#64748b', fontSize: 10, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 4 }}>
+                🎬 右副
+              </div>
+            )}
+          </div>
+        </div>
+      ) : (
+        <div
+          className="pv-win"
+          onMouseEnter={() => slotHover.enter('bottom')}
+          onMouseLeave={() => slotHover.leave('bottom')}
+          onPointerDown={(e) => onFramingPointerDown(!isLongTop ? 'long' : 'short', e)}
+          onPointerMove={(e) => onFramingPointerMove(!isLongTop ? 'long' : 'short', e)}
+          onPointerUp={onFramingPointerUp}
+          onWheel={(e) => onFramingWheel(!isLongTop ? 'long' : 'short', e)}
+          onDragOver={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
+            if (!isBottomDragOver) setIsBottomDragOver(true);
+          }}
+          onDragEnter={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsBottomDragOver(true);
+          }}
+          onDragLeave={(e) => {
+            e.preventDefault();
+            e.stopPropagation();
+            setIsBottomDragOver(false);
+          }}
+          onDrop={handleBottomDrop}
+          style={{
+            position: 'absolute',
+            top: Math.max(0, nominalTopHeight - halfFeatherPx),
+            left: 0,
+            width: previewW,
+            height: previewH - Math.max(0, nominalTopHeight - halfFeatherPx),
+            overflow: 'hidden',
+            cursor: 'grab',
+            zIndex: 1,
+          }}
+          title="下窗口：可直接拖入视频；上下拖拽调整取景，滚轮缩放"
+        >
+          <DropHighlight
+            visible={isBottomDragOver}
+            text="松开立即更换下半部视频"
+            subtext={`(${!isLongTop ? '主视频' : '副视频'})`}
+            background="rgba(56, 189, 248, 0.55)"
+            borderColor="#38bdf8"
+            iconSize={24}
+            fontSize={12}
+          />
+          {!isLongTop ? (
+            activeRow.longVideo ? (
+              renderLongVideoStack(videoBottomRef)
+            ) : (
+              <div style={{ color: '#64748b', fontSize: 11, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
+                待选择下方主视频
+              </div>
+            )
+          ) : (
+            renderShortVideoStack(videoBottomRef, '待选择下方副视频')
+          )}
+        </div>
+      )}
+
+      {/* 三分屏 / 双分屏下半部悬浮操作条（提升至顶层 zIndex: 56，始终位于水印与覆层卡片之上） */}
+      {isSplit3 && showGuides && !stageActive && (() => {
+        const subBoxTop = isLongTop ? Math.max(0, nominalTopHeight - halfFeatherPx) : 0;
+        const subBoxH = isLongTop
+          ? previewH - Math.max(0, nominalTopHeight - halfFeatherPx)
+          : nominalTopHeight + halfFeatherPx;
+        const subBottomOffset = previewH - (subBoxTop + subBoxH) + 4;
+        const showSwap =
+          slotHover.hovered === 'bottomLeft' ||
+          slotHover.hovered === 'bottomRight' ||
+          slotHover.hovered === 'split3Swap';
+        return (
+          <>
+            {slotHover.hovered === 'bottomLeft' && (
               <div
-                className="pv-hover-ctrl"
+                className="pv-fade-in"
+                onMouseEnter={() => slotHover.enter('bottomLeft')}
+                onMouseLeave={() => slotHover.leave('bottomLeft')}
                 onPointerDown={(e) => e.stopPropagation()}
                 style={{
                   position: 'absolute',
-                  bottom: 4,
+                  bottom: subBottomOffset,
                   left: 4,
-                  background: 'rgba(15, 23, 42, 0.88)',
-                  border: '1px solid rgba(148, 163, 184, 0.4)',
+                  background: 'rgba(15, 23, 42, 0.92)',
+                  border: '1px solid rgba(148, 163, 184, 0.45)',
                   padding: '2px 4px',
                   borderRadius: 5,
                   fontSize: 8.5,
@@ -995,8 +1168,8 @@ export const SplitStage: React.FC<SplitStageProps> = ({
                   alignItems: 'center',
                   gap: 2.5,
                   pointerEvents: 'auto',
-                  zIndex: 38,
-                  boxShadow: '0 2px 6px rgba(0,0,0,0.7)',
+                  zIndex: PREVIEW_Z.SLOT_CONTROLS,
+                  boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
                 }}
               >
                 <span>左副</span>
@@ -1107,113 +1280,52 @@ export const SplitStage: React.FC<SplitStageProps> = ({
                 </button>
               </div>
             )}
-          </div>
 
-          {showGuides && (
-            <button
-              type="button"
-              className="pv-hover-ctrl"
-              onPointerDown={(e) => e.stopPropagation()}
-              onClick={onSwapSplit3LeftRight}
-              style={{
-                position: 'absolute',
-                left: '50%',
-                top: '50%',
-                transform: 'translate(-50%, -50%)',
-                width: 22,
-                height: 22,
-                padding: 0,
-                background: 'rgba(15, 23, 42, 0.9)',
-                border: '1px solid rgba(56, 189, 248, 0.55)',
-                borderRadius: '50%',
-                color: '#7dd3fc',
-                cursor: 'pointer',
-                zIndex: 38,
-                boxShadow: '0 2px 6px rgba(0,0,0,0.6)',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              title="点击一键交换左右两个副屏视频"
-            >
-              <ArrowLeftRight size={11} />
-            </button>
-          )}
-
-          {/* 右副视频视窗 */}
-          <div
-            className="pv-win"
-            onPointerDown={(e) => onFramingPointerDown('shortRight', e)}
-            onPointerMove={(e) => onFramingPointerMove('shortRight', e)}
-            onPointerUp={onFramingPointerUp}
-            onWheel={(e) => onFramingWheel('shortRight', e)}
-            onDragOver={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-              if (!isBottomRightDragOver) setIsBottomRightDragOver(true);
-            }}
-            onDragEnter={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setIsBottomRightDragOver(true);
-            }}
-            onDragLeave={(e) => {
-              e.preventDefault();
-              e.stopPropagation();
-              setIsBottomRightDragOver(false);
-            }}
-            onDrop={handleBottomRightDrop}
-            style={{
-              position: 'relative',
-              width: previewW / 2,
-              height: '100%',
-              overflow: 'hidden',
-              cursor: 'grab',
-              boxSizing: 'border-box',
-            }}
-            title="右副屏窗口(540宽)：可拖入视频，拖拽调整取景，滚轮缩放"
-          >
-            <DropHighlight
-              visible={isBottomRightDragOver}
-              text="右副屏"
-              background="rgba(56, 189, 248, 0.7)"
-              borderColor="#38bdf8"
-              iconSize={20}
-              fontSize={11}
-            />
-
-            {shortRightState?.src ? (
-              <MediaSlot
-                src={shortRightState.src}
-                probe={probeMap[shortRightState.src]}
-                transform={shortRightState.transform}
-                previewScale={previewScale}
-                videoRef={videoBottomRightRef}
-                muted={muted}
-                loop
-                isPlaying={isPlaying}
-                onProbe={(info) => onUpdateProbeInfo(shortRightState.src, info)}
-                onMetadata={onVideoMetadata(shortRightState.src)}
-                getStartTime={() => shortRightState.currentTime || 0.001}
-                style={enhanceCss ? { filter: enhanceCss } : undefined}
-              />
-            ) : (
-              <div style={{ color: '#64748b', fontSize: 10, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center', textAlign: 'center', padding: 4 }}>
-                🎬 右副
-              </div>
+            {showSwap && (
+              <button
+                type="button"
+                className="pv-fade-in"
+                onMouseEnter={() => slotHover.enter('split3Swap')}
+                onMouseLeave={() => slotHover.leave('split3Swap')}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={onSwapSplit3LeftRight}
+                style={{
+                  position: 'absolute',
+                  left: previewW / 2,
+                  top: subBoxTop + subBoxH / 2,
+                  transform: 'translate(-50%, -50%)',
+                  width: 22,
+                  height: 22,
+                  padding: 0,
+                  background: 'rgba(15, 23, 42, 0.94)',
+                  border: '1px solid rgba(56, 189, 248, 0.6)',
+                  borderRadius: '50%',
+                  color: '#7dd3fc',
+                  cursor: 'pointer',
+                  zIndex: PREVIEW_Z.SLOT_CONTROLS,
+                  boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                title="点击一键交换左右两个副屏视频"
+              >
+                <ArrowLeftRight size={11} />
+              </button>
             )}
 
-            {showGuides && (
+            {slotHover.hovered === 'bottomRight' && (
               <div
-                className="pv-hover-ctrl"
+                className="pv-fade-in"
+                onMouseEnter={() => slotHover.enter('bottomRight')}
+                onMouseLeave={() => slotHover.leave('bottomRight')}
                 onPointerDown={(e) => e.stopPropagation()}
                 style={{
                   position: 'absolute',
-                  bottom: 4,
+                  bottom: subBottomOffset,
                   right: 4,
-                  background: 'rgba(15, 23, 42, 0.88)',
-                  border: '1px solid rgba(148, 163, 184, 0.4)',
+                  background: 'rgba(15, 23, 42, 0.92)',
+                  border: '1px solid rgba(148, 163, 184, 0.45)',
                   padding: '2px 4px',
                   borderRadius: 5,
                   fontSize: 8.5,
@@ -1223,8 +1335,8 @@ export const SplitStage: React.FC<SplitStageProps> = ({
                   alignItems: 'center',
                   gap: 2.5,
                   pointerEvents: 'auto',
-                  zIndex: 38,
-                  boxShadow: '0 2px 6px rgba(0,0,0,0.7)',
+                  zIndex: PREVIEW_Z.SLOT_CONTROLS,
+                  boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
                 }}
               >
                 <span>右副</span>
@@ -1335,226 +1447,171 @@ export const SplitStage: React.FC<SplitStageProps> = ({
                 </button>
               </div>
             )}
-          </div>
-        </div>
-      ) : (
+          </>
+        );
+      })()}
+
+      {!isSplit3 && !isLongTop && showGuides && !stageActive && slotHover.hovered === 'bottom' &&
+        renderMainQuickBadge('cell-bottom', { bottom: 4, left: 4 }, 'bottom')}
+
+      {!isSplit3 && isLongTop && showGuides && !stageActive && slotHover.hovered === 'bottom' && (
         <div
-          className="pv-win"
-          onPointerDown={(e) => onFramingPointerDown(!isLongTop ? 'long' : 'short', e)}
-          onPointerMove={(e) => onFramingPointerMove(!isLongTop ? 'long' : 'short', e)}
-          onPointerUp={onFramingPointerUp}
-          onWheel={(e) => onFramingWheel(!isLongTop ? 'long' : 'short', e)}
-          onDragOver={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            if (e.dataTransfer) e.dataTransfer.dropEffect = 'copy';
-            if (!isBottomDragOver) setIsBottomDragOver(true);
-          }}
-          onDragEnter={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setIsBottomDragOver(true);
-          }}
-          onDragLeave={(e) => {
-            e.preventDefault();
-            e.stopPropagation();
-            setIsBottomDragOver(false);
-          }}
-          onDrop={handleBottomDrop}
+          className="pv-fade-in"
+          onMouseEnter={() => slotHover.enter('bottom')}
+          onMouseLeave={() => slotHover.leave('bottom')}
+          onPointerDown={(e) => e.stopPropagation()}
           style={{
             position: 'absolute',
-            top: Math.max(0, nominalTopHeight - halfFeatherPx),
-            left: 0,
-            width: previewW,
-            height: previewH - Math.max(0, nominalTopHeight - halfFeatherPx),
-            overflow: 'hidden',
-            cursor: 'grab',
-            zIndex: 1,
+            bottom: 4,
+            left: 4,
+            background: 'rgba(15, 23, 42, 0.92)',
+            border: '1px solid rgba(148, 163, 184, 0.45)',
+            padding: '2px 5px',
+            borderRadius: 5,
+            fontSize: 8.5,
+            fontWeight: 700,
+            color: '#cbd5e1',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            pointerEvents: 'auto',
+            zIndex: PREVIEW_Z.SLOT_CONTROLS,
+            boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
           }}
-          title="下窗口：可直接拖入视频；上下拖拽调整取景，滚轮缩放"
         >
-          <DropHighlight
-            visible={isBottomDragOver}
-            text="松开立即更换下半部视频"
-            subtext={`(${!isLongTop ? '主视频' : '副视频'})`}
-            background="rgba(56, 189, 248, 0.55)"
-            borderColor="#38bdf8"
-            iconSize={24}
-            fontSize={12}
-          />
-          {!isLongTop ? (
-            activeRow.longVideo ? (
-              renderLongVideoStack(videoBottomRef)
-            ) : (
-              <div style={{ color: '#64748b', fontSize: 11, display: 'flex', height: '100%', alignItems: 'center', justifyContent: 'center' }}>
-                待选择下方主视频
-              </div>
-            )
-          ) : (
-            renderShortVideoStack(videoBottomRef, '待选择下方副视频')
-          )}
-
-          {!isLongTop && showGuides && !stageActive &&
-            renderMainQuickBadge('cell-bottom', { bottom: 4, left: 4 })}
-
-          {isLongTop && showGuides && !stageActive && (
-            <div
-              className="pv-hover-ctrl"
-              onPointerDown={(e) => e.stopPropagation()}
-              style={{
-                position: 'absolute',
-                bottom: 4,
-                left: 4,
-                background: 'rgba(15, 23, 42, 0.88)',
-                border: '1px solid rgba(148, 163, 184, 0.4)',
-                padding: '2px 5px',
-                borderRadius: 5,
-                fontSize: 8.5,
-                fontWeight: 700,
-                color: '#cbd5e1',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 3,
-                pointerEvents: 'auto',
-                zIndex: 38,
-                boxShadow: '0 2px 6px rgba(0,0,0,0.7)',
-              }}
-            >
-              <span>副屏</span>
-              <button
-                type="button"
-                onClick={toggleSubEnhance}
-                style={{
-                  height: 16,
-                  padding: '0 4px',
-                  background: isEnhanceActive ? 'rgba(56, 189, 248, 0.3)' : 'rgba(148, 163, 184, 0.15)',
-                  color: isEnhanceActive ? '#38bdf8' : '#94a3b8',
-                  border: isEnhanceActive
-                    ? '1px solid rgba(56, 189, 248, 0.65)'
-                    : '1px solid rgba(148, 163, 184, 0.3)',
-                  borderRadius: 3,
-                  fontSize: 8,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 1.5,
-                }}
-              >
-                <Sparkles size={8.5} />
-                <span>{isEnhanceActive ? '通透' : '原画'}</span>
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  const curF = activeRow.shortFraming || defaults.shortFraming || {};
-                  onUpdateRow(activeRow.id, {
-                    shortFraming: { ...curF, focusX: 50, focusY: 50, zoom: curF.zoom ?? 1.0 },
-                  });
-                }}
-                style={{
-                  height: 16,
-                  padding: '0 4px',
-                  background: 'rgba(56, 189, 248, 0.22)',
-                  color: '#38bdf8',
-                  border: '1px solid rgba(56, 189, 248, 0.5)',
-                  borderRadius: 3,
-                  fontSize: 8,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 1.5,
-                }}
-                title="一键将人物居中对准窗口正中央 (FocusX: 50%, FocusY: 50%)"
-              >
-                <span>🎯 居中</span>
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: 'shortLoop' });
-                }}
-                style={{
-                  height: 16,
-                  padding: '0 4px',
-                  background: 'rgba(148, 163, 184, 0.22)',
-                  color: '#e2e8f0',
-                  border: '1px solid rgba(148, 163, 184, 0.45)',
-                  borderRadius: 3,
-                  fontSize: 8,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 1.5,
-                }}
-                title="随机换下方副视频素材"
-              >
-                <Shuffle size={8.5} />
-                <span>换</span>
-              </button>
-              <button
-                type="button"
-                onClick={(e) => {
-                  e.stopPropagation();
-                  onExcludeSubVideo({ rowId: activeRow.id, slotKey: 'shortLoop' });
-                }}
-                style={{
-                  height: 16,
-                  padding: '0 4px',
-                  background: 'rgba(239, 68, 68, 0.25)',
-                  color: '#fca5a5',
-                  border: '1px solid rgba(248, 113, 113, 0.65)',
-                  borderRadius: 3,
-                  fontSize: 8,
-                  fontWeight: 700,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  gap: 1.5,
-                }}
-                title="排除此副视频"
-              >
-                <Ban size={8.5} />
-                <span>排除</span>
-              </button>
-              <button
-                type="button"
-                onClick={async (e) => {
-                  e.stopPropagation();
-                  const files = await api.pickFiles({
-                    kind: 'video',
-                    multiple: false,
-                    title: '选择副屏视频素材',
-                  });
-                  if (files.length > 0) {
-                    onUpdateRow(activeRow.id, { shortLoop: files[0] });
-                    onProbePaths([files[0]]);
-                  }
-                }}
-                style={{
-                  width: 16,
-                  height: 16,
-                  padding: 0,
-                  background: 'rgba(148, 163, 184, 0.16)',
-                  color: '#cbd5e1',
-                  border: '1px solid rgba(148, 163, 184, 0.4)',
-                  borderRadius: 3,
-                  cursor: 'pointer',
-                  display: 'inline-flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                }}
-                title="选择本地视频赋给副屏"
-              >
-                <FolderOpen size={8.5} />
-              </button>
-              {renderCutButtons('cell-bottom', '此副屏')}
-            </div>
-          )}
+          <span>副屏</span>
+          <button
+            type="button"
+            onClick={toggleSubEnhance}
+            style={{
+              height: 16,
+              padding: '0 4px',
+              background: isEnhanceActive ? 'rgba(56, 189, 248, 0.3)' : 'rgba(148, 163, 184, 0.15)',
+              color: isEnhanceActive ? '#38bdf8' : '#94a3b8',
+              border: isEnhanceActive
+                ? '1px solid rgba(56, 189, 248, 0.65)'
+                : '1px solid rgba(148, 163, 184, 0.3)',
+              borderRadius: 3,
+              fontSize: 8,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+          >
+            <Sparkles size={8.5} />
+            <span>{isEnhanceActive ? '通透' : '原画'}</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              const curF = activeRow.shortFraming || defaults.shortFraming || {};
+              onUpdateRow(activeRow.id, {
+                shortFraming: { ...curF, focusX: 50, focusY: 50, zoom: curF.zoom ?? 1.0 },
+              });
+            }}
+            style={{
+              height: 16,
+              padding: '0 4px',
+              background: 'rgba(56, 189, 248, 0.22)',
+              color: '#38bdf8',
+              border: '1px solid rgba(56, 189, 248, 0.5)',
+              borderRadius: 3,
+              fontSize: 8,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+            title="一键将人物居中对准窗口正中央 (FocusX: 50%, FocusY: 50%)"
+          >
+            <span>🎯 居中</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: 'shortLoop' });
+            }}
+            style={{
+              height: 16,
+              padding: '0 4px',
+              background: 'rgba(148, 163, 184, 0.22)',
+              color: '#e2e8f0',
+              border: '1px solid rgba(148, 163, 184, 0.45)',
+              borderRadius: 3,
+              fontSize: 8,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+            title="随机换下方副视频素材"
+          >
+            <Shuffle size={8.5} />
+            <span>换</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExcludeSubVideo({ rowId: activeRow.id, slotKey: 'shortLoop' });
+            }}
+            style={{
+              height: 16,
+              padding: '0 4px',
+              background: 'rgba(239, 68, 68, 0.25)',
+              color: '#fca5a5',
+              border: '1px solid rgba(248, 113, 113, 0.65)',
+              borderRadius: 3,
+              fontSize: 8,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+            title="排除此副视频"
+          >
+            <Ban size={8.5} />
+            <span>排除</span>
+          </button>
+          <button
+            type="button"
+            onClick={async (e) => {
+              e.stopPropagation();
+              const files = await api.pickFiles({
+                kind: 'video',
+                multiple: false,
+                title: '选择副屏视频素材',
+              });
+              if (files.length > 0) {
+                onUpdateRow(activeRow.id, { shortLoop: files[0] });
+                onProbePaths([files[0]]);
+              }
+            }}
+            style={{
+              width: 16,
+              height: 16,
+              padding: 0,
+              background: 'rgba(148, 163, 184, 0.16)',
+              color: '#cbd5e1',
+              border: '1px solid rgba(148, 163, 184, 0.4)',
+              borderRadius: 3,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+            }}
+            title="选择本地视频赋给副屏"
+          >
+            <FolderOpen size={8.5} />
+          </button>
+          {renderCutButtons('cell-bottom', '此副屏')}
         </div>
       )}
     </>

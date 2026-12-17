@@ -3906,7 +3906,7 @@ export const useStore = create<AppStore>()(
         id: `wm-${nanoid(6)}`,
         enabled: true,
         type: item?.type || 'text',
-        text: item?.text ?? 'AI Generated #CZ',
+        text: item?.text ?? 'AI Generated',
         fontSize: item?.fontSize ?? 20,
         color: item?.color ?? '#FFFFFF',
         textOpacity: item?.textOpacity ?? 0.8,

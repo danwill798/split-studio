@@ -12,6 +12,7 @@ import { DropHighlight } from '../DropHighlight.js';
 import { MediaSlot } from '../MediaSlot.js';
 import { getLongVideoState } from '../previewPlayback.js';
 import { FramingSlotType } from './GridStage.js';
+import { PREVIEW_Z, useSlotHover } from '../previewZIndex.js';
 
 export interface PipStageProps {
   spec: RenderSpec;
@@ -99,7 +100,8 @@ export const PipStage: React.FC<PipStageProps> = ({
 }) => {
   const [isBgDragOver, setIsBgDragOver] = useState(false);
   const [isPipDragOver, setIsPipDragOver] = useState(false);
-  const [pipHovered, setPipHovered] = useState(false);
+  const slotHover = useSlotHover<'bg' | 'pip'>();
+  const pipHovered = slotHover.hovered === 'pip';
   const [pipInteractionMode, setPipInteractionMode] = useState<'move' | 'crop'>('move');
   const [pipDragMode, setPipDragMode] = useState<
     'move' | 'nw' | 'ne' | 'se' | 'sw' | 'n' | 's' | 'e' | 'w' | null
@@ -258,6 +260,8 @@ export const PipStage: React.FC<PipStageProps> = ({
       {/* 1. 全画幅背景底片视频 */}
       <div
         className="pv-win"
+        onMouseEnter={() => slotHover.enter('bg')}
+        onMouseLeave={() => slotHover.leave('bg')}
         onPointerDown={(e) => onFramingPointerDown(mainSlotType, e)}
         onPointerMove={(e) => onFramingPointerMove(mainSlotType, e)}
         onPointerUp={onFramingPointerUp}
@@ -327,134 +331,137 @@ export const PipStage: React.FC<PipStageProps> = ({
             待拖入或选择全屏背景视频 ({canvasW}×{canvasH})
           </div>
         )}
+      </div>
 
-        {!stageActive && (
-          <div
-            className="pv-hover-ctrl"
-            onPointerDown={(e) => e.stopPropagation()}
+      {/* 背景槽位悬浮操作条（提升至顶层 zIndex: 56，不被水印与覆层卡片遮挡） */}
+      {!stageActive && slotHover.hovered === 'bg' && (
+        <div
+          className="pv-fade-in"
+          onMouseEnter={() => slotHover.enter('bg')}
+          onMouseLeave={() => slotHover.leave('bg')}
+          onPointerDown={(e) => e.stopPropagation()}
+          style={{
+            position: 'absolute',
+            bottom: 6,
+            left: 6,
+            background: 'rgba(15, 23, 42, 0.92)',
+            border: '1px solid rgba(56, 189, 248, 0.45)',
+            padding: '2px 5px',
+            borderRadius: 5,
+            fontSize: 8.5,
+            fontWeight: 700,
+            color: '#7dd3fc',
+            display: 'inline-flex',
+            alignItems: 'center',
+            gap: 3,
+            pointerEvents: 'auto',
+            zIndex: PREVIEW_Z.SLOT_CONTROLS,
+            boxShadow: '0 2px 10px rgba(0,0,0,0.75)',
+          }}
+        >
+          <span>背景({swap ? '副' : '主'})</span>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: swap ? 'shortLoop' : 'longVideo' });
+            }}
             style={{
-              position: 'absolute',
-              bottom: 6,
-              left: 6,
-              background: 'rgba(15, 23, 42, 0.88)',
-              border: '1px solid rgba(56, 189, 248, 0.4)',
-              padding: '2px 5px',
-              borderRadius: 5,
-              fontSize: 8.5,
+              height: 16,
+              padding: '0 4px',
+              background: 'rgba(148, 163, 184, 0.22)',
+              color: '#e2e8f0',
+              border: '1px solid rgba(148, 163, 184, 0.45)',
+              borderRadius: 3,
+              fontSize: 8,
               fontWeight: 700,
-              color: '#7dd3fc',
+              cursor: 'pointer',
               display: 'inline-flex',
               alignItems: 'center',
-              gap: 3,
-              pointerEvents: 'auto',
-              zIndex: 38,
-              boxShadow: '0 2px 6px rgba(0,0,0,0.7)',
+              gap: 2,
             }}
+            title={`随机换全屏背景 (${swap ? '副视频' : '主视频'}) 素材`}
           >
-            <span>背景({swap ? '副' : '主'})</span>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: swap ? 'shortLoop' : 'longVideo' });
-              }}
-              style={{
-                height: 16,
-                padding: '0 4px',
-                background: 'rgba(148, 163, 184, 0.22)',
-                color: '#e2e8f0',
-                border: '1px solid rgba(148, 163, 184, 0.45)',
-                borderRadius: 3,
-                fontSize: 8,
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 2,
-              }}
-              title={`随机换全屏背景 (${swap ? '副视频' : '主视频'}) 素材`}
-            >
-              <Shuffle size={8.5} />
-              <span>换</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onExcludeSubVideo({ rowId: activeRow.id, slotKey: swap ? 'shortLoop' : 'longVideo' });
-              }}
-              style={{
-                height: 16,
-                padding: '0 4px',
-                background: 'rgba(239, 68, 68, 0.25)',
-                color: '#fca5a5',
-                border: '1px solid rgba(248, 113, 113, 0.65)',
-                borderRadius: 3,
-                fontSize: 8,
-                fontWeight: 700,
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                gap: 1.5,
-              }}
-              title={`排除全屏背景 (${swap ? '副视频' : '主视频'})`}
-            >
-              <Ban size={8.5} />
-              <span>排除</span>
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onConvertCurrentToGrid({ leafId: 'cell-main', dir: 'h' });
-              }}
-              style={{
-                width: 16,
-                height: 16,
-                padding: 0,
-                background: 'rgba(56, 189, 248, 0.16)',
-                color: '#38bdf8',
-                border: '1px solid rgba(56, 189, 248, 0.45)',
-                borderRadius: 3,
-                fontSize: 8.5,
-                fontWeight: 800,
-                cursor: 'pointer',
-              }}
-              title="水平切分画中画（保留主副素材并转为上下双格）"
-            >
-              ━
-            </button>
-            <button
-              type="button"
-              onClick={(e) => {
-                e.stopPropagation();
-                onConvertCurrentToGrid({ leafId: 'cell-main', dir: 'v' });
-              }}
-              style={{
-                width: 16,
-                height: 16,
-                padding: 0,
-                background: 'rgba(56, 189, 248, 0.16)',
-                color: '#38bdf8',
-                border: '1px solid rgba(56, 189, 248, 0.45)',
-                borderRadius: 3,
-                fontSize: 8.5,
-                fontWeight: 800,
-                cursor: 'pointer',
-              }}
-              title="垂直切分画中画（保留主副素材并转为左右双格）"
-            >
-              ┃
-            </button>
-          </div>
-        )}
-      </div>
+            <Shuffle size={8.5} />
+            <span>换</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onExcludeSubVideo({ rowId: activeRow.id, slotKey: swap ? 'shortLoop' : 'longVideo' });
+            }}
+            style={{
+              height: 16,
+              padding: '0 4px',
+              background: 'rgba(239, 68, 68, 0.25)',
+              color: '#fca5a5',
+              border: '1px solid rgba(248, 113, 113, 0.65)',
+              borderRadius: 3,
+              fontSize: 8,
+              fontWeight: 700,
+              cursor: 'pointer',
+              display: 'inline-flex',
+              alignItems: 'center',
+              gap: 1.5,
+            }}
+            title={`排除全屏背景 (${swap ? '副视频' : '主视频'})`}
+          >
+            <Ban size={8.5} />
+            <span>排除</span>
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onConvertCurrentToGrid({ leafId: 'cell-main', dir: 'h' });
+            }}
+            style={{
+              width: 16,
+              height: 16,
+              padding: 0,
+              background: 'rgba(56, 189, 248, 0.16)',
+              color: '#38bdf8',
+              border: '1px solid rgba(56, 189, 248, 0.45)',
+              borderRadius: 3,
+              fontSize: 8.5,
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+            title="水平切分画中画（保留主副素材并转为上下双格）"
+          >
+            ━
+          </button>
+          <button
+            type="button"
+            onClick={(e) => {
+              e.stopPropagation();
+              onConvertCurrentToGrid({ leafId: 'cell-main', dir: 'v' });
+            }}
+            style={{
+              width: 16,
+              height: 16,
+              padding: 0,
+              background: 'rgba(56, 189, 248, 0.16)',
+              color: '#38bdf8',
+              border: '1px solid rgba(56, 189, 248, 0.45)',
+              borderRadius: 3,
+              fontSize: 8.5,
+              fontWeight: 800,
+              cursor: 'pointer',
+            }}
+            title="垂直切分画中画（保留主副素材并转为左右双格）"
+          >
+            ┃
+          </button>
+        </div>
+      )}
 
       {/* 2. 悬浮小窗 */}
       <div
         className="pv-win"
-        onMouseEnter={() => setPipHovered(true)}
-        onMouseLeave={() => setPipHovered(false)}
+        onMouseEnter={() => slotHover.enter('pip')}
+        onMouseLeave={() => slotHover.leave('pip')}
         onPointerMove={handlePipPointerMove}
         onPointerUp={handlePipPointerUp}
         style={{
@@ -480,280 +487,6 @@ export const PipStage: React.FC<PipStageProps> = ({
           transition: pipDragMode ? 'none' : 'box-shadow 0.15s ease',
         }}
       >
-        {/* 顶部悬浮小窗位置拖拽手柄条与模式切换工具条（自动钳制在画布水平/垂直边界内，绝不溢出被裁切） */}
-        {!stageActive && (
-        <div
-          className={pipDragMode ? 'pv-hover-ctrl pv-show' : 'pv-hover-ctrl'}
-          onPointerDown={(e) => handlePipPointerDown('move', e)}
-          onDoubleClick={() => {
-            if (geom.isFullStage) return;
-            onUpdateRow(activeRow.id, {
-              pipX: Math.max(0, canvasW - pipCfg.w - 36),
-              pipY: Math.max(0, canvasH - pipCfg.h - 60),
-            });
-          }}
-          style={{
-            position: 'absolute',
-            top: placeToolbarBelow ? undefined : placeToolbarInside ? 4 : -30,
-            bottom: placeToolbarBelow ? -30 : undefined,
-            left: toolbarLocalLeft,
-            width: toolbarW,
-            height: 26,
-            boxSizing: 'border-box',
-            display: 'flex',
-            alignItems: 'center',
-            justifyContent: 'space-between',
-            padding: '0 6px',
-            background:
-              geom.isFullStage
-                ? 'rgba(2, 132, 199, 0.94)'
-                : pipInteractionMode === 'crop'
-                ? 'rgba(15, 23, 42, 0.96)'
-                : 'rgba(15, 23, 42, 0.94)',
-            border:
-              geom.isFullStage
-                ? '1px solid #38bdf8'
-                : pipInteractionMode === 'crop'
-                ? '1px solid #f59e0b'
-                : '1px solid rgba(56, 189, 248, 0.5)',
-            borderRadius: 6,
-            cursor: geom.isFullStage ? 'default' : 'move',
-            zIndex: 60,
-            userSelect: 'none',
-            boxShadow: '0 4px 14px rgba(0,0,0,0.6)',
-            backdropFilter: 'blur(8px)',
-            gap: 4,
-            whiteSpace: 'nowrap',
-            opacity: geom.isFullStage && !pipHovered ? 0.45 : 1,
-            transition: 'opacity 0.2s ease',
-          }}
-          title="按住此栏可任意拖拽小窗位置；双击恢复右下角默认位置"
-        >
-          <span style={{ color: '#38bdf8', fontSize: 11, cursor: geom.isFullStage ? 'default' : 'move', paddingLeft: 2 }}>
-            ⠿
-          </span>
-
-          <div
-            style={{ display: 'flex', alignItems: 'center', gap: 3 }}
-            onPointerDown={(e) => e.stopPropagation()}
-          >
-            <button
-              type="button"
-              onClick={() => setPipInteractionMode('move')}
-              style={{
-                padding: '2px 5px',
-                fontSize: 9.5,
-                fontWeight: 700,
-                background: pipInteractionMode === 'move' ? '#0284c7' : 'rgba(255,255,255,0.1)',
-                color: '#fff',
-                border: 'none',
-                borderRadius: 4,
-                cursor: 'pointer',
-              }}
-              title="【移动小窗模式】：在小窗任意处拖拽移动小窗位置，双击切为移动人物"
-            >
-              移动窗
-            </button>
-            <button
-              type="button"
-              onClick={() => setPipInteractionMode('crop')}
-              style={{
-                padding: '2px 5px',
-                fontSize: 9.5,
-                fontWeight: 700,
-                background: pipInteractionMode === 'crop' ? '#d97706' : 'rgba(255,255,255,0.1)',
-                color: '#fff',
-                border: pipInteractionMode === 'crop' ? '1px solid #f59e0b' : 'none',
-                borderRadius: 4,
-                cursor: 'pointer',
-              }}
-              title="【移动人物模式】：按住小窗画面拖动调整人物居中与重心，滚轮缩放"
-            >
-              移人物
-            </button>
-            <button
-              type="button"
-              onClick={() => {
-                const targetKey = swap ? 'longFraming' : 'shortFraming';
-                const curF = (activeRow as any)[targetKey] || {};
-                onUpdateRow(activeRow.id, {
-                  [targetKey]: { ...curF, focusX: 50, focusY: 50, zoom: curF.zoom ?? 1.0 },
-                });
-              }}
-              style={{
-                padding: '2px 5px',
-                fontSize: 9.5,
-                fontWeight: 700,
-                background: 'rgba(56, 189, 248, 0.2)',
-                color: '#38bdf8',
-                border: '1px solid rgba(56, 189, 248, 0.4)',
-                borderRadius: 4,
-                cursor: 'pointer',
-              }}
-              title="一键将人物居中在小窗正中央"
-            >
-              居中
-            </button>
-            <button
-              type="button"
-              onClick={() => onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: swap ? 'longVideo' : 'shortLoop' })}
-              style={{
-                width: 18,
-                height: 18,
-                padding: 0,
-                background: 'rgba(148, 163, 184, 0.25)',
-                border: '1px solid rgba(148, 163, 184, 0.5)',
-                borderRadius: 4,
-                color: '#e2e8f0',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              title={swap ? '随机换小窗主视频素材' : '随机换小窗副视频素材'}
-            >
-              <Shuffle size={9.5} />
-            </button>
-            <button
-              type="button"
-              onClick={() => onExcludeSubVideo({ rowId: activeRow.id, slotKey: swap ? 'longVideo' : 'shortLoop' })}
-              style={{
-                width: 18,
-                height: 18,
-                padding: 0,
-                background: 'rgba(239, 68, 68, 0.25)',
-                border: '1px solid rgba(248, 113, 113, 0.65)',
-                borderRadius: 4,
-                color: '#fca5a5',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              title={swap ? '排除此小窗主视频' : '排除此小窗副视频'}
-            >
-              <Ban size={9.5} />
-            </button>
-            <button
-              type="button"
-              onClick={onSwapPositions}
-              style={{
-                width: 18,
-                height: 18,
-                padding: 0,
-                background: pipCfg.swapVideos ? '#0284c7' : 'rgba(255,255,255,0.12)',
-                border: 'none',
-                borderRadius: 4,
-                color: '#fff',
-                cursor: 'pointer',
-                display: 'inline-flex',
-                alignItems: 'center',
-                justifyContent: 'center',
-              }}
-              title="一键互换全屏背景与悬浮小窗画面"
-            >
-              <ArrowLeftRight size={9.5} />
-            </button>
-          </div>
-        </div>
-        )}
-
-        {/* 八向尺寸缩放控制点 */}
-        {!stageActive && (pipHovered || pipDragMode || pipInteractionMode === 'crop') && !geom.isFullStage && (
-          <>
-            {(['nw', 'ne', 'se', 'sw'] as const).map((corner) => {
-              const isN = corner.startsWith('n');
-              const isW = corner.endsWith('w');
-              return (
-                <div
-                  key={corner}
-                  onPointerDown={(e) => handlePipPointerDown(corner, e)}
-                  style={{
-                    position: 'absolute',
-                    top: isN ? -5 : undefined,
-                    bottom: !isN ? -5 : undefined,
-                    left: isW ? -5 : undefined,
-                    right: !isW ? -5 : undefined,
-                    width: 10,
-                    height: 10,
-                    background: '#ffffff',
-                    border: '2px solid #0284c7',
-                    borderRadius: 2,
-                    cursor: corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize',
-                    zIndex: 55,
-                    boxShadow: '0 1px 4px rgba(0,0,0,0.6)',
-                  }}
-                  title="拖拽调整小窗尺寸"
-                />
-              );
-            })}
-            <div
-              onPointerDown={(e) => handlePipPointerDown('n', e)}
-              style={{
-                position: 'absolute',
-                top: -5,
-                left: '50%',
-                transform: 'translateX(-50%)',
-                width: 20,
-                height: 8,
-                background: '#ffffff',
-                border: '2px solid #0284c7',
-                borderRadius: 2,
-                cursor: 'ns-resize',
-                zIndex: 55,
-              }}
-            />
-            <div
-              onPointerDown={(e) => handlePipPointerDown('s', e)}
-              style={{
-                position: 'absolute',
-                bottom: -5,
-                left: '50%',
-                transform: 'translateX(-50%)',
-                width: 20,
-                height: 8,
-                background: '#ffffff',
-                border: '2px solid #0284c7',
-                borderRadius: 2,
-                cursor: 'ns-resize',
-                zIndex: 55,
-              }}
-            />
-            <div
-              onPointerDown={(e) => handlePipPointerDown('w', e)}
-              style={{
-                position: 'absolute',
-                left: -5,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                width: 8,
-                height: 20,
-                background: '#ffffff',
-                border: '2px solid #0284c7',
-                borderRadius: 2,
-                cursor: 'ew-resize',
-                zIndex: 55,
-              }}
-            />
-            <div
-              onPointerDown={(e) => handlePipPointerDown('e', e)}
-              style={{
-                position: 'absolute',
-                right: -5,
-                top: '50%',
-                transform: 'translateY(-50%)',
-                width: 8,
-                height: 20,
-                background: '#ffffff',
-                border: '2px solid #0284c7',
-                borderRadius: 2,
-                cursor: 'ew-resize',
-                zIndex: 55,
-              }}
-            />
-          </>
-        )}
-
         {/* 小窗内部视频视口 */}
         <div
           onPointerDown={(e) => {
@@ -938,6 +671,297 @@ export const PipStage: React.FC<PipStageProps> = ({
             </div>
           )}
 
+        </div>
+      </div>
+
+      {/* 画中画小窗顶层交互控件层（脱离 zIndex: 10 小窗本体，提升至 zIndex: 56，不被水印与覆层卡片遮挡） */}
+      {!stageActive && (pipHovered || pipDragMode || pipInteractionMode === 'crop') && (
+        <div
+          onMouseEnter={() => slotHover.enter('pip')}
+          onMouseLeave={() => slotHover.leave('pip')}
+          onPointerMove={handlePipPointerMove}
+          onPointerUp={handlePipPointerUp}
+          style={{
+            position: 'absolute',
+            left: geom.x * previewScale - bwPx,
+            top: geom.y * previewScale - bwPx,
+            width: geom.w * previewScale + bwPx * 2,
+            height: geom.h * previewScale + bwPx * 2,
+            pointerEvents: 'none',
+            zIndex: pipDragMode ? PREVIEW_Z.ACTIVE_DRAG : PREVIEW_Z.SLOT_CONTROLS,
+            boxSizing: 'border-box',
+          }}
+        >
+          {/* 顶部悬浮小窗位置拖拽手柄条与模式切换工具条 */}
+          <div
+            className="pv-fade-in"
+            onPointerDown={(e) => handlePipPointerDown('move', e)}
+            onDoubleClick={() => {
+              if (geom.isFullStage) return;
+              onUpdateRow(activeRow.id, {
+                pipX: Math.max(0, canvasW - pipCfg.w - 36),
+                pipY: Math.max(0, canvasH - pipCfg.h - 60),
+              });
+            }}
+            style={{
+              position: 'absolute',
+              top: placeToolbarBelow ? undefined : placeToolbarInside ? 4 : -30,
+              bottom: placeToolbarBelow ? -30 : undefined,
+              left: toolbarLocalLeft,
+              width: toolbarW,
+              height: 26,
+              boxSizing: 'border-box',
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'space-between',
+              padding: '0 6px',
+              background:
+                geom.isFullStage
+                  ? 'rgba(2, 132, 199, 0.94)'
+                  : pipInteractionMode === 'crop'
+                  ? 'rgba(15, 23, 42, 0.96)'
+                  : 'rgba(15, 23, 42, 0.94)',
+              border:
+                geom.isFullStage
+                  ? '1px solid #38bdf8'
+                  : pipInteractionMode === 'crop'
+                  ? '1px solid #f59e0b'
+                  : '1px solid rgba(56, 189, 248, 0.5)',
+              borderRadius: 6,
+              cursor: geom.isFullStage ? 'default' : 'move',
+              userSelect: 'none',
+              boxShadow: '0 4px 14px rgba(0,0,0,0.72)',
+              backdropFilter: 'blur(8px)',
+              gap: 4,
+              whiteSpace: 'nowrap',
+              pointerEvents: 'auto',
+            }}
+            title="按住此栏可任意拖拽小窗位置；双击恢复右下角默认位置"
+          >
+            <span style={{ color: '#38bdf8', fontSize: 11, cursor: geom.isFullStage ? 'default' : 'move', paddingLeft: 2 }}>
+              ⠿
+            </span>
+
+            <div
+              style={{ display: 'flex', alignItems: 'center', gap: 3 }}
+              onPointerDown={(e) => e.stopPropagation()}
+            >
+              <button
+                type="button"
+                onClick={() => setPipInteractionMode('move')}
+                style={{
+                  padding: '2px 5px',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  background: pipInteractionMode === 'move' ? '#0284c7' : 'rgba(255,255,255,0.1)',
+                  color: '#fff',
+                  border: 'none',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                }}
+                title="【移动小窗模式】：在小窗任意处拖拽移动小窗位置，双击切为移动人物"
+              >
+                移动窗
+              </button>
+              <button
+                type="button"
+                onClick={() => setPipInteractionMode('crop')}
+                style={{
+                  padding: '2px 5px',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  background: pipInteractionMode === 'crop' ? '#d97706' : 'rgba(255,255,255,0.1)',
+                  color: '#fff',
+                  border: pipInteractionMode === 'crop' ? '1px solid #f59e0b' : 'none',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                }}
+                title="【移动人物模式】：按住小窗画面拖动调整人物居中与重心，滚轮缩放"
+              >
+                移人物
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const targetKey = swap ? 'longFraming' : 'shortFraming';
+                  const curF = (activeRow as any)[targetKey] || {};
+                  onUpdateRow(activeRow.id, {
+                    [targetKey]: { ...curF, focusX: 50, focusY: 50, zoom: curF.zoom ?? 1.0 },
+                  });
+                }}
+                style={{
+                  padding: '2px 5px',
+                  fontSize: 9.5,
+                  fontWeight: 700,
+                  background: 'rgba(56, 189, 248, 0.2)',
+                  color: '#38bdf8',
+                  border: '1px solid rgba(56, 189, 248, 0.4)',
+                  borderRadius: 4,
+                  cursor: 'pointer',
+                }}
+                title="一键将人物居中在小窗正中央"
+              >
+                居中
+              </button>
+              <button
+                type="button"
+                onClick={() => onQuickShuffleSubVideos({ rowId: activeRow.id, slotKey: swap ? 'longVideo' : 'shortLoop' })}
+                style={{
+                  width: 18,
+                  height: 18,
+                  padding: 0,
+                  background: 'rgba(148, 163, 184, 0.25)',
+                  border: '1px solid rgba(148, 163, 184, 0.5)',
+                  borderRadius: 4,
+                  color: '#e2e8f0',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                title={swap ? '随机换小窗主视频素材' : '随机换小窗副视频素材'}
+              >
+                <Shuffle size={9.5} />
+              </button>
+              <button
+                type="button"
+                onClick={() => onExcludeSubVideo({ rowId: activeRow.id, slotKey: swap ? 'longVideo' : 'shortLoop' })}
+                style={{
+                  width: 18,
+                  height: 18,
+                  padding: 0,
+                  background: 'rgba(239, 68, 68, 0.25)',
+                  border: '1px solid rgba(248, 113, 113, 0.65)',
+                  borderRadius: 4,
+                  color: '#fca5a5',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                title={swap ? '排除此小窗主视频' : '排除此小窗副视频'}
+              >
+                <Ban size={9.5} />
+              </button>
+              <button
+                type="button"
+                onClick={onSwapPositions}
+                style={{
+                  width: 18,
+                  height: 18,
+                  padding: 0,
+                  background: pipCfg.swapVideos ? '#0284c7' : 'rgba(255,255,255,0.12)',
+                  border: 'none',
+                  borderRadius: 4,
+                  color: '#fff',
+                  cursor: 'pointer',
+                  display: 'inline-flex',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+                title="一键互换全屏背景与悬浮小窗画面"
+              >
+                <ArrowLeftRight size={9.5} />
+              </button>
+            </div>
+          </div>
+
+          {/* 八向尺寸缩放控制点 */}
+          {!geom.isFullStage && (
+            <>
+              {(['nw', 'ne', 'se', 'sw'] as const).map((corner) => {
+                const isN = corner.startsWith('n');
+                const isW = corner.endsWith('w');
+                return (
+                  <div
+                    key={corner}
+                    onPointerDown={(e) => handlePipPointerDown(corner, e)}
+                    style={{
+                      position: 'absolute',
+                      top: isN ? -5 : undefined,
+                      bottom: !isN ? -5 : undefined,
+                      left: isW ? -5 : undefined,
+                      right: !isW ? -5 : undefined,
+                      width: 10,
+                      height: 10,
+                      background: '#ffffff',
+                      border: '2px solid #0284c7',
+                      borderRadius: 2,
+                      cursor: corner === 'nw' || corner === 'se' ? 'nwse-resize' : 'nesw-resize',
+                      boxShadow: '0 1px 4px rgba(0,0,0,0.6)',
+                      pointerEvents: 'auto',
+                    }}
+                    title="拖拽调整小窗尺寸"
+                  />
+                );
+              })}
+              <div
+                onPointerDown={(e) => handlePipPointerDown('n', e)}
+                style={{
+                  position: 'absolute',
+                  top: -5,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  width: 20,
+                  height: 8,
+                  background: '#ffffff',
+                  border: '2px solid #0284c7',
+                  borderRadius: 2,
+                  cursor: 'ns-resize',
+                  pointerEvents: 'auto',
+                }}
+              />
+              <div
+                onPointerDown={(e) => handlePipPointerDown('s', e)}
+                style={{
+                  position: 'absolute',
+                  bottom: -5,
+                  left: '50%',
+                  transform: 'translateX(-50%)',
+                  width: 20,
+                  height: 8,
+                  background: '#ffffff',
+                  border: '2px solid #0284c7',
+                  borderRadius: 2,
+                  cursor: 'ns-resize',
+                  pointerEvents: 'auto',
+                }}
+              />
+              <div
+                onPointerDown={(e) => handlePipPointerDown('w', e)}
+                style={{
+                  position: 'absolute',
+                  left: -5,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 8,
+                  height: 20,
+                  background: '#ffffff',
+                  border: '2px solid #0284c7',
+                  borderRadius: 2,
+                  cursor: 'ew-resize',
+                  pointerEvents: 'auto',
+                }}
+              />
+              <div
+                onPointerDown={(e) => handlePipPointerDown('e', e)}
+                style={{
+                  position: 'absolute',
+                  right: -5,
+                  top: '50%',
+                  transform: 'translateY(-50%)',
+                  width: 8,
+                  height: 20,
+                  background: '#ffffff',
+                  border: '2px solid #0284c7',
+                  borderRadius: 2,
+                  cursor: 'ew-resize',
+                  pointerEvents: 'auto',
+                }}
+              />
+            </>
+          )}
+
           {pipInteractionMode === 'crop' && (
             <div
               onPointerDown={(e) => e.stopPropagation()}
@@ -947,19 +971,19 @@ export const PipStage: React.FC<PipStageProps> = ({
                 left: '50%',
                 transform: 'translateX(-50%)',
                 maxWidth: '94%',
-                background: 'rgba(15, 23, 42, 0.92)',
+                background: 'rgba(15, 23, 42, 0.94)',
                 border: '1px solid rgba(245, 158, 11, 0.85)',
                 borderRadius: 999,
                 padding: '2px 6px',
                 display: 'flex',
                 alignItems: 'center',
                 gap: 4,
-                zIndex: 65,
-                boxShadow: '0 2px 8px rgba(0,0,0,0.65)',
+                boxShadow: '0 2px 8px rgba(0,0,0,0.72)',
                 fontSize: 8.5,
                 whiteSpace: 'nowrap',
                 overflow: 'hidden',
                 textOverflow: 'ellipsis',
+                pointerEvents: 'auto',
               }}
             >
               <span style={{ color: '#fde68a', fontWeight: 700 }}>🎯 拖移 · 滚轮缩放</span>
@@ -982,7 +1006,7 @@ export const PipStage: React.FC<PipStageProps> = ({
             </div>
           )}
         </div>
-      </div>
+      )}
     </>
   );
 };

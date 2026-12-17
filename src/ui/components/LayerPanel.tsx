@@ -1,5 +1,6 @@
 import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { getRowLayers } from '../../shared/row-layers.js';
+import { preserveExistingPhonesOnPresetSwitch } from '../../shared/phone-groups.js';
 import {
   getTopDownDisplayLayers,
   isVideoMediaPath,
@@ -1079,6 +1080,16 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
         return;
       }
     }
+    if (mode !== 'layoutOnly' && nextPreset) {
+      const kept = preserveExistingPhonesOnPresetSwitch(
+        activeRow,
+        activePreset?.layers,
+        nextPreset.layers || []
+      );
+      if (kept.preserved) {
+        patch.customLayers = kept.layers;
+      }
+    }
     updateRow(activeRow.id, patch);
     setApplyTip(tip);
     setTimeout(() => setApplyTip(''), 2200);
@@ -1105,11 +1116,21 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
     applySelectedPresetOnRow(p.id, mode);
   };
 
-  // 图层模板批量套用：只换图层，不动各行画布
-  const applyLayerTemplateToRows = (rows: Array<{ id: string }>) => {
+  // 图层模板批量套用：只换图层，不动各行画布（若目标模板号码为空白 `+`，自动保留各行已有真实号码）
+  const applyLayerTemplateToRows = (rows: typeof currentTab.rows) => {
     if (!activePreset) return;
     rows.forEach((r) => {
-      updateRow(r.id, { presetId: activePreset.id, customLayers: undefined });
+      const prevPid = r.presetId || project.defaults.presetId || presets[0]?.id;
+      const prevPreset = presets.find((p) => p.id === prevPid) || presets[0];
+      const kept = preserveExistingPhonesOnPresetSwitch(
+        r,
+        prevPreset?.layers,
+        activePreset.layers || []
+      );
+      updateRow(r.id, {
+        presetId: activePreset.id,
+        customLayers: kept.preserved ? kept.layers : undefined,
+      });
     });
   };
 

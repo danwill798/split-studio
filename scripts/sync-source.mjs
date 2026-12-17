@@ -81,12 +81,47 @@ for (const rel of remotionFilesToRemove) {
   fs.rmSync(path.join(packagerRoot, rel), { force: true });
 }
 
-// 1. Remove hardcoded dev output path in defaults & migration
+// 1. Remove hardcoded dev output path & personal watermark/phone defaults in defaults, store, wa-card, phone-groups
 patchTextFile('src/shared/defaults.ts', [
   [
     "export function createDefaultProject(name = '未命名工程', outputDir = 'D:\\\\Remotion\\\\split-studio\\\\out'): Project {",
     "export function createDefaultProject(name = '未命名工程', outputDir = ''): Project {",
   ],
+  [
+    "    enabled: true,\n    type: 'text',\n    text: 'AI Generated #CZ',",
+    "    enabled: false,\n    type: 'text',\n    text: 'AI Generated',",
+  ],
+  [
+    "    text: 'Music generated with Suno AI',",
+    "    text: 'Sample Text Watermark',",
+  ],
+]);
+
+patchTextFile('src/ui/store/index.ts', [
+  [
+    "        text: item?.text ?? 'AI Generated #CZ',",
+    "        text: item?.text ?? 'AI Generated',",
+  ],
+]);
+
+patchTextFile('src/shared/phone-groups.ts', [
+  ['+39 371 646 1545', '+1 555 010 0199'],
+  ['+393716461545', '+15550100199'],
+  ['+39 111 222 3333 | +39 444 555 6666', '+1 555 010 0101 | +1 555 010 0102'],
+]);
+
+patchTextFile('src/shared/wa-card.ts', [
+  [
+    "      layer.phones === '+00 0000 000 000\\n+00 1111 111 111' ||\n      layer.phones === '+33 755857485\\n+39 3791962408'",
+    "      layer.phones === '+00 0000 000 000\\n+00 1111 111 111'",
+  ],
+  ['+44 7301 902 513', '+1 555 010 0100'],
+]);
+
+patchTextFile('src/ui/components/VideoKit/MultiPresetAssignModal.tsx', [
+  ['+39 371 646 1545\\n+39 371 646 1888', '+1 555 010 0101\\n+1 555 010 0102'],
+  ['+39 111... | +39 222...', '+1 555 010... | +1 555 011...'],
+  ['+44 7700 900123 | +44 7700 900456', '+1 555 010 0123 | +1 555 010 0456'],
 ]);
 
 patchTextFile('src/shared/migrate.ts', [

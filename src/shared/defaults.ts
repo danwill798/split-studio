@@ -1128,9 +1128,9 @@ export function createEmptyRow(overrides?: Partial<Row>): Row {
 export const DEFAULT_WATERMARKS: import('./types.js').WatermarkItem[] = [
   {
     id: 'wm-1',
-    enabled: true,
+    enabled: false,
     type: 'text',
-    text: 'AI Generated #CZ',
+    text: 'AI Generated',
     fontSize: 20,
     color: '#FFFFFF',
     textOpacity: 0.8,
@@ -1144,7 +1144,7 @@ export const DEFAULT_WATERMARKS: import('./types.js').WatermarkItem[] = [
     id: 'wm-2',
     enabled: false,
     type: 'text',
-    text: 'Music generated with Suno AI',
+    text: 'Sample Text Watermark',
     fontSize: 18,
     color: '#FFFFFF',
     textOpacity: 1.0,

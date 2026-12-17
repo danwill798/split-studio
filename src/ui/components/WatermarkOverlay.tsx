@@ -1,5 +1,6 @@
 import React from 'react';
 import { WatermarkItem, WatermarkPosition } from '../../shared/types.js';
+import { PREVIEW_Z } from './Preview/previewZIndex.js';
 
 export function hexToRgba(hex: string = '#000000', alpha: number = 1): string {
   let c = hex.replace('#', '');
@@ -44,7 +45,7 @@ export const WatermarkOverlay: React.FC<WatermarkOverlayProps> = ({
         transform: `scale(${scale})`,
         transformOrigin: 'top left',
         pointerEvents: 'none',
-        zIndex: 35,
+        zIndex: PREVIEW_Z.WATERMARK,
         overflow: 'hidden',
       }}
     >

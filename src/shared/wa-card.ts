@@ -440,8 +440,7 @@ export function buildWaVariantPatch(
     const phonesRestore =
       layer.phones === WA_SANDWICH_DEFAULT_PHONES ||
       layer.phones === '+00 000000000\n+00 1111111111' ||
-      layer.phones === '+00 0000 000 000\n+00 1111 111 111' ||
-      layer.phones === '+33 755857485\n+39 3791962408'
+      layer.phones === '+00 0000 000 000\n+00 1111 111 111'
         ? { phones: WA_DEFAULT_PHONES }
         : {};
     return {
@@ -534,7 +533,7 @@ export function isWaBackdropLight(layer: Pick<WaCardLayer, 'cardBg' | 'bgGradien
   return isLightColor(layer.cardBg || '#FFFFFF');
 }
 
-/** 号码行识别：+44 7301 902 513 / 0044... / (555) 123-4567 */
+/** 号码行识别：+1 555 010 0100 / 0044... / (555) 123-4567 */
 export const WA_PHONE_LINE_RE = /^\s*(?:\+|00)?\s*\(?\d[\d\s\-().]{5,}\d\s*$/;
 
 function stripTags(raw: string): string {

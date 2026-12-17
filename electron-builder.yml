@@ -6,7 +6,7 @@ directories:
   app: app
   output: release
 asar: true
-compression: maximum
+compression: normal
 electronLanguages:
   - zh-CN
   - en-US
