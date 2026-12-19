@@ -98,7 +98,7 @@ const StageSegmentLayer: React.FC<StageFxLayerProps & { seg: StageSegmentSpec }>
     height: t.scaledH * ps,
     left: -t.cropX * ps,
     top: -t.cropY * ps,
-    objectFit: 'fill',
+    objectFit: 'cover',
     pointerEvents: 'none',
     ...(enhanceCss ? { filter: enhanceCss } : {}),
   };

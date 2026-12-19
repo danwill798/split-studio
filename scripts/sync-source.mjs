@@ -139,45 +139,7 @@ patchTextFile('src/shared/rich-runs.ts', [
   ['+39...\\n+358...', '+1...\\n+44...'],
 ]);
 
-// 2. Add macOS VideoToolbox encoder support to shared ffmpeg-args builder
-patchTextFile('src/shared/ffmpeg-args.ts', [
-  [
-    "  encoder: 'h264_nvenc' | 'libx264';",
-    "  encoder: 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';",
-  ],
-  [
-    "  } else {\n    if (quality === 'ultra') {",
-    `  } else if (encoder === 'h264_videotoolbox') {
-    const vtQuality = quality === 'ultra' ? '72' : quality === 'fast' ? '58' : '65';
-    const vtBvArgs = sizeCap?.applied && sizeCap.videoTargetKbps ? ['-b:v', \`\${sizeCap.videoTargetKbps}k\`] : [];
-    args.push(
-      '-c:v', 'h264_videotoolbox',
-      '-q:v', vtQuality,
-      ...vtBvArgs,
-      '-maxrate', maxRateArg,
-      '-bufsize', bufSizeArg,
-      '-g', '60',
-      '-profile:v', 'high',
-      '-pix_fmt', 'yuv420p'
-    );
-  } else {
-    if (quality === 'ultra') {`,
-  ],
-]);
-
-// 3. Queue types + macOS hardware concurrency guard
-patchTextFile('src/server/services/queue.ts', [
-  [
-    "  encoderUsed?: 'h264_nvenc' | 'libx264';",
-    "  encoderUsed?: 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';",
-  ],
-  [
-    "if (!isCpuOnly && queueFfCheck.ok) {",
-    "if (!isCpuOnly && process.platform !== 'darwin' && queueFfCheck.ok) {",
-  ],
-]);
-
-// 4. Cross-platform fs.ts & dataDir sticker/project/render adaptations
+// 2. Cross-platform fs.ts & dataDir sticker/project/render adaptations
 patchTextFile('src/server/routes/fs.ts', [
   [
     "  '.next',\n  '__pycache__',",
@@ -323,14 +285,7 @@ for (const uiVerFile of ['src/ui/components/TopMenuBar.tsx', 'src/ui/components/
   }
 }
 
-// 6. UI updates (types, FFmpeg setup modal, clean placeholders)
-patchTextFile('src/ui/api/index.ts', [
-  [
-    "  encoder: 'auto' | 'h264_nvenc' | 'libx264';",
-    "  encoder: 'auto' | 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';",
-  ],
-]);
-
+// 6. UI updates (FFmpeg setup modal & clean placeholders)
 patchTextFile('src/ui/App.tsx', [
   [
     "import { PromptModal } from './components/PromptModal.js';",
@@ -346,14 +301,6 @@ patchTextFile('src/ui/components/SettingsDialog.tsx', [
   [
     'placeholder="例如: D:\\Remotion\\split-studio\\out"',
     'placeholder="例如: C:\\Users\\YourName\\Videos\\Split Studio"',
-  ],
-  [
-    "useState<'auto' | 'h264_nvenc' | 'libx264'>('auto')",
-    "useState<'auto' | 'h264_nvenc' | 'h264_videotoolbox' | 'libx264'>('auto')",
-  ],
-  [
-    '<option value="h264_nvenc">⚡ 优先 NVIDIA NVENC 显卡硬件加速（无 N 卡时仍会自动安全回退 CPU）</option>',
-    '<option value="h264_nvenc">⚡ 优先 NVIDIA NVENC 显卡硬件加速（Windows 独显推荐）</option>\n              <option value="h264_videotoolbox">🍎 Apple VideoToolbox 硬件加速（macOS M 芯片推荐）</option>',
   ],
   [
     `              <button
@@ -374,7 +321,7 @@ patchTextFile('src/ui/components/SettingsDialog.tsx', [
                 }}
               >
                 <Zap size={12} />
-                <span>{isChecking ? '正在检测显卡...' : '⚡ 测试 NVENC 硬件加速'}</span>
+                <span>{isChecking ? '正在检测硬件...' : '⚡ 检测硬件加速'}</span>
               </button>`,
     `              <div style={{ display: 'flex', gap: 8, alignItems: 'center' }}>
                 <button
@@ -411,7 +358,7 @@ patchTextFile('src/ui/components/SettingsDialog.tsx', [
                   }}
                 >
                   <Zap size={12} />
-                  <span>{isChecking ? '正在检测...' : '⚡ 测试硬件加速'}</span>
+                  <span>{isChecking ? '正在检测硬件...' : '⚡ 检测硬件加速'}</span>
                 </button>
               </div>`,
   ],

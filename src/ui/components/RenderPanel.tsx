@@ -235,28 +235,52 @@ export const RenderPanel: React.FC = () => {
   };
 
   const handleOpenFolder = async (openBase = false) => {
+    const showTip = (msg: string) => {
+      setEnqueueNotice(msg);
+      setTimeout(() => setEnqueueNotice(''), 3200);
+    };
+    const base = (outputDir || project.outputDir || '').trim();
+    const joinSub = (root: string, sub: string) => {
+      const sep = root.includes('\\') ? '\\' : '/';
+      return `${root.replace(/[\\/]+$/, '')}${sep}${sub}`;
+    };
+
     if (openBase) {
-      const base = outputDir || project.outputDir;
-      if (base) await api.openFolderInExplorer(base);
-      return;
-    }
-    // 优先打开当前批次的实际归档目录
-    const activeDir = queueState?.outputDir;
-    if (activeDir) {
-      await api.openFolderInExplorer(activeDir);
-      return;
-    }
-    // 若尚未开始渲染且开启了日期归档，打开预期的日期目录
-    if (autoDateFolder && nextDateFolder) {
-      const base = outputDir || project.outputDir;
-      if (base) {
-        const full = `${base.replace(/[\\/]$/, '')}/${nextDateFolder}`;
-        await api.openFolderInExplorer(full);
+      if (!base) {
+        showTip('请先设置导出根目录');
         return;
       }
+      const ok = await api.openFolderInExplorer(base);
+      if (!ok) showTip('打开根目录失败，请确认该路径存在或云盘已挂载');
+      return;
     }
-    const target = outputDir || project.outputDir;
-    if (target) await api.openFolderInExplorer(target);
+
+    // 1) 优先打开当前/最近批次的实际归档目录
+    const activeDir = queueState?.outputDir?.trim();
+    if (activeDir) {
+      const ok = await api.openFolderInExplorer(activeDir);
+      if (ok) return;
+    }
+
+    // 2) 其次尝试预期日期子目录（尚未开始渲染时可能还未创建）
+    if (autoDateFolder && nextDateFolder && base) {
+      const full = joinSub(base, nextDateFolder);
+      const ok = await api.openFolderInExplorer(full);
+      if (ok) return;
+    }
+
+    // 3) 若子目录尚未创建，自动回退打开导出根目录并提示，绝不静默无反应
+    if (base) {
+      const ok = await api.openFolderInExplorer(base);
+      if (ok) {
+        showTip('本次子目录尚未生成，已为您打开导出根目录');
+      } else {
+        showTip('打开目录失败，请确认导出路径存在或云盘已挂载');
+      }
+      return;
+    }
+
+    showTip('请先设置导出根目录');
   };
 
   const handleSetConcurrency = (c: number) => {
@@ -371,7 +395,26 @@ export const RenderPanel: React.FC = () => {
             {(() => {
               const forceCpu = settings?.encoder === 'libx264';
               const probed = Boolean(settings?.hardware?.probed);
-              const useGpu = !forceCpu && (!probed || Boolean(settings?.hardware?.nvencAvailable));
+              const nvencOk = Boolean(settings?.hardware?.nvencAvailable);
+              const vtOk = Boolean(settings?.hardware?.videotoolboxAvailable);
+              const useVt =
+                !forceCpu && vtOk && !(settings?.encoder === 'h264_nvenc' && nvencOk);
+              const useNvenc = !forceCpu && !useVt && nvencOk;
+              const useGpu = useVt || useNvenc || (!forceCpu && !probed);
+              const badgeText = useVt
+                ? '⚡ Apple VideoToolbox 硬件加速'
+                : useNvenc
+                ? '⚡ NVENC 显卡加速'
+                : !forceCpu && !probed
+                ? '⚡ 硬件加速自动检测'
+                : '🖥️ CPU 兼容模式 (libx264)';
+              const badgeTitle = useVt
+                ? '将优先使用 Apple VideoToolbox 硬件编码与硬解（异常时自动回退 CPU libx264）'
+                : useNvenc
+                ? '将优先使用 NVIDIA NVENC 显卡硬件加速（异常时自动回退 CPU）'
+                : !forceCpu && !probed
+                ? '将自动检测本机硬件加速（Windows NVENC / macOS Apple VideoToolbox）'
+                : '本机无可用硬件编码器（NVENC / VideoToolbox）或已设为 CPU 编码，使用 libx264 稳定兼容导出';
               return (
                 <span
                   style={{
@@ -383,13 +426,9 @@ export const RenderPanel: React.FC = () => {
                     border: useGpu ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(56, 189, 248, 0.35)',
                     color: useGpu ? '#34d399' : '#7dd3fc',
                   }}
-                  title={
-                    useGpu
-                      ? '将优先使用 NVIDIA NVENC 显卡硬件加速（异常时自动回退 CPU）'
-                      : '本机无可用 NVIDIA 独显或已设为 CPU 编码，使用 libx264 稳定兼容导出'
-                  }
+                  title={badgeTitle}
                 >
-                  {useGpu ? '⚡ NVENC 显卡加速' : '🖥️ CPU 兼容模式 (libx264)'}
+                  {badgeText}
                 </span>
               );
             })()}
@@ -637,7 +676,7 @@ export const RenderPanel: React.FC = () => {
                       }}
                       title={
                         isSilent
-                          ? `后台静默并行 ${t} 任务（Windows 空闲优先级 + 智能保留核心，不影响日常操作）`
+                          ? `后台静默并行 ${t} 任务（${settings?.hardware?.platform === 'darwin' || (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent)) ? 'macOS 低优先级后台' : 'Windows 空闲优先级'} + 智能保留核心，不影响日常操作）`
                           : `全力极速并行 ${t} 任务（全核性能拉满，高速导出）`
                       }
                     >
@@ -651,7 +690,7 @@ export const RenderPanel: React.FC = () => {
             {/* 说明标签 */}
             <span style={{ fontSize: 11, color: performanceMode === 'silent' ? '#34d399' : '#fbbf24' }}>
               {performanceMode === 'silent'
-                ? `🛡️ Windows 空闲优先级 + ${concurrency} 任务并发 + 智能保留核心，不影响日常操作`
+                ? `🛡️ ${settings?.hardware?.platform === 'darwin' || (typeof navigator !== 'undefined' && /Mac/i.test(navigator.platform || navigator.userAgent)) ? 'macOS 低优先级后台' : 'Windows 空闲优先级'} + ${concurrency} 任务并发 + 智能保留核心，不影响日常操作`
                 : `⚡ 已开启 ${concurrency} 任务全核全速并发加速`}
             </span>
           </div>
@@ -1309,7 +1348,9 @@ export const RenderPanel: React.FC = () => {
                     {item.status === 'done' && (
                       <div style={{ fontSize: 11, color: 'var(--text-muted)' }}>
                         耗时: {item.elapsedMs != null ? (item.elapsedMs / 1000).toFixed(1) : 0}s
-                        {item.encoderUsed ? ` | 编码: ${item.encoderUsed === 'h264_nvenc' ? 'NVENC' : 'CPU'}` : ''}
+                        {item.encoderUsed
+                          ? ` | 编码: ${item.encoderUsed === 'h264_nvenc' ? 'NVENC' : item.encoderUsed === 'h264_videotoolbox' ? 'VideoToolbox' : 'CPU'}`
+                          : ''}
                         {' '}| 产物: {item.outputPath || ''}
                       </div>
                     )}

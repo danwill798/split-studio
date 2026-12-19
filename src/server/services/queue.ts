@@ -636,12 +636,12 @@ export class RenderQueue extends EventEmitter {
           1,
           Math.min(4, this.currentOpts.concurrency || settings.concurrency || 3)
         );
-        // 纯 CPU 编码（无 NVIDIA 显卡或手动指定 libx264）时自动限制安全并发上限（1~2 路），避免低配/办公笔记本同时跑 4 路 x264 卡死
+        // 纯 CPU 编码（无可用硬件加速或手动指定 libx264）时自动限制安全并发上限（1~2 路），避免低配/办公笔记本同时跑 4 路 x264 卡死
         let isCpuOnly = settings.encoder === 'libx264';
         const queueFfCheck = validateBinaryPath(settings.ffmpegPath, 'ffmpeg', rootDir);
-        if (!isCpuOnly && process.platform !== 'darwin' && queueFfCheck.ok) {
+        if (!isCpuOnly && queueFfCheck.ok) {
           const caps = await detectGpuCapabilities(queueFfCheck.resolved);
-          if (!caps.nvencAvailable) {
+          if (!caps.nvencAvailable && !caps.videotoolboxAvailable) {
             isCpuOnly = true;
           }
         }

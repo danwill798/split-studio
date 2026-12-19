@@ -17,7 +17,10 @@ import {
   renameLayerGroup,
   ungroupLayersByGroupId,
 } from '../../shared/layer-groups.js';
-import { makeWaCardLayer } from '../../shared/wa-card.js';
+import {
+  buildWaVariantPatch,
+  makeWaCardLayer,
+} from '../../shared/wa-card.js';
 import { isBuiltinPreset, BUILTIN_STYLE_GROUPS } from '../../shared/defaults.js';
 import { makeTextLayer } from '../../shared/text-layer.js';
 import {
@@ -1522,6 +1525,20 @@ export const LayerPanel: React.FC<LayerPanelProps> = ({ onSwitchToParams }) => {
       key: 'wa',
       label: '＋ 邀约卡',
       onClick: () => handleAddWhatsAppCard(),
+    },
+    {
+      key: 'wa-xmas',
+      label: '＋ 🎄 圣诞邀约卡',
+      onClick: () => {
+        const base = makeWaCardLayer('tmp');
+        handleAddWhatsAppCard({
+          name: '🎄 圣诞 WhatsApp 邀约卡',
+          ...buildWaVariantPatch(base, 'festive-banner', activeCanvasW),
+          w: 920,
+          h: 272,
+          x: Math.round((activeCanvasW - 920) / 2),
+        });
+      },
     },
     {
       key: 'subtitles',

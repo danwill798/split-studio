@@ -460,7 +460,7 @@ export const VIDEOKIT_SUBTITLE_STYLES: TextStyleTemplate[] = [
         family: "'Bricolage Grotesque', 'DM Sans', sans-serif",
         size: 46,
         weight: 800,
-        color: '#111827',
+        color: '#4C0519',
         align: 'center',
         lineHeight: 1.42,
       },

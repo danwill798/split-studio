@@ -1,6 +1,11 @@
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
+import { current, isDraft } from 'immer';
 import { nanoid } from 'nanoid';
+
+function cloneSafe<T>(value: T): T {
+  return structuredClone(isDraft(value) ? current(value) : value);
+}
 import { Project, Preset, Row, MediaInfo, MediaLayer, Layer, ProjectDefaults, WatermarkItem, TabLayout, CanvasRatio, GridNode, GridPreset, PhoneGroupPreset, TabRandomAssignConfig, TabMountedFolder, LayerGroupTemplate } from '../../shared/types.js';
 import { batchReplaceOverlayMediaInRows, cloneBatchTab, getRowLayers } from '../../shared/row-layers.js';
 import { cloneLayersForInsert } from '../../shared/layer-groups.js';
@@ -406,8 +411,10 @@ interface AppStore {
   updateWatermark: (index: number, patch: Partial<WatermarkItem>) => void;
   addWatermark: (item?: Partial<WatermarkItem>) => void;
   removeWatermark: (index: number) => void;
-  /** 按当前已启用的动态溯源识别前缀，精准清洗当前批次已有封面标题首尾残留的溯源编号 */
-  cleanCurrentTabTitlesByTracePrefixes: () => number;
+  /** 切换是否将右侧水印（含动态溯源规则与识别前缀）全局同步到所有工程/配置文件 */
+  setSyncWatermarksGlobally: (enabled: boolean) => Promise<void>;
+  /** 按当前已启用的动态溯源识别前缀，精准清洗当前批次（或当前工程全部批次）已有封面标题首尾残留的溯源编号 */
+  cleanCurrentTabTitlesByTracePrefixes: (options?: { allTabs?: boolean }) => number;
 
   // 模态输入弹窗 (替代 Electron 下失效的 window.prompt)
   promptModal: PromptModalState | null;
@@ -813,13 +820,22 @@ export const useStore = create<AppStore>()(
         });
 
         // 优先载入上次处于活跃状态的项目，或最新修改的项目
+        const syncGlobalWm = settings?.syncWatermarksGlobally !== false;
+        const globalWms =
+          syncGlobalWm && Array.isArray(settings?.globalWatermarks)
+            ? structuredClone(settings.globalWatermarks)
+            : null;
+        const globalTracePrefixes = globalWms ? collectActiveTracePrefixes(globalWms) : [];
+
         if (projectList && projectList.length > 0) {
           const lastActiveId = localStorage.getItem('split_studio_active_project_id');
           const targetMeta =
             (lastActiveId && projectList.find((p) => p.id === lastActiveId || p.name === lastActiveId)) ||
             projectList[0];
           const raw = await api.fetchProject(targetMeta.id);
-          let fullProj = sanitizeAndMigrateProject(raw);
+          let fullProj = sanitizeAndMigrateProject(raw, {
+            extraTracePrefixes: globalTracePrefixes,
+          });
           // 若上次因后端重启或网络异常存在未成功落盘的本地编辑备份，仅当本地备份时间严格晚于服务端文件修改时间时才恢复，
           // 防止旧标签页缓存反向覆盖 MCP 或其他窗口更新后的新工程文件
           try {
@@ -831,7 +847,9 @@ export const useStore = create<AppStore>()(
               if (localIsNewer) {
                 const cached = localStorage.getItem('split_studio_project_backup');
                 if (cached) {
-                  const recovered = sanitizeAndMigrateProject(JSON.parse(cached));
+                  const recovered = sanitizeAndMigrateProject(JSON.parse(cached), {
+                    extraTracePrefixes: globalTracePrefixes,
+                  });
                   if (recovered && Array.isArray(recovered.tabs) && recovered.tabs.length > 0) {
                     fullProj = recovered;
                     await api.saveProject(fullProj.name || targetMeta.id, fullProj);
@@ -842,10 +860,20 @@ export const useStore = create<AppStore>()(
               localStorage.removeItem('split_studio_unsaved_backup_ts');
             }
           } catch {}
-          const wms = fullProj.watermarks || structuredClone(DEFAULT_WATERMARKS);
+          const wms = globalWms || fullProj.watermarks || structuredClone(DEFAULT_WATERMARKS);
+          if (globalWms) {
+            fullProj = { ...fullProj, watermarks: wms };
+          } else if (syncGlobalWm && settings && settings.globalWatermarks === undefined) {
+            // 首次升级全局水印同步时，以当前活跃工程水印作为全局初始值落盘
+            api.saveSettings({ globalWatermarks: wms, syncWatermarksGlobally: true }).catch(() => {});
+            set((state) => {
+              if (state.settings) state.settings.globalWatermarks = cloneSafe(wms);
+            });
+          }
           localStorage.setItem('split_studio_active_project_id', fullProj.name || targetMeta.id);
           try {
             localStorage.setItem('split_studio_project_backup', JSON.stringify(fullProj));
+            localStorage.setItem('reels_watermarks', JSON.stringify(wms));
           } catch {}
           set((state) => {
             const initTab =
@@ -861,19 +889,28 @@ export const useStore = create<AppStore>()(
           let defProj: Project | null = null;
           try {
             const cached = localStorage.getItem('split_studio_project_backup');
-            if (cached) defProj = sanitizeAndMigrateProject(JSON.parse(cached));
+            if (cached) {
+              defProj = sanitizeAndMigrateProject(JSON.parse(cached), {
+                extraTracePrefixes: globalTracePrefixes,
+              });
+            }
           } catch {}
           if (!defProj) {
             defProj = createDefaultProject('默认工程', settings.outputDir);
           }
+          const wms = globalWms || defProj.watermarks || structuredClone(DEFAULT_WATERMARKS);
+          defProj = { ...defProj, watermarks: wms };
           await api.saveProject(defProj.name || 'default', defProj);
           localStorage.setItem('split_studio_active_project_id', defProj.name || 'default');
+          try {
+            localStorage.setItem('reels_watermarks', JSON.stringify(wms));
+          } catch {}
           set((state) => {
             const initTab =
               defProj!.tabs.find((t) => t.id === defProj!.activeTabId) || defProj!.tabs[0];
             state.project = defProj!;
             pendingHistoryReset = true; // 加载工程：清空撤销历史
-            state.watermarks = defProj!.watermarks || structuredClone(DEFAULT_WATERMARKS);
+            state.watermarks = wms;
             state.activeTabId = initTab?.id || 'tab-default';
             state.activeRowId = initTab?.rows[0]?.id || null;
           });
@@ -1153,11 +1190,22 @@ export const useStore = create<AppStore>()(
     },
 
     setProject: (project) => {
-      const clean = sanitizeAndMigrateProject(project);
-      const wms = clean.watermarks || structuredClone(DEFAULT_WATERMARKS);
+      const curSettings = get().settings;
+      const syncGlobal = curSettings?.syncWatermarksGlobally !== false;
+      const globalWms =
+        syncGlobal && Array.isArray(curSettings?.globalWatermarks)
+          ? structuredClone(curSettings.globalWatermarks)
+          : syncGlobal && Array.isArray(get().watermarks) && get().watermarks.length > 0
+          ? structuredClone(get().watermarks)
+          : null;
+      const extraTracePrefixes = globalWms ? collectActiveTracePrefixes(globalWms) : [];
+      const migrated = sanitizeAndMigrateProject(project, { extraTracePrefixes });
+      const wms = globalWms || migrated.watermarks || structuredClone(DEFAULT_WATERMARKS);
+      const clean = globalWms ? { ...migrated, watermarks: wms } : migrated;
       try {
         localStorage.setItem('split_studio_active_project_id', clean.name || 'default');
         localStorage.setItem('split_studio_project_backup', JSON.stringify(clean));
+        localStorage.setItem('reels_watermarks', JSON.stringify(wms));
       } catch {}
       const activeTab = clean.tabs.find((t) => t.id === clean.activeTabId) || clean.tabs[0];
       set((state) => {
@@ -1167,6 +1215,9 @@ export const useStore = create<AppStore>()(
         state.activeTabId = activeTab?.id || 'tab-default';
         state.activeRowId = activeTab?.rows[0]?.id || null;
       });
+      if (globalWms) {
+        scheduleAutoSave(get().saveProjectNow);
+      }
       // 加载工程时，探测当前标签页的所有媒体
       if (activeTab) {
         const paths: string[] = [];
@@ -3883,14 +3934,21 @@ export const useStore = create<AppStore>()(
     },
 
     setWatermarks: (wms) => {
+      const snapshot = cloneSafe(wms);
       set((state) => {
-        state.watermarks = wms;
-        state.project.watermarks = wms;
+        state.watermarks = cloneSafe(snapshot);
+        state.project.watermarks = cloneSafe(snapshot);
+        if (state.settings && state.settings.syncWatermarksGlobally !== false) {
+          state.settings.globalWatermarks = cloneSafe(snapshot);
+        }
       });
       try {
         localStorage.setItem('reels_watermarks', JSON.stringify(wms));
       } catch {
         // ignore
+      }
+      if (get().settings?.syncWatermarksGlobally !== false) {
+        scheduleGlobalWatermarksSave(wms);
       }
       scheduleAutoSave(get().saveProjectNow);
     },
@@ -3899,13 +3957,21 @@ export const useStore = create<AppStore>()(
       set((state) => {
         if (state.watermarks[index]) {
           state.watermarks[index] = { ...state.watermarks[index], ...patch };
-          state.project.watermarks = state.watermarks;
+          const snapshot = cloneSafe(state.watermarks);
+          state.project.watermarks = snapshot;
+          if (state.settings && state.settings.syncWatermarksGlobally !== false) {
+            state.settings.globalWatermarks = cloneSafe(snapshot);
+          }
         }
       });
+      const latest = get().watermarks;
       try {
-        localStorage.setItem('reels_watermarks', JSON.stringify(get().watermarks));
+        localStorage.setItem('reels_watermarks', JSON.stringify(latest));
       } catch {
         // ignore
+      }
+      if (get().settings?.syncWatermarksGlobally !== false) {
+        scheduleGlobalWatermarksSave(latest);
       }
       scheduleAutoSave(get().saveProjectNow);
     },
@@ -3934,12 +4000,20 @@ export const useStore = create<AppStore>()(
       };
       set((state) => {
         state.watermarks.push(newItem);
-        state.project.watermarks = state.watermarks;
+        const snapshot = cloneSafe(state.watermarks);
+        state.project.watermarks = snapshot;
+        if (state.settings && state.settings.syncWatermarksGlobally !== false) {
+          state.settings.globalWatermarks = cloneSafe(snapshot);
+        }
       });
+      const latest = get().watermarks;
       try {
-        localStorage.setItem('reels_watermarks', JSON.stringify(get().watermarks));
+        localStorage.setItem('reels_watermarks', JSON.stringify(latest));
       } catch {
         // ignore
+      }
+      if (get().settings?.syncWatermarksGlobally !== false) {
+        scheduleGlobalWatermarksSave(latest);
       }
       scheduleAutoSave(get().saveProjectNow);
     },
@@ -3947,17 +4021,45 @@ export const useStore = create<AppStore>()(
     removeWatermark: (index) => {
       set((state) => {
         state.watermarks.splice(index, 1);
-        state.project.watermarks = state.watermarks;
+        const snapshot = cloneSafe(state.watermarks);
+        state.project.watermarks = snapshot;
+        if (state.settings && state.settings.syncWatermarksGlobally !== false) {
+          state.settings.globalWatermarks = cloneSafe(snapshot);
+        }
       });
+      const latest = get().watermarks;
       try {
-        localStorage.setItem('reels_watermarks', JSON.stringify(get().watermarks));
+        localStorage.setItem('reels_watermarks', JSON.stringify(latest));
       } catch {
         // ignore
+      }
+      if (get().settings?.syncWatermarksGlobally !== false) {
+        scheduleGlobalWatermarksSave(latest);
       }
       scheduleAutoSave(get().saveProjectNow);
     },
 
-    cleanCurrentTabTitlesByTracePrefixes: () => {
+    setSyncWatermarksGlobally: async (enabled) => {
+      const latest = structuredClone(get().watermarks);
+      set((state) => {
+        if (state.settings) {
+          state.settings.syncWatermarksGlobally = enabled;
+          if (enabled) {
+            state.settings.globalWatermarks = latest;
+          }
+        }
+      });
+      try {
+        await api.saveSettings({
+          syncWatermarksGlobally: enabled,
+          ...(enabled ? { globalWatermarks: latest } : {}),
+        });
+      } catch {
+        // ignore
+      }
+    },
+
+    cleanCurrentTabTitlesByTracePrefixes: (options) => {
       const tracePrefixes = collectActiveTracePrefixes(get().watermarks);
       if (tracePrefixes.length === 0) return 0;
       let count = 0;
@@ -3967,44 +4069,50 @@ export const useStore = create<AppStore>()(
           .trim();
 
       set((state) => {
-        const tab = state.project.tabs.find((t) => t.id === state.activeTabId);
-        if (!tab) return;
-        for (const row of tab.rows) {
-          let changed = false;
-          const curTitle = row.texts?.title || '';
-          if (curTitle.trim()) {
-            const nextTitle = stripEdges(curTitle);
-            if (nextTitle && nextTitle !== curTitle) {
-              const prevExport = (row.exportName || '').trim();
-              const isDerivedExport =
-                !prevExport ||
-                prevExport === curTitle.trim() ||
-                prevExport === sanitizeFilename(curTitle);
-              row.texts = { ...row.texts, title: nextTitle };
-              if (isDerivedExport) {
-                row.exportName = sanitizeFilename(nextTitle);
+        const targetTabs = options?.allTabs
+          ? state.project.tabs
+          : state.project.tabs.filter((t) => t.id === state.activeTabId);
+        for (const tab of targetTabs) {
+          for (const row of tab.rows) {
+            let changed = false;
+            const curTitle = row.texts?.title || '';
+            if (curTitle.trim()) {
+              const nextTitle = stripEdges(curTitle);
+              if (nextTitle && nextTitle !== curTitle) {
+                const prevExport = (row.exportName || '').trim();
+                const isDerivedExport =
+                  !prevExport ||
+                  prevExport === curTitle.trim() ||
+                  prevExport === sanitizeFilename(curTitle);
+                row.texts = { ...row.texts, title: nextTitle };
+                if (isDerivedExport) {
+                  row.exportName = sanitizeFilename(nextTitle);
+                }
+                changed = true;
               }
-              changed = true;
             }
-          }
-          if (Array.isArray(row.customLayers)) {
-            for (const layer of row.customLayers) {
-              if (
-                layer &&
-                layer.type === 'textCard' &&
-                (layer.slot === 'title' || layer.id === 'title') &&
-                typeof layer.defaultText === 'string' &&
-                layer.defaultText.trim()
-              ) {
-                const nextLayerText = stripEdges(layer.defaultText);
-                if (nextLayerText && nextLayerText !== layer.defaultText) {
-                  layer.defaultText = nextLayerText;
-                  changed = true;
+            if (Array.isArray(row.customLayers)) {
+              for (const layer of row.customLayers) {
+                if (
+                  layer &&
+                  layer.type === 'textCard' &&
+                  (layer.slot === 'title' ||
+                    layer.id === 'title' ||
+                    layer.id === 'layer-title' ||
+                    /^layer-title/i.test(String(layer.id || ''))) &&
+                  typeof layer.defaultText === 'string' &&
+                  layer.defaultText.trim()
+                ) {
+                  const nextLayerText = stripEdges(layer.defaultText);
+                  if (nextLayerText && nextLayerText !== layer.defaultText) {
+                    layer.defaultText = nextLayerText;
+                    changed = true;
+                  }
                 }
               }
             }
+            if (changed) count++;
           }
-          if (changed) count++;
         }
       });
       if (count > 0) {
@@ -4014,6 +4122,16 @@ export const useStore = create<AppStore>()(
     },
   }))
 );
+
+let globalWatermarksSaveTimer: ReturnType<typeof setTimeout> | null = null;
+function scheduleGlobalWatermarksSave(wms: WatermarkItem[]) {
+  const snapshot = cloneSafe(wms);
+  if (globalWatermarksSaveTimer) clearTimeout(globalWatermarksSaveTimer);
+  globalWatermarksSaveTimer = setTimeout(() => {
+    globalWatermarksSaveTimer = null;
+    api.saveSettings({ globalWatermarks: snapshot, syncWatermarksGlobally: true }).catch(() => {});
+  }, 350);
+}
 
 // 将项目动态溯源水印的识别前缀实时同步到前端封面清洗规则（支持增删/改前缀/切工程/撤销重做）
 let _prevSyncedWatermarks: WatermarkItem[] | null = null;

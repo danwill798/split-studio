@@ -1,11 +1,16 @@
 import { useEffect, useRef, useState } from 'react';
 
+const ALREADY_MEDIA_URL_RE =
+  /^(?:https?:\/\/|data:|blob:|\/(?:media\?|api\/|stickers\/|models\/|fonts\/|assets\/))/i;
+
 export function toMediaUrl(filePath?: string | null): string {
   if (!filePath) return '';
-  if (filePath.startsWith('http') || filePath.startsWith('data:') || filePath.startsWith('/')) {
-    return filePath;
+  const trimmed = filePath.trim();
+  if (!trimmed) return '';
+  if (ALREADY_MEDIA_URL_RE.test(trimmed)) {
+    return trimmed;
   }
-  return `/media?path=${encodeURIComponent(filePath)}`;
+  return `/media?path=${encodeURIComponent(trimmed)}`;
 }
 
 /** 将采样时间量化到 0.2s 步长，提升时间线拖拽时的缓存命中率并降低重复解码 */

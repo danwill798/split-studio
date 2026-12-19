@@ -136,29 +136,77 @@ export function saveFaceAvoidTitle(avoid: boolean): void {
   } catch {}
 }
 
-let detectorPromise: Promise<FaceDetector> | null = null;
+/** 一键清空浏览器里保存的追脸自定义参数与识别缓存，彻底恢复最初默认配置 */
+export function resetSavedFaceFramingOptions(): void {
+  try {
+    localStorage.removeItem(PRESET_STORAGE_KEY);
+    localStorage.removeItem(Y_RATIO_STORAGE_KEY);
+    localStorage.removeItem(AVOID_TITLE_STORAGE_KEY);
+    localStorage.removeItem(AXES_STORAGE_KEY);
+  } catch {}
+  mediaFaceCache.clear();
+}
 
-async function getFaceDetector(): Promise<FaceDetector> {
+let detectorPromise: Promise<FaceDetector> | null = null;
+let visionTasksPromise: Promise<Awaited<ReturnType<typeof import('@mediapipe/tasks-vision').FilesetResolver.forVisionTasks>>> | null = null;
+let detectorDelegate: 'GPU' | 'CPU' = 'GPU';
+let gpuFallbackWarned = false;
+
+async function getVisionTasks() {
+  if (!visionTasksPromise) {
+    visionTasksPromise = (async () => {
+      const { FilesetResolver } = await import('@mediapipe/tasks-vision');
+      return await FilesetResolver.forVisionTasks('/models/face-detector/wasm');
+    })().catch((err) => {
+      visionTasksPromise = null;
+      throw err;
+    });
+  }
+  return visionTasksPromise;
+}
+
+async function createFaceDetector(delegate: 'GPU' | 'CPU'): Promise<FaceDetector> {
+  const { FaceDetector: MpFaceDetector } = await import('@mediapipe/tasks-vision');
+  const vision = await getVisionTasks();
+  const modelAssetPath = '/models/face-detector/blaze_face_short_range.tflite';
+  return await MpFaceDetector.createFromOptions(vision, {
+    baseOptions: { modelAssetPath, delegate },
+    runningMode: 'IMAGE',
+    minDetectionConfidence: 0.45,
+  });
+}
+
+async function getFaceDetector(forceCpu = false): Promise<FaceDetector> {
+  if (forceCpu && detectorDelegate === 'GPU') {
+    if (!gpuFallbackWarned) {
+      gpuFallbackWarned = true;
+      console.warn('[faceFraming] GPU detector failed at runtime, falling back to CPU delegate');
+    }
+    const prev = detectorPromise;
+    detectorDelegate = 'CPU';
+    detectorPromise = null;
+    if (prev) {
+      prev.then((d) => {
+        try {
+          d.close();
+        } catch {}
+      }).catch(() => {});
+    }
+  }
   if (detectorPromise) return detectorPromise;
   detectorPromise = (async () => {
-    const { FilesetResolver, FaceDetector: MpFaceDetector } = await import(
-      '@mediapipe/tasks-vision'
-    );
-    const vision = await FilesetResolver.forVisionTasks('/models/face-detector/wasm');
-    const modelAssetPath = '/models/face-detector/blaze_face_short_range.tflite';
-    try {
-      return await MpFaceDetector.createFromOptions(vision, {
-        baseOptions: { modelAssetPath, delegate: 'GPU' },
-        runningMode: 'IMAGE',
-        minDetectionConfidence: 0.3,
-      });
-    } catch {
-      return await MpFaceDetector.createFromOptions(vision, {
-        baseOptions: { modelAssetPath, delegate: 'CPU' },
-        runningMode: 'IMAGE',
-        minDetectionConfidence: 0.3,
-      });
+    if (!forceCpu && detectorDelegate === 'GPU') {
+      try {
+        const det = await createFaceDetector('GPU');
+        detectorDelegate = 'GPU';
+        return det;
+      } catch {
+        detectorDelegate = 'CPU';
+        return await createFaceDetector('CPU');
+      }
     }
+    detectorDelegate = 'CPU';
+    return await createFaceDetector('CPU');
   })().catch((err) => {
     detectorPromise = null;
     throw err;
@@ -193,15 +241,16 @@ export function clearFaceDetectionCache(): void {
   mediaFaceCache.clear();
 }
 
+const ALREADY_MEDIA_URL_RE =
+  /^(?:https?:\/\/|data:|blob:|\/(?:media\?|api\/|stickers\/|models\/|fonts\/|assets\/))/i;
+
 function toMediaUrl(filePath: string): string {
-  if (
-    filePath.startsWith('http') ||
-    filePath.startsWith('data:') ||
-    filePath.startsWith('/')
-  ) {
-    return filePath;
+  const trimmed = (filePath || '').trim();
+  if (!trimmed) return '';
+  if (ALREADY_MEDIA_URL_RE.test(trimmed)) {
+    return trimmed;
   }
-  return `/media?path=${encodeURIComponent(filePath)}`;
+  return `/media?path=${encodeURIComponent(trimmed)}`;
 }
 
 function pickBestFaceBox(
@@ -254,21 +303,28 @@ function drawCropToCanvas(
   return { canvas, scaleX: crop.w / w, scaleY: crop.h / h };
 }
 
-/** 整帧优先检测；若漏检（如 9:16 站姿/远景讲台小脸），自动按上半幅/局部 ROI 多尺度放大再检一次并映射回原坐标 */
-function detectFaceInSourceWithFallback(
+interface DetectAttemptResult {
+  box: FaceBox | null;
+  errorCount: number;
+}
+
+function runFaceDetectionWithFallback(
   source: CanvasImageSource,
   srcW: number,
   srcH: number,
   detector: FaceDetector
-): FaceBox | null {
+): DetectAttemptResult {
+  let errorCount = 0;
   const fullCrop: RectBox = { x: 0, y: 0, w: srcW, h: srcH };
-  const fullScaled = drawCropToCanvas(source, fullCrop, 512);
+  const fullScaled = drawCropToCanvas(source, fullCrop, 384);
   if (fullScaled) {
     try {
       const out = detector.detect(fullScaled.canvas);
       const best = pickBestFaceBox(out.detections as any, fullScaled.scaleX, fullScaled.scaleY);
-      if (best) return best;
-    } catch {}
+      if (best) return { box: best, errorCount };
+    } catch {
+      errorCount += 1;
+    }
   }
 
   for (const roi of buildFaceSearchRois(srcW, srcH)) {
@@ -278,27 +334,50 @@ function detectFaceInSourceWithFallback(
       const out = detector.detect(scaled.canvas);
       const localBest = pickBestFaceBox(out.detections as any, scaled.scaleX, scaled.scaleY);
       if (localBest) {
-        return mapCropBoxToSource(roi, localBest);
+        return { box: mapCropBoxToSource(roi, localBest), errorCount };
       }
-    } catch {}
+    } catch {
+      errorCount += 1;
+    }
   }
 
-  return null;
+  return { box: null, errorCount };
+}
+
+/** 整帧优先检测；若漏检（如 9:16 站姿/远景讲台小脸），自动按上半幅/局部 ROI 多尺度放大再检一次并映射回原坐标 */
+function detectFaceInSourceWithFallback(
+  source: CanvasImageSource,
+  srcW: number,
+  srcH: number,
+  detector: FaceDetector
+): FaceBox | null {
+  return runFaceDetectionWithFallback(source, srcW, srcH, detector).box;
 }
 
 async function detectFaceInImageUrl(
   url: string,
-  detector: FaceDetector
+  detector: FaceDetector,
+  initialDelegate: 'GPU' | 'CPU'
 ): Promise<FaceDetectionResult> {
   return new Promise((resolve) => {
     const img = new Image();
     img.crossOrigin = 'anonymous';
-    img.onload = () => {
+    img.onload = async () => {
       const w = img.naturalWidth || 1;
       const h = img.naturalHeight || 1;
       try {
-        const best = detectFaceInSourceWithFallback(img, w, h, detector);
-        resolve(best ? { hasFace: true, box: best, srcW: w, srcH: h } : { hasFace: false, srcW: w, srcH: h });
+        let attempt = runFaceDetectionWithFallback(img, w, h, detector);
+        if (!attempt.box && attempt.errorCount > 0 && initialDelegate === 'GPU') {
+          try {
+            const cpuDetector = await getFaceDetector(true);
+            attempt = runFaceDetectionWithFallback(img, w, h, cpuDetector);
+          } catch {}
+        }
+        resolve(
+          attempt.box
+            ? { hasFace: true, box: attempt.box, srcW: w, srcH: h }
+            : { hasFace: false, srcW: w, srcH: h }
+        );
       } catch {
         resolve({ hasFace: false, srcW: w, srcH: h });
       }
@@ -350,6 +429,7 @@ async function seekVideoFrame(video: HTMLVideoElement, targetSec: number): Promi
 async function detectFaceInVideoUrl(
   url: string,
   detector: FaceDetector,
+  initialDelegate: 'GPU' | 'CPU',
   trimStart?: number | null,
   trimEnd?: number | null
 ): Promise<FaceDetectionResult> {
@@ -358,6 +438,22 @@ async function detectFaceInVideoUrl(
   video.playsInline = true;
   video.preload = 'auto';
   video.crossOrigin = 'anonymous';
+  let activeDetector = detector;
+  let activeDelegate: 'GPU' | 'CPU' = initialDelegate;
+  let retriedCpu = false;
+
+  const detectCurrentFrame = async (srcW: number, srcH: number): Promise<FaceBox | null> => {
+    let attempt = runFaceDetectionWithFallback(video, srcW, srcH, activeDetector);
+    if (!attempt.box && attempt.errorCount > 0 && !retriedCpu && activeDelegate === 'GPU') {
+      retriedCpu = true;
+      try {
+        activeDetector = await getFaceDetector(true);
+        activeDelegate = 'CPU';
+        attempt = runFaceDetectionWithFallback(video, srcW, srcH, activeDetector);
+      } catch {}
+    }
+    return attempt.box;
+  };
 
   try {
     const loaded = await new Promise<boolean>((resolve) => {
@@ -389,33 +485,26 @@ async function detectFaceInVideoUrl(
     const segEnd =
       trimEnd && trimEnd > segStart + 0.15 ? Math.min(rawDur - 0.08, trimEnd) : Math.max(segStart + 0.1, rawDur - 0.08);
     const span = Math.max(0.1, segEnd - segStart);
-    // 方案 A：首/中/尾联合安全包络采样（长视频采首/中/尾 3 帧，短反应视频采首/尾 2 帧），
-    // 结合文件路径缓存（同主视频整批只算 1 次），兼顾极速与全程不切头。
+    // 还原最初稳健的中段 3 帧采样（20% / 50% / 80%）+ 纯中位数聚合，避开片头片尾转场/黑场/切镜
     const sampleTimes =
-      span <= 0.8
+      span <= 0.6
         ? [segStart + span * 0.5]
-        : span < 12
-          ? [segStart + Math.min(0.4, span * 0.06), segStart + span * 0.86]
-          : [
-              segStart + Math.min(1.5, span * 0.05),
-              segStart + span * 0.5,
-              segStart + span * 0.88,
-            ];
+        : [segStart + span * 0.2, segStart + span * 0.5, segStart + span * 0.8];
 
     const detectedBoxes: FaceBox[] = [];
     for (const t of sampleTimes) {
       const ok = await seekVideoFrame(video, t);
       if (!ok) continue;
-      const best = detectFaceInSourceWithFallback(video, srcW, srcH, detector);
+      const best = await detectCurrentFrame(srcW, srcH);
       if (best) detectedBoxes.push(best);
     }
 
-    // 仅当主采样一帧都没检出脸时（例如黑场片头+片尾），快速兜底 25% / 72%
+    // 仅当主采样 3 帧全未检出人脸时，兜底探测 35% / 65%
     if (detectedBoxes.length === 0 && span > 1.2) {
-      for (const t of [segStart + span * 0.25, segStart + span * 0.72]) {
+      for (const t of [segStart + span * 0.35, segStart + span * 0.65]) {
         const ok = await seekVideoFrame(video, t);
         if (!ok) continue;
-        const best = detectFaceInSourceWithFallback(video, srcW, srcH, detector);
+        const best = await detectCurrentFrame(srcW, srcH);
         if (best) {
           detectedBoxes.push(best);
           break;
@@ -423,9 +512,9 @@ async function detectFaceInVideoUrl(
       }
     }
 
-    const summary = summarizeFaceSamples(detectedBoxes);
-    return summary
-      ? { hasFace: true, box: summary.box, envelope: summary.envelope, srcW, srcH }
+    const med = medianFaceBox(detectedBoxes);
+    return med
+      ? { hasFace: true, box: med, envelope: null, srcW, srcH }
       : { hasFace: false, srcW, srcH };
   } finally {
     try {
@@ -449,10 +538,11 @@ export async function detectFaceInMedia(
   if (cached) return cached;
 
   const detector = await getFaceDetector();
+  const initialDelegate = detectorDelegate;
   const url = toMediaUrl(cleanPath);
   const res = isMediaImage(cleanPath)
-    ? await detectFaceInImageUrl(url, detector)
-    : await detectFaceInVideoUrl(url, detector, options?.trimStart, options?.trimEnd);
+    ? await detectFaceInImageUrl(url, detector, initialDelegate)
+    : await detectFaceInVideoUrl(url, detector, initialDelegate, options?.trimStart, options?.trimEnd);
 
   // 只缓存成功检出人脸的结果；未检出不写死缓存，避免偶发解码超时导致重试永远跳过
   if (res.hasFace && res.srcW > 0 && res.srcH > 0) {
@@ -843,7 +933,7 @@ export async function processRowAiFraming(
   row: Row,
   project: Project,
   probeMap: Record<string, any>,
-  options?: { preset?: FaceFramingPreset; includeLong?: boolean }
+  options?: { preset?: FaceFramingPreset; includeLong?: boolean; presets?: Preset[]; rowIndex?: number }
 ): Promise<{
   longFraming?: Framing;
   shortFraming?: Framing;
@@ -868,22 +958,24 @@ export async function processRowAiFraming(
   } = { aiStatus };
 
   const preset = options?.preset || getSavedFaceFramingPreset();
+  const presets = options?.presets || [];
+  const rowIndex = options?.rowIndex ?? 0;
 
   if (row.shortLoop) {
-    const shortRes = await detectSlotFaceFraming(row, 0, 'short', project, [], probeMap, preset);
+    const shortRes = await detectSlotFaceFraming(row, rowIndex, 'short', project, presets, probeMap, preset);
     if (shortRes.framing) result.shortFraming = shortRes.framing;
     aiStatus.short = shortRes.ok ? 'ok' : shortRes.status;
   }
 
   if (row.shortLoopRight) {
-    const srRes = await detectSlotFaceFraming(row, 0, 'shortRight', project, [], probeMap, preset);
+    const srRes = await detectSlotFaceFraming(row, rowIndex, 'shortRight', project, presets, probeMap, preset);
     if (srRes.framing) {
       result.shortRightFraming = srRes.framing;
     }
   }
 
   if (options?.includeLong !== false && row.longVideo) {
-    const longRes = await detectSlotFaceFraming(row, 0, 'long', project, [], probeMap, preset);
+    const longRes = await detectSlotFaceFraming(row, rowIndex, 'long', project, presets, probeMap, preset);
     if (longRes.framing) result.longFraming = longRes.framing;
     aiStatus.long = longRes.ok ? 'ok' : longRes.status;
   }

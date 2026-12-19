@@ -1251,9 +1251,12 @@ export const MultiPresetAssignModal: React.FC = () => {
       // 忽略剪贴板权限限制，回退到手动输入框
     }
     if (!rawText || !rawText.trim()) {
-      const manual = window.prompt(
-        '请粘贴一个或多个文件夹/视频路径（在资源管理器中选中多个文件夹按 Ctrl+Shift+C 复制为路径，支持多行）：'
-      );
+      const manual = await useStore.getState().showPrompt({
+        title: '粘贴路径',
+        message: '请粘贴一个或多个文件夹/视频路径（在资源管理器中选中多个文件夹按 Ctrl+Shift+C 复制为路径，支持多行）：',
+        placeholder: '粘贴文件或文件夹路径...',
+        confirmText: '解析导入',
+      });
       if (!manual || !manual.trim()) return;
       rawText = manual;
     }

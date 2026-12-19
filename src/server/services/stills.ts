@@ -344,7 +344,7 @@ export async function renderCardStill(
   } = layer as StillLayer & { text?: string };
 
   const cachePayload = {
-    cacheVersion: 8,
+    cacheVersion: 9,
     canvas: [canvasW, canvasH],
     layer: styleOnly,
     text: displayText,

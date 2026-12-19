@@ -5,20 +5,25 @@ import type {
   TextCardLayer,
   WaCardLayer,
   WaCardVariant,
+  WaFestiveDecorStyle,
   WaIconStyle,
 } from '../../../shared/types.js';
 import {
+  WA_FESTIVE_DEFAULT_EYEBROW,
+  WA_FESTIVE_THEMES,
   WA_PILL_THEMES,
   WA_VARIANT_LABELS,
   WA_CARD_SHADOW_PRESET,
   getWaDefaultTextForVariant,
   getWaScalePct,
   buildWaVariantPatch,
+  buildWaFestiveThemePatch,
   buildWaPillThemePatch,
   buildWaAbsoluteScalePatch,
   buildWaResetStylePatch,
   buildWaFullWidthPatch,
   resolveWaContent,
+  resolveWaFestiveTheme,
   WA_PHONE_LINE_RE,
 } from '../../../shared/wa-card.js';
 import {
@@ -80,6 +85,7 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
   onPatch,
 }) => {
   const isPill = layer.variant === 'dual-pill';
+  const isFestive = layer.variant === 'festive-banner';
   const isFree = layer.variant === 'free';
   const isFixed = layer.sizing === 'fixed';
   const isFullWidth = layer.sizing === 'fullWidth';
@@ -315,6 +321,7 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
             value={layer.variant}
             options={[
               { value: 'dual-pill', label: '胶囊' },
+              { value: 'festive-banner', label: '圣诞' },
               { value: 'phones-first', label: '上号' },
               { value: 'text-first', label: '上文' },
               { value: 'sandwich', label: '三明治' },
@@ -323,6 +330,97 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
             onChange={(v) => onPatch(buildWaVariantPatch(layer, v, cw))}
           />
         </IxRow>
+
+        {isFestive && (() => {
+          const activeFestive = resolveWaFestiveTheme(layer.pillTheme);
+          return (
+            <>
+              <IxRow label="圣诞主题">
+                <IxSelect
+                  value={activeFestive.id}
+                  options={WA_FESTIVE_THEMES.map((t) => ({ value: t.id, label: t.label }))}
+                  onChange={(id) => onPatch(buildWaFestiveThemePatch(layer, id))}
+                />
+              </IxRow>
+              <div
+                style={{
+                  display: 'grid',
+                  gridTemplateColumns: 'repeat(5, 1fr)',
+                  gap: 5,
+                  padding: '2px 0 6px',
+                }}
+              >
+                {WA_FESTIVE_THEMES.map((t) => {
+                  const isAct = activeFestive.id === t.id && !layer.bannerBg;
+                  return (
+                    <button
+                      key={t.id}
+                      type="button"
+                      title={`一键套用「${t.label}」`}
+                      onClick={() => onPatch(buildWaFestiveThemePatch(layer, t.id))}
+                      style={{
+                        height: 24,
+                        borderRadius: 6,
+                        padding: 0,
+                        cursor: 'pointer',
+                        overflow: 'hidden',
+                        border: isAct ? '2px solid #38bdf8' : '1px solid rgba(255,255,255,0.22)',
+                        background: `linear-gradient(180deg, #FFFFFF 0%, #FFFFFF 48%, ${t.bannerColor} 48%, ${t.bannerColor} 100%)`,
+                        boxShadow: isAct ? '0 0 0 1px rgba(56,189,248,0.45)' : undefined,
+                      }}
+                    />
+                  );
+                })}
+              </div>
+              <IxRow label="圣诞挂件">
+                <IxSelect
+                  value={layer.festiveDecor || activeFestive.defaultDecor}
+                  options={[
+                    { value: 'xmas-classic', label: '红蝴蝶结 + 松枝双金铃' },
+                    { value: 'xmas-gold-bow', label: '鎏金蝴蝶结 + 松枝双金铃' },
+                    { value: 'xmas-snow-only', label: '仅雪花冰晶（简洁）' },
+                    { value: 'none', label: '无节日挂件' },
+                  ]}
+                  onChange={(v) => onPatch({ festiveDecor: v as WaFestiveDecorStyle })}
+                />
+              </IxRow>
+              <IxRow
+                label="顶部提示"
+                title="号码上方的小标题（如 Message me on WhatsApp），清空则隐藏"
+              >
+                <input
+                  type="text"
+                  className="ix-input"
+                  value={
+                    layer.eyebrowText !== undefined
+                      ? layer.eyebrowText
+                      : WA_FESTIVE_DEFAULT_EYEBROW
+                  }
+                  placeholder="留空隐藏顶部提示语"
+                  onChange={(e) => onPatch({ eyebrowText: e.target.value })}
+                />
+              </IxRow>
+              <IxRow
+                label="底栏颜色"
+                onReset={() => onPatch({ bannerBg: undefined })}
+              >
+                <IxColor
+                  value={layer.bannerBg || activeFestive.bannerColor}
+                  onChange={(bannerBg) => onPatch({ bannerBg })}
+                />
+              </IxRow>
+              <IxRow
+                label="外框颜色"
+                onReset={() => onPatch({ cardBorderColor: activeFestive.borderColor })}
+              >
+                <IxColor
+                  value={layer.cardBorderColor || activeFestive.borderColor}
+                  onChange={(cardBorderColor) => onPatch({ cardBorderColor })}
+                />
+              </IxRow>
+            </>
+          );
+        })()}
 
         {isFree && (
           <>
@@ -363,7 +461,7 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
           />
         </IxRow>
 
-        {!isPill && (
+        {!isPill && !isFestive && (
           <IxRow label="宽度模式">
             <IxSegmented<'fullWidth' | 'auto' | 'fixed'>
               value={layer.sizing || 'auto'}
@@ -377,6 +475,8 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
           </IxRow>
         )}
 
+        {!isFestive && (
+          <>
         <IxSubLabel
           right={
             !isPill ? (
@@ -635,6 +735,8 @@ export const WaCardInspector: React.FC<WaCardInspectorProps> = ({
                 />
               </IxRow>
             )}
+          </>
+        )}
           </>
         )}
 

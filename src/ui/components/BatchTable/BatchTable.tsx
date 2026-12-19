@@ -260,10 +260,11 @@ export const BatchTable: React.FC = () => {
     setIsProbingAi(true);
     try {
       let count = 0;
-      const probeMap = useStore.getState().probeMap;
+      const { probeMap, presets } = useStore.getState();
       for (const r of targetRows) {
         if (r.longVideo) {
-          const res = await processRowAiFraming(r, project, probeMap);
+          const rowIndex = Math.max(0, rows.findIndex((x) => x.id === r.id));
+          const res = await processRowAiFraming(r, project, probeMap, { presets, rowIndex });
           if (res.longFraming) {
             updateRow(r.id, { longFraming: res.longFraming });
             count++;

@@ -5,6 +5,7 @@ import {
   batchFaceFrameRowsSubVideos,
   BatchFaceTargetMode,
   DEFAULT_FACE_FRAMING_AXES,
+  DEFAULT_FACE_Y_RATIO,
   detectRowFaceFramingPatch,
   FACE_SLOT_FIELDS,
   FaceFramingAxes,
@@ -18,6 +19,7 @@ import {
   listRowFaceTargetsByMode,
   listRowSubFaceTargets,
   nudgeFaceFraming,
+  resetSavedFaceFramingOptions,
   saveFaceAvoidTitle,
   saveFaceFramingAxes,
   saveFaceFramingPreset,
@@ -72,7 +74,7 @@ export function useFaceTargetYRatio(): [number, (next: number) => void] {
 }
 
 export function useFaceAvoidTitle(): [boolean, (next: boolean) => void] {
-  const val = useSyncExternalStore(subscribe, () => currentAvoidTitle, () => true);
+  const val = useSyncExternalStore(subscribe, () => currentAvoidTitle, () => false);
   const setVal = (next: boolean) => {
     if (currentAvoidTitle === next) return;
     currentAvoidTitle = next;
@@ -80,6 +82,16 @@ export function useFaceAvoidTitle(): [boolean, (next: boolean) => void] {
     emit();
   };
   return [val, setVal];
+}
+
+/** 一键恢复全部追脸默认参数并清空本地识别缓存 */
+export function resetFaceFramingOptions(): void {
+  resetSavedFaceFramingOptions();
+  currentPreset = 'closeup';
+  currentTargetYRatio = DEFAULT_FACE_Y_RATIO;
+  currentAvoidTitle = false;
+  currentAxes = { ...DEFAULT_FACE_FRAMING_AXES };
+  emit();
 }
 
 export function useFaceFramingAxes(): [FaceFramingAxes, (next: FaceFramingAxes) => void] {

@@ -2,7 +2,7 @@
  * WA 邀约卡（独立图层类型）共享逻辑：默认值、版式切换、内容解析、等比缩放、旧数据迁移。
  * 纯函数，前后端共用、可单测。
  */
-import type { WaCardLayer, WaCardVariant, Layer } from './types.js';
+import type { WaCardLayer, WaCardVariant, WaFestiveDecorStyle, Layer } from './types.js';
 import {
   applyUniformRichStyleToPlainText,
   splitRichLines,
@@ -21,6 +21,10 @@ export const WA_SINGLE_DEFAULT_TEXT =
 /** 三明治通栏横幅默认文案：上下拆分 2 行结构 */
 export const WA_SANDWICH_DEFAULT_TEXT =
   'Message us on WhatsApp at\nto join our <c #22c55e>FREE</c> online Bible study.';
+/** 圣诞双段贺卡默认顶部提示语与底部通栏 CTA 文案 */
+export const WA_FESTIVE_DEFAULT_EYEBROW = 'Message me on WhatsApp';
+export const WA_FESTIVE_DEFAULT_TEXT =
+  'Want to Grow Closer to God? Join our [color=#FFE066]FREE[/color] WhatsApp\nBible Study. 📱 send "[color=#FFE066]BIBLE STUDY[/color]" on WhatsApp:';
 export const WA_DEFAULT_TEXT = WA_PILL_DEFAULT_TEXT;
 export const WA_FONT_FAMILY = "'Montserrat', 'Roboto', 'Noto Sans SC', sans-serif";
 export const WA_DEFAULT_SHADOW = '';
@@ -263,6 +267,145 @@ export const WA_CARD_THEMES: Array<{ label: string; bg: string; fg: string; phon
   { label: '岩灰暗调', bg: '#1E293B', fg: '#CBD5E1', phone: '#38BDF8', accent: '#38BDF8' },
 ];
 
+/** 圣诞/节日双段贺卡主题预设（上层雪白霜花号码区 + 下层饱满色块 CTA 横幅 + 圣诞角饰） */
+export interface WaFestiveThemePreset {
+  id: string;
+  label: string;
+  /** 上层号码卡渐变底色 */
+  topBg: string;
+  /** 外框描边色 */
+  borderColor: string;
+  /** 顶部小提示语颜色 */
+  eyebrowColor: string;
+  /** 号码文字颜色 */
+  phoneColor: string;
+  /** 图标与号码之间的竖分割线颜色 */
+  dividerColor: string;
+  /** 底部横幅纯色（供色盘显示） */
+  bannerColor: string;
+  /** 底部横幅渐变 CSS */
+  bannerBgCss: string;
+  /** 底部横幅正文色 */
+  textColor: string;
+  /** 底部横幅重点词高亮色 */
+  accentColor: string;
+  /** 卡片内雪花装饰色 */
+  snowColor: string;
+  /** 默认圣诞角饰风格 */
+  defaultDecor: WaFestiveDecorStyle;
+}
+
+export const WA_FESTIVE_THEMES: WaFestiveThemePreset[] = [
+  {
+    id: 'xmas-frost-blue',
+    label: '❄️ 冰雪宝蓝（经典）',
+    topBg: 'linear-gradient(180deg, #FFFFFF 0%, #F4F9FF 72%, #E8F2FF 100%)',
+    borderColor: '#1565C0',
+    eyebrowColor: '#10347A',
+    phoneColor: '#0A1E6E',
+    dividerColor: 'rgba(21, 101, 192, 0.55)',
+    bannerColor: '#0D4EA6',
+    bannerBgCss: 'linear-gradient(180deg, #1665D8 0%, #0D4EA6 55%, #083882 100%)',
+    textColor: '#FFFFFF',
+    accentColor: '#FFE066',
+    snowColor: '#93C5FD',
+    defaultDecor: 'xmas-classic',
+  },
+  {
+    id: 'xmas-crimson-red',
+    label: '🎅 圣诞喜庆正红',
+    topBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFF7F7 72%, #FEEAEA 100%)',
+    borderColor: '#B91C1C',
+    eyebrowColor: '#991B1B',
+    phoneColor: '#7F1D1D',
+    dividerColor: 'rgba(185, 28, 28, 0.50)',
+    bannerColor: '#B91C1C',
+    bannerBgCss: 'linear-gradient(180deg, #DC2626 0%, #B91C1C 55%, #881313 100%)',
+    textColor: '#FFFFFF',
+    accentColor: '#FDE047',
+    snowColor: '#FCA5A5',
+    defaultDecor: 'xmas-gold-bow',
+  },
+  {
+    id: 'xmas-pine-green',
+    label: '🎄 圣诞松林翠绿',
+    topBg: 'linear-gradient(180deg, #FFFFFF 0%, #F2FBF6 72%, #E3F6EC 100%)',
+    borderColor: '#0F6A43',
+    eyebrowColor: '#065F46',
+    phoneColor: '#064E3B',
+    dividerColor: 'rgba(15, 106, 67, 0.50)',
+    bannerColor: '#0F6A43',
+    bannerBgCss: 'linear-gradient(180deg, #158052 0%, #0F6A43 55%, #07472C 100%)',
+    textColor: '#FFFFFF',
+    accentColor: '#FDE047',
+    snowColor: '#86EFAC',
+    defaultDecor: 'xmas-classic',
+  },
+  {
+    id: 'xmas-holy-gold',
+    label: '✨ 平安夜深蓝鎏金',
+    topBg: 'linear-gradient(180deg, #FFFDF8 0%, #F7F4EA 72%, #EFE8D4 100%)',
+    borderColor: '#D4A024',
+    eyebrowColor: '#1E3A8A',
+    phoneColor: '#0B1F65',
+    dividerColor: 'rgba(180, 130, 24, 0.55)',
+    bannerColor: '#0F275C',
+    bannerBgCss: 'linear-gradient(180deg, #193A7D 0%, #0F275C 55%, #071638 100%)',
+    textColor: '#FFFDF5',
+    accentColor: '#FDE047',
+    snowColor: '#EAB308',
+    defaultDecor: 'xmas-gold-bow',
+  },
+  {
+    id: 'xmas-warm-gold',
+    label: '🎁 圣诞暖金焦糖',
+    topBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFBF2 72%, #FEF3D9 100%)',
+    borderColor: '#B45309',
+    eyebrowColor: '#92400E',
+    phoneColor: '#451A03',
+    dividerColor: 'rgba(180, 83, 9, 0.50)',
+    bannerColor: '#B45309',
+    bannerBgCss: 'linear-gradient(180deg, #D97706 0%, #B45309 55%, #78350F 100%)',
+    textColor: '#FFFFFF',
+    accentColor: '#FEF08A',
+    snowColor: '#FCD34D',
+    defaultDecor: 'xmas-classic',
+  },
+];
+
+export function resolveWaFestiveTheme(themeId?: string): WaFestiveThemePreset {
+  return WA_FESTIVE_THEMES.find((t) => t.id === themeId) || WA_FESTIVE_THEMES[0];
+}
+
+/** 一键套用圣诞双段贺卡主题（同步上卡雪白底、外框、号码色、底栏色、重点词高亮与推荐角饰） */
+export function buildWaFestiveThemePatch(
+  layer: WaCardLayer,
+  themeId: string
+): Partial<WaCardLayer> {
+  const theme = resolveWaFestiveTheme(themeId);
+  const rawText = layer.defaultText ?? WA_FESTIVE_DEFAULT_TEXT;
+  const hasColorTag = /\[(?:color|c)=|<c\s+/i.test(rawText);
+  return {
+    variant: 'festive-banner',
+    pillTheme: theme.id,
+    pillColor: undefined,
+    cardBg: '#FFFFFF',
+    cardBorderColor: theme.borderColor,
+    cardBorderWidth: 4,
+    bannerBg: undefined,
+    phoneColor: theme.phoneColor,
+    textColor: theme.textColor,
+    festiveDecor: theme.defaultDecor,
+    eyebrowText: layer.eyebrowText !== undefined ? layer.eyebrowText : WA_FESTIVE_DEFAULT_EYEBROW,
+    ...(hasInlineColorTags(layer.phones) ? { phones: stripInlineColorTags(layer.phones) } : {}),
+    defaultText: hasColorTag
+      ? recolorWaBodyHighlights(rawText, theme.accentColor)
+      : isBuiltinWaDefaultText(rawText)
+      ? recolorWaBodyHighlights(WA_FESTIVE_DEFAULT_TEXT, theme.accentColor)
+      : rawText,
+  };
+}
+
 function normalizePlainWaText(raw: string | undefined): string {
   return (raw || '')
     .replace(/\[\/?(?:color|c|bg|mark|size|b|i|u|s)(?:=[^\]]+)?\]/gi, '')
@@ -275,6 +418,7 @@ const BUILTIN_PLAIN_WA_TEXTS = new Set<string>([
   normalizePlainWaText(WA_PILL_DEFAULT_TEXT),
   normalizePlainWaText(WA_SINGLE_DEFAULT_TEXT),
   normalizePlainWaText(WA_SANDWICH_DEFAULT_TEXT),
+  normalizePlainWaText(WA_FESTIVE_DEFAULT_TEXT),
 ]);
 
 /** 判断文案是否属于系统内置默认文案（忽略富文本颜色标签与换行差异，自定义文案返回 false） */
@@ -283,10 +427,11 @@ export function isBuiltinWaDefaultText(text: string | undefined): boolean {
   return BUILTIN_PLAIN_WA_TEXTS.has(normalizePlainWaText(text));
 }
 
-/** 按版式返回对应的默认文案：胶囊 3 行、单卡上下文 2 行、三明治 2 行 */
+/** 按版式返回对应的默认文案：胶囊 3 行、单卡上下文 2 行、三明治 2 行、圣诞贺卡 2 行 */
 export function getWaDefaultTextForVariant(variant?: WaCardVariant): string {
   if (variant === 'dual-pill' || !variant) return WA_PILL_DEFAULT_TEXT;
   if (variant === 'sandwich') return WA_SANDWICH_DEFAULT_TEXT;
+  if (variant === 'festive-banner') return WA_FESTIVE_DEFAULT_TEXT;
   return WA_SINGLE_DEFAULT_TEXT;
 }
 
@@ -338,6 +483,7 @@ export const WA_VARIANT_LABELS: Record<WaCardVariant, string> = {
   'phones-first': '单卡·上号',
   'text-first': '单卡·上文',
   'sandwich': '通栏·双号三明治',
+  'festive-banner': '圣诞双段贺卡',
   'free': '自由定制',
 };
 
@@ -462,6 +608,43 @@ export function buildWaVariantPatch(
       showChevrons: Boolean(layer.showChevrons),
       ...fullWidthReset,
       ...phonesRestore,
+      ...themePatch,
+    };
+  }
+  if (variant === 'festive-banner') {
+    const themeId = WA_FESTIVE_THEMES.some((t) => t.id === layer.pillTheme)
+      ? layer.pillTheme!
+      : 'xmas-frost-blue';
+    const nextLayer = isBuiltinWaDefaultText(layer.defaultText)
+      ? { ...layer, defaultText: WA_FESTIVE_DEFAULT_TEXT }
+      : layer;
+    const themePatch = buildWaFestiveThemePatch(nextLayer, themeId);
+    const fullWidthReset =
+      layer.sizing === 'fullWidth'
+        ? { sizing: 'auto' as const, w: 920, x: Math.round((cw - 920) / 2) }
+        : {};
+    return {
+      variant: 'festive-banner',
+      boxEnabled: true,
+      bgGradient: null,
+      bgOpacity: 1,
+      phoneSize: Math.max(44, Math.min(62, layer.phoneSize || 54)),
+      phoneWeight: 900,
+      phoneLineGap: 2,
+      phoneLayout: 'vertical',
+      iconStyle: layer.iconStyle === 'none' ? 'whatsapp-classic' : layer.iconStyle,
+      iconGap: 18,
+      showDivider: true,
+      showChevrons: false,
+      textSize: Math.max(24, Math.min(34, layer.textSize || 29)),
+      textWeight: 800,
+      textLineHeight: 1.28,
+      cardRadius: 24,
+      cardShadow: WA_CARD_SHADOW_PRESET,
+      padX: 30,
+      padY: 16,
+      sectionGap: 0,
+      ...fullWidthReset,
       ...themePatch,
     };
   }

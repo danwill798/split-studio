@@ -108,8 +108,10 @@ function optScaleSeg(
   return `,scale=${scaledW}:${scaledH}:flags=${flags}`;
 }
 
+export type VideoEncoder = 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';
+
 export interface FfmpegBuildOptions {
-  encoder: 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';
+  encoder: VideoEncoder;
   quality?: VideoQualityPreset;
   stillPaths?: Record<string, string>; // layerId -> 生成好的透明 PNG 路径
   /** 可选：静态卡片 PNG 紧致裁剪包围盒，大幅缩小 overlay 逐帧混合面积 */
@@ -120,9 +122,11 @@ export interface FfmpegBuildOptions {
   threads?: number;
   inputThreads?: number; // 每路输入解码线程数（默认 1，彻底避免 Windows pthreads 版 FFmpeg H.264/PNG 帧级多线程解码 0xC0000005 崩溃）
   filterThreads?: number;
-  hwDecode?: boolean; // 是否对非透明主/副视频输入启用 CUDA 硬件解码 (-hwaccel cuda)
+  hwDecode?: boolean; // 是否对非透明主/副视频输入启用硬件解码 (-hwaccel cuda / -hwaccel videotoolbox)
   /** 是否允许在 h264_nvenc 下启用 -b_ref_mode middle（默认 true；老款 GTX 10 系 Pascal 显卡传 false 自动省略） */
   nvencBRef?: boolean;
+  /** 是否允许在 h264_videotoolbox 下启用 -q:v 质量模式（默认 true；Intel Mac 或旧版 FFmpeg 传 false 自动改用 -b:v 码率模式） */
+  videotoolboxQ?: boolean;
   /** 可选导出体积上限（单位 MB，例如 128 表示确保导出 MP4 严格控制在 128MB 以内） */
   maxFileSizeMB?: number | null;
   /** 可选动态高亮英文字幕 ASS 文件路径（由 libass 原生极速烧录） */
@@ -2200,11 +2204,17 @@ export function buildFfmpegArgs(
     return chain;
   });
 
-  // 正常情况下对主/副非透明视频流启用 CUDA 硬件解码 (-hwaccel cuda) 释放 CPU 解码瓶颈；
-  // 若未启用 CUDA 硬解或回退软解，所有视频与静态图均锁定 -threads 1 单线程安全解码，彻底避免 Windows pthreads 版 FFmpeg 帧级多线程竞态崩溃 (0xC0000005)。
-  const useCudaHwDecode = Boolean(options.hwDecode && encoder === 'h264_nvenc');
+  // 正常情况下对主/副非透明视频流启用硬件解码 (-hwaccel cuda / -hwaccel videotoolbox) 释放 CPU 解码瓶颈；
+  // 若未启用硬解或回退软解，所有视频与静态图均锁定 -threads 1 单线程安全解码，彻底避免 Windows pthreads 版 FFmpeg 帧级多线程竞态崩溃 (0xC0000005)。
+  const hwDecodeAccel = options.hwDecode
+    ? encoder === 'h264_nvenc'
+      ? 'cuda'
+      : encoder === 'h264_videotoolbox'
+      ? 'videotoolbox'
+      : null
+    : null;
   const hasExplicitThreading = Boolean(
-    useCudaHwDecode ||
+    hwDecodeAccel ||
     (options.threads && options.threads > 0) ||
     (options.inputThreads && options.inputThreads > 0)
   );
@@ -2217,8 +2227,8 @@ export function buildFfmpegArgs(
     if (inputs[i] === '-i') {
       const nextPath = inputs[i + 1] || '';
       const isStillImg = /\.(png|jpe?g|webp|bmp|tiff?)$/i.test(nextPath);
-      if (useCudaHwDecode && hwDecodableInputIndices.has(curInputIdx) && !isStillImg) {
-        threadedInputs.push('-hwaccel', 'cuda');
+      if (hwDecodeAccel && hwDecodableInputIndices.has(curInputIdx) && !isStillImg) {
+        threadedInputs.push('-hwaccel', hwDecodeAccel);
       } else if (hasExplicitThreading) {
         threadedInputs.push('-threads', String(isStillImg ? 1 : videoInputThreads));
       }
@@ -2331,14 +2341,38 @@ export function buildFfmpegArgs(
       );
     }
   } else if (encoder === 'h264_videotoolbox') {
-    const vtQuality = quality === 'ultra' ? '72' : quality === 'fast' ? '58' : '65';
-    const vtBvArgs = sizeCap?.applied && sizeCap.videoTargetKbps ? ['-b:v', `${sizeCap.videoTargetKbps}k`] : [];
+    const allowVtQ = options.videotoolboxQ !== false;
+    args.push('-c:v', 'h264_videotoolbox', '-allow_sw', '1');
+    if (sizeCap?.applied && sizeCap.videoTargetKbps) {
+      // 有严格体积上限时强制走码率模式（绝不传 -q:v，避免 Apple Silicon 忽略 -maxrate 导致超标）
+      args.push(
+        '-b:v', `${sizeCap.videoTargetKbps}k`,
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg
+      );
+    } else if (quality === 'fast') {
+      // 轻量极速小体积档：统一走码率模式保证约 15~22MB/分钟
+      args.push(
+        '-b:v', '2600k',
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg
+      );
+    } else if (allowVtQ) {
+      // Apple Silicon 恒定画质模式 (-q:v)
+      args.push(
+        '-q:v', quality === 'ultra' ? '75' : '64',
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg
+      );
+    } else {
+      // Intel Mac / 旧版 FFmpeg 码率兼容模式 (-b:v)
+      args.push(
+        '-b:v', quality === 'ultra' ? '14000k' : '8000k',
+        '-maxrate', maxRateArg,
+        '-bufsize', bufSizeArg
+      );
+    }
     args.push(
-      '-c:v', 'h264_videotoolbox',
-      '-q:v', vtQuality,
-      ...vtBvArgs,
-      '-maxrate', maxRateArg,
-      '-bufsize', bufSizeArg,
       '-g', '60',
       '-profile:v', 'high',
       '-pix_fmt', 'yuv420p'

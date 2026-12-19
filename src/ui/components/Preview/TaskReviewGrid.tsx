@@ -148,6 +148,7 @@ const MiniSlotMedia: React.FC<MiniSlotMediaProps> = ({
               width: transform.scaledW * scale,
               height: transform.scaledH * scale,
               maxWidth: 'none',
+              objectFit: 'cover',
               filter: enhanceCss || undefined,
               pointerEvents: 'none',
             }}

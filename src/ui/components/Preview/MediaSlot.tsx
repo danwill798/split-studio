@@ -52,7 +52,7 @@ export const MediaSlot: React.FC<MediaSlotProps> = ({
     height: `${transform.scaledH * previewScale}px`,
     left: `${(-transform.cropX + slideX) * previewScale}px`,
     top: `${-transform.cropY * previewScale}px`,
-    objectFit: 'fill',
+    objectFit: 'cover',
     pointerEvents: 'none',
     willChange: 'transform',
     ...style,

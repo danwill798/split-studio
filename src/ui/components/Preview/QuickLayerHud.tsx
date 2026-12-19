@@ -24,16 +24,19 @@ import {
 } from '../../../shared/layer-groups.js';
 import type { Layer } from '../../../shared/types.js';
 import {
+  WA_FESTIVE_THEMES,
   WA_PILL_THEMES,
   WA_CARD_THEMES,
   WA_VARIANT_LABELS,
   getWaDefaultTextForVariant,
   getWaScalePct,
+  buildWaFestiveThemePatch,
   buildWaVariantPatch,
   buildWaPillThemePatch,
   buildWaCardThemePatch,
   buildWaAbsoluteScalePatch,
   buildWaFullWidthPatch,
+  resolveWaFestiveTheme,
 } from '../../../shared/wa-card.js';
 import { parsePhoneLines, reversePhoneLines } from '../../../shared/phone-groups.js';
 import { isVideoMediaPath } from '../../../shared/media-layer.js';
@@ -867,15 +870,25 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
       {/* WA 邀约卡专属：版式 / 配色 / 图标 / 字号 / 文案 / 尺寸模式 */}
       {isWa && (
         <>
-          <Row label="版式" title="切换邀约卡版式（自由版式保留全部样式并解锁无底框/羽化/对齐）">
-            {(['dual-pill', 'phones-first', 'text-first', 'sandwich', 'free'] as const).map((v) => (
+          <Row label="版式" title="切换邀约卡版式（支持圣诞双段贺卡 / 胶囊 / 单卡 / 三明治 / 自由版式）">
+            {(['dual-pill', 'festive-banner', 'phones-first', 'text-first', 'sandwich', 'free'] as const).map((v) => (
               <MiniBtn
                 key={v}
                 active={layer.variant === v}
                 onClick={() => onPatch(buildWaVariantPatch(layer, v, cw))}
                 title={WA_VARIANT_LABELS[v]}
               >
-                {v === 'dual-pill' ? '胶囊' : v === 'phones-first' ? '上号' : v === 'text-first' ? '上文' : v === 'sandwich' ? '三明治' : '自由'}
+                {v === 'dual-pill'
+                  ? '胶囊'
+                  : v === 'festive-banner'
+                  ? '🎄圣诞'
+                  : v === 'phones-first'
+                  ? '上号'
+                  : v === 'text-first'
+                  ? '上文'
+                  : v === 'sandwich'
+                  ? '三明治'
+                  : '自由'}
               </MiniBtn>
             ))}
             <MiniBtn
@@ -886,9 +899,40 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
               {layer.iconStyle === 'none' ? '无标' : '有标'}
             </MiniBtn>
           </Row>
-          <Row label="配色" title={layer.variant === 'dual-pill' ? '胶囊主题色' : '卡片底色'}>
+          <Row
+            label="配色"
+            title={
+              layer.variant === 'festive-banner'
+                ? '圣诞贺卡主题色'
+                : layer.variant === 'dual-pill'
+                ? '胶囊主题色'
+                : '卡片底色'
+            }
+          >
             <div style={{ display: 'flex', alignItems: 'center', gap: 3, flexWrap: 'wrap' }}>
-              {layer.variant === 'dual-pill'
+              {layer.variant === 'festive-banner'
+                ? WA_FESTIVE_THEMES.map((t) => {
+                    const isAct =
+                      !layer.bannerBg && resolveWaFestiveTheme(layer.pillTheme).id === t.id;
+                    return (
+                      <button
+                        key={t.id}
+                        type="button"
+                        onClick={() => onPatch(buildWaFestiveThemePatch(layer, t.id))}
+                        style={{
+                          width: 17,
+                          height: 15,
+                          borderRadius: 4,
+                          background: `linear-gradient(180deg, #FFFFFF 0%, #FFFFFF 45%, ${t.bannerColor} 45%, ${t.bannerColor} 100%)`,
+                          border: isAct ? '2px solid #38bdf8' : '1px solid rgba(255,255,255,0.35)',
+                          cursor: 'pointer',
+                          padding: 0,
+                        }}
+                        title={t.label}
+                      />
+                    );
+                  })
+                : layer.variant === 'dual-pill'
                 ? WA_PILL_THEMES.slice(0, 9).map((c) => {
                     const isAct = !layer.pillColor && (layer.pillTheme || 'emerald-green') === c.id;
                     return (
@@ -938,10 +982,18 @@ export const QuickLayerHud: React.FC<QuickLayerHudProps> = ({
                   })}
               <input
                 type="color"
-                value={layer.variant === 'dual-pill' ? layer.pillColor || '#059669' : layer.cardBg || '#FFFFFF'}
+                value={
+                  layer.variant === 'festive-banner'
+                    ? layer.bannerBg || resolveWaFestiveTheme(layer.pillTheme).bannerColor
+                    : layer.variant === 'dual-pill'
+                    ? layer.pillColor || '#059669'
+                    : layer.cardBg || '#FFFFFF'
+                }
                 onChange={(e) =>
                   onPatch(
-                    layer.variant === 'dual-pill'
+                    layer.variant === 'festive-banner'
+                      ? { bannerBg: e.target.value, cardBorderColor: e.target.value }
+                      : layer.variant === 'dual-pill'
                       ? { pillColor: e.target.value }
                       : { boxEnabled: true, bgGradient: null, cardBg: e.target.value }
                   )

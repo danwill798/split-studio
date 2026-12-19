@@ -749,8 +749,16 @@ export interface TextCardLayer extends LayerBase {
  * 文字卡片只负责「文字 + 背景 + 背景效果」；号码、图标、胶囊配色等邀约专属参数全部在这里。
  * ───────────────────────────────────────────────────────────── */
 
-/** 邀约卡版式：双层胶囊 / 单卡·上号下文 / 单卡·上文下号 / 双号三明治 / 自由定制 */
-export type WaCardVariant = 'dual-pill' | 'phones-first' | 'text-first' | 'sandwich' | 'free';
+/** 邀约卡版式：双层胶囊 / 单卡·上号下文 / 单卡·上文下号 / 双号三明治 / 圣诞双段贺卡 / 自由定制 */
+export type WaCardVariant =
+  | 'dual-pill'
+  | 'phones-first'
+  | 'text-first'
+  | 'sandwich'
+  | 'festive-banner'
+  | 'free';
+
+export type WaFestiveDecorStyle = 'xmas-classic' | 'xmas-gold-bow' | 'xmas-snow-only' | 'none';
 
 export type WaIconStyle =
   | 'none'
@@ -851,6 +859,13 @@ export interface WaCardLayer extends LayerBase {
   textStroke?: { color: string; width: number } | null;
   /** 文字投影（无背景框或深色背景下提升对比度） */
   textDropShadow?: boolean;
+  /* 圣诞/节日双段贺卡专属字段（variant === 'festive-banner'） */
+  /** 号码上方引导小标题（如 'Message me on WhatsApp'，留空则隐藏） */
+  eyebrowText?: string;
+  /** 底部实体横幅色（缺省跟随主题配色） */
+  bannerBg?: string;
+  /** 节日角饰挂件风格（红蝴蝶结+双金铃 / 鎏金蝴蝶结+双金铃 / 仅雪花 / 无挂件） */
+  festiveDecor?: WaFestiveDecorStyle;
 }
 
 export interface MediaLayer extends LayerBase {

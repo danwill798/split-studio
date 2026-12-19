@@ -294,7 +294,7 @@ try {
   tab.rows[0].longVideo = mainVideo;
   tab.rows[0].shortLoop = subVideo;
   tab.rows[0].presetId = firstPreset.id;
-  tab.rows[0].texts = { title: 'Split Studio v1.1.4 Test' };
+  tab.rows[0].texts = { title: 'Split Studio v1.1.5 Test' };
   tab.rows[0].exportName = 'smoke_output';
   defaultProj.outputDir = outDir;
 

@@ -11,6 +11,7 @@ import {
 import {
   formatFaceAxesShort,
   nudgeBatchFaceFraming,
+  resetFaceFramingOptions,
   runBatchFaceFraming,
   useFaceAvoidTitle,
   useFaceFramingAxes,
@@ -41,9 +42,9 @@ const TARGET_OPTIONS: Array<{ value: BatchFaceTargetMode; label: string; desc: s
 const PRESET_OPTIONS: FaceFramingPreset[] = ['closeup', 'extreme', 'medium'];
 
 const Y_PRESETS: Array<{ value: number; label: string; tip: string }> = [
-  { value: 0.42, label: '偏上 42%', tip: '适合无顶部遮挡的单屏 / 对播人像' },
-  { value: 0.50, label: '正中 50%', tip: '人脸中心落在可见区域正中间（推荐配合避让标题卡）' },
-  { value: 0.58, label: '避标题 58%', tip: '脸部偏下多留额头空间，防止中缝标题压额头' },
+  { value: 0.44, label: '经典 44%', tip: '最初经典比例，适合大头特写与无遮挡人像' },
+  { value: 0.50, label: '正中 50%', tip: '人脸中心落在窗口正中间（默认）' },
+  { value: 0.58, label: '偏下 58%', tip: '脸部偏下多留额头空间，防止中缝标题压额头' },
 ];
 
 const readLs = <T extends string>(key: string, allowed: readonly T[], fallback: T): T => {
@@ -186,6 +187,19 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
         : `完成 ${res.rowsOk}/${res.rowsTotal} 行 · ${res.slotsOk}/${res.slotsTotal} 个视频 ✔`
     );
     setTimeout(() => setDoneTip(''), parts.length > 0 ? 4800 : 3000);
+  };
+
+  const handleResetDefaults = () => {
+    resetFaceFramingOptions();
+    setMode('subs');
+    setScope('auto');
+    try {
+      localStorage.removeItem(MODE_KEY);
+      localStorage.removeItem(SCOPE_KEY);
+    } catch {}
+    setNudgeTip('已恢复默认参数并清空识别缓存 ✔');
+    if (nudgeTimerRef.current) clearTimeout(nudgeTimerRef.current);
+    nudgeTimerRef.current = setTimeout(() => setNudgeTip(''), 2600);
   };
 
   const handleNudge = (
@@ -646,8 +660,30 @@ export const BatchFaceFrameButton: React.FC<BatchFaceFrameButtonProps> = ({ rows
             </div>
           </div>
 
-          <div style={{ fontSize: 9.5, color: '#64748b', lineHeight: 1.4 }}>
-            未检测到人脸的视频保持原取景不变；同一素材自动复用识别缓存，改参数重追几乎秒出；微调支持 Ctrl+Z 撤销。
+          <div style={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8 }}>
+            <div style={{ fontSize: 9.5, color: '#64748b', lineHeight: 1.4, flex: 1 }}>
+              未检测到人脸的视频保持原取景不变；微调支持 Ctrl+Z 撤销。
+            </div>
+            <button
+              type="button"
+              onClick={handleResetDefaults}
+              disabled={Boolean(busy)}
+              style={{
+                flexShrink: 0,
+                padding: '3px 7px',
+                fontSize: 10,
+                fontWeight: 600,
+                borderRadius: 4,
+                border: '1px solid rgba(148, 163, 184, 0.28)',
+                background: 'rgba(255,255,255,0.04)',
+                color: '#cbd5e1',
+                cursor: busy ? 'not-allowed' : 'pointer',
+                whiteSpace: 'nowrap',
+              }}
+              title="清除浏览器里保存的旧追脸设置与缓存，恢复为「大头特写 0.58 · X/Y/缩放全开 · 正中 50% · 关闭避让标题卡」"
+            >
+              恢复默认
+            </button>
           </div>
         </div>
       )}

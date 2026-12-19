@@ -66,6 +66,61 @@ const NON_IMAGE_CONTAINER_EXTS = new Set([
   '.wma',
 ]);
 
+export function resolveDisplayDimensions(videoStream: any): {
+  width: number;
+  height: number;
+  rotation: number;
+} {
+  let width = Number(videoStream?.width) || 0;
+  let height = Number(videoStream?.height) || 0;
+
+  const rawSar =
+    typeof videoStream?.sample_aspect_ratio === 'string'
+      ? videoStream.sample_aspect_ratio.trim()
+      : '';
+  if (rawSar && width > 0 && height > 0) {
+    const parts = rawSar.split(':');
+    if (parts.length === 2) {
+      const sarNum = Number(parts[0]);
+      const sarDen = Number(parts[1]);
+      if (sarNum > 0 && sarDen > 0 && Number.isFinite(sarNum / sarDen)) {
+        const sarRatio = sarNum / sarDen;
+        if (Math.abs(sarRatio - 1) > 0.01) {
+          width = Math.max(2, Math.round(width * sarRatio));
+        }
+      }
+    }
+  }
+
+  let rotation = 0;
+  if (videoStream?.tags?.rotate !== undefined && videoStream?.tags?.rotate !== null) {
+    const parsedTag = parseFloat(String(videoStream.tags.rotate));
+    if (Number.isFinite(parsedTag)) {
+      rotation = parsedTag;
+    }
+  }
+  if (!rotation && Array.isArray(videoStream?.side_data_list)) {
+    for (const sd of videoStream.side_data_list) {
+      if (sd && sd.rotation !== undefined && sd.rotation !== null) {
+        const parsedSd = Number(sd.rotation);
+        if (Number.isFinite(parsedSd) && parsedSd !== 0) {
+          rotation = parsedSd;
+          break;
+        }
+      }
+    }
+  }
+
+  const normRot = ((Math.round(rotation) % 360) + 360) % 360;
+  if (normRot === 90 || normRot === 270) {
+    const tmp = width;
+    width = height;
+    height = tmp;
+  }
+
+  return { width, height, rotation };
+}
+
 export async function probeMedia(filePath: string, deferSave = false): Promise<MediaInfo> {
   if (isUnsafePathInput(filePath)) {
     throw new Error('Invalid or network UNC media path');
@@ -79,7 +134,7 @@ export async function probeMedia(filePath: string, deferSave = false): Promise<M
   }
 
   const stat = fs.statSync(resolvedPath);
-  const cacheKey = `${resolvedPath}|${stat.mtimeMs}|${stat.size}|v2`;
+  const cacheKey = `${resolvedPath}|${stat.mtimeMs}|${stat.size}|v3`;
   const cache = loadCache();
 
   if (cache[cacheKey]) {
@@ -96,7 +151,7 @@ export async function probeMedia(filePath: string, deferSave = false): Promise<M
     '-v',
     'error',
     '-show_entries',
-    'stream=codec_type,codec_name,width,height,r_frame_rate,duration:stream_disposition=attached_pic:stream_side_data_list=rotation:stream_tags=rotate',
+    'stream=codec_type,codec_name,width,height,sample_aspect_ratio,display_aspect_ratio,r_frame_rate,duration:stream_disposition=attached_pic:stream_side_data=rotation:stream_tags=rotate',
     '-show_entries',
     'format=duration,size',
     '-of',
@@ -140,27 +195,7 @@ export async function probeMedia(filePath: string, deferSave = false): Promise<M
     streams.find((s) => s.codec_type === 'video');
   const audioStream = streams.find((s) => s.codec_type === 'audio');
 
-  let width = videoStream?.width || 0;
-  let height = videoStream?.height || 0;
-
-  let rotation = 0;
-  if (videoStream?.tags?.rotate) {
-    rotation = parseInt(videoStream.tags.rotate, 10) || 0;
-  }
-  if (!rotation && videoStream?.side_data_list) {
-    for (const sd of videoStream.side_data_list) {
-      if (typeof sd.rotation === 'number') {
-        rotation = sd.rotation;
-        break;
-      }
-    }
-  }
-
-  if (Math.abs(rotation) === 90 || Math.abs(rotation) === 270) {
-    const tmp = width;
-    width = height;
-    height = tmp;
-  }
+  const { width, height } = resolveDisplayDimensions(videoStream);
 
   let fps = 30;
   if (videoStream?.r_frame_rate) {

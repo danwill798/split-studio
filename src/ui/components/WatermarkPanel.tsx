@@ -99,28 +99,33 @@ export const WatermarkPanel: React.FC = () => {
   const {
     watermarks,
     project,
+    settings,
     activeTabId,
     activeRowId,
     updateWatermark,
     addWatermark,
     removeWatermark,
     setWatermarks,
+    setSyncWatermarksGlobally,
     cleanCurrentTabTitlesByTracePrefixes,
     showPrompt,
   } = useStore(
     useShallow((s) => ({
       watermarks: s.watermarks,
       project: s.project,
+      settings: s.settings,
       activeTabId: s.activeTabId,
       activeRowId: s.activeRowId,
       updateWatermark: s.updateWatermark,
       addWatermark: s.addWatermark,
       removeWatermark: s.removeWatermark,
       setWatermarks: s.setWatermarks,
+      setSyncWatermarksGlobally: s.setSyncWatermarksGlobally,
       cleanCurrentTabTitlesByTracePrefixes: s.cleanCurrentTabTitlesByTracePrefixes,
       showPrompt: s.showPrompt,
     }))
   );
+  const syncGlobally = settings?.syncWatermarksGlobally !== false;
 
   const currentTab =
     project?.tabs?.find((t) => t.id === activeTabId) || project?.tabs?.[0];
@@ -365,6 +370,35 @@ export const WatermarkPanel: React.FC = () => {
           onChange={handleLoadPreset}
         />
         <IxMenu items={presetMenuItems} title="预设操作" />
+      </div>
+
+      <div
+        style={{
+          display: 'flex',
+          alignItems: 'center',
+          justifyContent: 'space-between',
+          gap: 8,
+          padding: '6px 12px',
+          borderBottom: '1px solid var(--ix-line)',
+          background: syncGlobally ? 'rgba(56,189,248,0.06)' : 'transparent',
+        }}
+        title="开启后，右侧全部水印与动态溯源前缀将全局共享，切换或新建配置文件/工程时保持一致，不再退回旧配置"
+      >
+        <div style={{ display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 }}>
+          <span style={{ fontSize: 11.5, fontWeight: 600, color: 'var(--ix-tx)' }}>
+            水印配置全局同步
+          </span>
+          <span style={{ fontSize: 10, color: 'var(--ix-tx3)' }}>
+            {syncGlobally ? '切换工程/配置文件自动保持一致' : '当前为单工程独立水印模式'}
+          </span>
+        </div>
+        <IxSwitch
+          checked={syncGlobally}
+          onChange={async (v) => {
+            await setSyncWatermarksGlobally(v);
+            flash(v ? '已开启全局同步：切换工程将保持当前水印与溯源规则' : '已切换为单工程独立水印');
+          }}
+        />
       </div>
 
       {flashNote && (
@@ -787,7 +821,15 @@ export const WatermarkPanel: React.FC = () => {
                   >
                     <IxSwitch
                       checked={traceEnabled}
-                      onChange={(v) => patchWatermarkTrace(idx, wm, { enabled: v })}
+                      onChange={(v) => {
+                        patchWatermarkTrace(idx, wm, { enabled: v });
+                        if (v) {
+                          const cleaned = cleanCurrentTabTitlesByTracePrefixes({ allTabs: true });
+                          if (cleaned > 0) {
+                            flash(`已同步清洗 ${cleaned} 条封面标题中的溯源前缀`);
+                          }
+                        }
+                      }}
                     />
                   </IxRow>
                   {traceEnabled && (
@@ -804,6 +846,12 @@ export const WatermarkPanel: React.FC = () => {
                           onChange={(e) =>
                             patchWatermarkTrace(idx, wm, { prefixes: e.target.value })
                           }
+                          onBlur={() => {
+                            const cleaned = cleanCurrentTabTitlesByTracePrefixes({ allTabs: true });
+                            if (cleaned > 0) {
+                              flash(`已按新前缀自动清洗 ${cleaned} 条封面标题`);
+                            }
+                          }}
                         />
                       </IxRow>
                       <div
@@ -839,17 +887,17 @@ export const WatermarkPanel: React.FC = () => {
                         </span>
                         <IxButton
                           style={{ width: '100%', marginTop: 2 }}
-                          title="按上方已识别的溯源前缀，清洗当前批次已有封面标题首尾残留的编号（不影响正文）"
+                          title="按上方已识别的溯源前缀，清洗当前工程全部批次已有封面标题首尾残留的编号（不影响正文）"
                           onClick={() => {
-                            const cleaned = cleanCurrentTabTitlesByTracePrefixes();
+                            const cleaned = cleanCurrentTabTitlesByTracePrefixes({ allTabs: true });
                             flash(
                               cleaned > 0
                                 ? `已按溯源前缀清洗 ${cleaned} 条封面标题`
-                                : '当前批次封面标题均已干净，无需清洗'
+                                : '当前工程封面标题均已干净，无需清洗'
                             );
                           }}
                         >
-                          同步清洗当前批次封面中的溯源前缀
+                          同步清洗当前工程封面中的溯源前缀
                         </IxButton>
                       </div>
                       <IxRow

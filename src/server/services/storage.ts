@@ -11,6 +11,7 @@ import type {
 } from '../../shared/naming.js';
 import { DEFAULT_IMPORT_TITLE_RULE, normalizeImportTitleRule } from '../../shared/naming.js';
 import type { UpdateChannel } from '../../shared/version.js';
+import type { WatermarkItem } from '../../shared/types.js';
 import { isUnsafePathInput, validateBinaryPath } from '../security.js';
 
 const __filename = fileURLToPath(import.meta.url);
@@ -104,6 +105,8 @@ export interface AppSettings {
   gladiaApiKeys?: string[];
   externalWhisperPath?: string;
   externalWhisperModelPath?: string;
+  syncWatermarksGlobally?: boolean;
+  globalWatermarks?: WatermarkItem[];
 }
 
 export function isTargetDriveAvailable(targetDir: string): boolean {
@@ -166,6 +169,7 @@ function getDefaultSettings(): AppSettings {
     gladiaApiKeys: [],
     externalWhisperPath: '',
     externalWhisperModelPath: '',
+    syncWatermarksGlobally: true,
   };
 }
 

@@ -4,14 +4,17 @@ import {
   isLightColor,
   isWaBackdropLight,
   resolveWaContent,
+  resolveWaFestiveTheme,
   splitSandwichText,
   WA_DEFAULT_SHADOW,
+  WA_FESTIVE_DEFAULT_EYEBROW,
   WA_FONT_FAMILY,
   WA_PILL_THEMES,
 } from '../../shared/wa-card';
 import { buildFeatherMask, gradientToCss } from '../../shared/text-layer';
 import { isSingleWeightFontFamily, resolveEffectiveFontWeight } from '../../shared/fonts';
 import { compileRichTextToHtml, stripRichTextTags } from './TextCard';
+import { XmasFestiveFrameOrnaments, XmasSnowflakesBg } from './WaCardFestiveDecor';
 
 /**
  * WA 邀约卡渲染器（独立图层类型 waCard）。预览与导出 PNG 共用，保证所见即所得。
@@ -355,6 +358,42 @@ const PILL_THEMES: Record<string, PillTheme> = {
     chevronColor: '#FDE047',
     isLight: false,
   },
+  'xmas-crimson-gold': {
+    topBg: 'linear-gradient(180deg, #DC2626 0%, #B91C1C 54%, #7F1D1D 100%)',
+    topRim: '#FDE68A',
+    topShadow:
+      '0 0 0 2.5px rgba(254, 243, 199, 0.94), 0 10px 22px rgba(69, 10, 10, 0.46), inset 0 1.5px 2px rgba(254, 240, 138, 0.48), inset 0 -3px 6px rgba(69, 10, 10, 0.50)',
+    botBg: 'linear-gradient(180deg, #991B1B 0%, #6D0E14 100%)',
+    botBorder: '#EAB308',
+    botShadow:
+      '0 14px 30px rgba(69, 10, 10, 0.48), inset 0 1px 0 rgba(254, 240, 138, 0.26)',
+    chevronColor: '#FDE047',
+    isLight: false,
+  },
+  'xmas-pine-gold': {
+    topBg: 'linear-gradient(180deg, #15803D 0%, #0E4A33 54%, #063020 100%)',
+    topRim: '#FDE68A',
+    topShadow:
+      '0 0 0 2.5px rgba(254, 243, 199, 0.94), 0 10px 22px rgba(6, 48, 32, 0.46), inset 0 1.5px 2px rgba(254, 240, 138, 0.42), inset 0 -3px 6px rgba(4, 34, 22, 0.52)',
+    botBg: 'linear-gradient(180deg, #0D4B33 0%, #062E1F 100%)',
+    botBorder: '#EAB308',
+    botShadow:
+      '0 14px 30px rgba(4, 34, 22, 0.48), inset 0 1px 0 rgba(254, 240, 138, 0.24)',
+    chevronColor: '#FDE047',
+    isLight: false,
+  },
+  'xmas-snow-red': {
+    topBg: 'linear-gradient(180deg, #DC2626 0%, #B91C1C 54%, #991B1B 100%)',
+    topRim: '#FECACA',
+    topShadow:
+      '0 0 0 2.5px rgba(255, 255, 255, 0.96), 0 10px 22px rgba(69, 10, 10, 0.36), inset 0 1.5px 2px rgba(255, 255, 255, 0.50), inset 0 -3px 6px rgba(69, 10, 10, 0.42)',
+    botBg: 'linear-gradient(180deg, #FFFFFF 0%, #FFFBF5 72%, #FEF2F2 100%)',
+    botBorder: '#B91C1C',
+    botShadow:
+      '0 12px 28px rgba(69, 10, 10, 0.28), inset 0 2px 5px rgba(255, 255, 255, 0.96)',
+    chevronColor: '#FDE047',
+    isLight: false,
+  },
   'cyan-teal': {
     topBg: 'linear-gradient(180deg, #06B6D4 0%, #0891B2 52%, #155E75 100%)',
     topRim: '#A5F3FC',
@@ -587,6 +626,7 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
 
   const { phones, body } = useMemo(() => resolveWaContent(layer, text), [layer, text]);
   const isPill = layer.variant === 'dual-pill';
+  const isFestive = layer.variant === 'festive-banner';
   const isFree = layer.variant === 'free';
   const effectiveOrder = isFree
     ? layer.freeOrder || 'phones-top'
@@ -643,7 +683,10 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
     const pillTextBoost = isPill ? 1.04 : 1;
     const baseP = Math.max(8, Math.round(layer.phoneSize * pillPhoneBoost));
     const baseT = Math.max(8, Math.round(layer.textSize * pillTextBoost));
-    const maxW = !isFixed && !isFullWidth ? Math.min(availW, WA_MAX_AUTO_W - 40) : availW;
+    const maxW =
+      !isFixed && !isFullWidth
+        ? Math.min(availW, WA_MAX_AUTO_W - (isFestive ? 92 : 40))
+        : availW;
     const pillU = (size: number) => size / 50;
     const rowPad = (size: number) =>
       isPill
@@ -651,6 +694,8 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
           Math.round(28 * pillU(size)) +
           (hasBody ? 2 * Math.round(32 * pillU(size)) : 0) +
           8
+        : isFestive
+        ? 2 * Math.round(58 * pillU(size)) + 2 * Math.max(3, layer.cardBorderWidth || 4)
         : 2 * layer.padX + 2 * layer.cardBorderWidth;
     let p = baseP;
     for (; p > minFont; p -= 1) {
@@ -662,6 +707,8 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
       const paragraphs = stripRichTextTags(body).split(/\r?\n/).filter(Boolean);
       const bodyPad = isPill
         ? 2 * Math.round(24 * pillU(p)) + 2 * Math.max(2, layer.cardBorderWidth)
+        : isFestive
+        ? 2 * Math.round(38 * pillU(p)) + 2 * Math.max(3, layer.cardBorderWidth || 4)
         : 2 * layer.padX + 2 * layer.cardBorderWidth;
       for (; t > minFont; t -= 1) {
         if (textWidth(paragraphs, layer.textWeight, t, family, 0) + bodyPad <= maxW) break;
@@ -669,7 +716,7 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
     }
     return { phoneSize: Math.max(Math.min(minFont, baseP), p), textSize: Math.max(Math.min(minFont, baseT), t) };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [layer, phones, body, hasBody, hasIcon, availW, minFont, isPill, isFixed, isFullWidth, family, fontsTick]);
+  }, [layer, phones, body, hasBody, hasIcon, availW, minFont, isPill, isFestive, isFixed, isFullWidth, family, fontsTick]);
 
   // ---- 尺寸回写（预览端）：每次渲染上报一次 + 尺寸变化时上报（字体加载完成等异步变化）----
   useLayoutEffect(() => {
@@ -687,11 +734,11 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
   const g = phoneRowGeom(layer, fit.phoneSize, phones.length);
   const u = fit.phoneSize / 50;
   const phoneLs = `${layer.phoneLetterSpacing ?? 0}px`;
-  const isDarkCardBase = !isBoxOn || !isWaBackdropLight(layer);
+  const isDarkCardBase = isFestive || !isBoxOn || !isWaBackdropLight(layer);
   const adaptedBody = useMemo(
     () =>
       isDarkCardBase
-        ? body.replace(/\[color=#(?:8B3A0E|9A3412)\]/gi, '[color=#FACC15]')
+        ? body.replace(/\[color=#(?:8B3A0E|9A3412)\]/gi, '[color=#FFE066]')
         : body,
     [body, isDarkCardBase]
   );
@@ -840,7 +887,9 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
     const isDarkManagedPill =
       layer.pillTheme === 'obsidian-gold' ||
       layer.pillTheme === 'vivid-yellow-dark' ||
-      layer.pillTheme === 'burgundy-gold';
+      layer.pillTheme === 'burgundy-gold' ||
+      layer.pillTheme === 'xmas-crimson-gold' ||
+      layer.pillTheme === 'xmas-pine-gold';
     const bodyBaseColor =
       isThemeManagedBg && isDarkManagedPill && (layer.textColor || '').toUpperCase() === '#0B1F65'
         ? '#F8FAFC'
@@ -976,6 +1025,177 @@ export const WaCard: React.FC<WaCardProps> = ({ layer, text, style, onMeasure })
           );
         })()}
       </>
+    );
+  } else if (isFestive) {
+    // 🎄 圣诞/节日双段贺卡：上层雪白霜花号码区（图标 + 竖线 + 小标题 + 粗体号码）+ 下层饱满色块 CTA 横幅 + 顶中蝴蝶结与四角松枝双金铃
+    const theme = resolveWaFestiveTheme(layer.pillTheme);
+    const decor = layer.festiveDecor || theme.defaultDecor;
+    const ornScale = Math.max(0.58, Math.min(1.35, u));
+    const borderColor = layer.cardBorderColor || theme.borderColor;
+    const rawBorderW = typeof layer.cardBorderWidth === 'number' ? layer.cardBorderWidth : 4;
+    const borderW = rawBorderW <= 0 ? 0 : Math.max(2, Math.round(rawBorderW * u));
+    const radius = Math.max(10, Math.round((layer.cardRadius ?? 24) * u));
+    const topBgFill =
+      layer.cardBg && layer.cardBg.trim().toUpperCase() !== '#FFFFFF'
+        ? layer.cardBg
+        : theme.topBg;
+    const bannerFill = layer.bannerBg?.trim() ? layer.bannerBg : theme.bannerBgCss;
+    const eyebrow = (
+      layer.eyebrowText !== undefined ? layer.eyebrowText : WA_FESTIVE_DEFAULT_EYEBROW
+    ).trim();
+    const eyebrowSize = Math.max(14, Math.round(fit.phoneSize * 0.44));
+    const topPadX = Math.round(52 * u);
+    const topPadTop = Math.round((decor === 'none' || decor === 'xmas-snow-only' ? 18 : 24) * u);
+    const topPadBot = Math.round(14 * u);
+    const botPadX = Math.round(34 * u);
+    const botPadY = Math.round(16 * u);
+    const festiveIconSize =
+      layer.iconSize > 0
+        ? Math.round(layer.iconSize * u)
+        : Math.round(fit.phoneSize * (phones.length >= 2 ? 1.85 : 1.45));
+    const festiveDividerH = Math.max(
+      44,
+      Math.round(festiveIconSize * (phones.length >= 2 ? 1.18 : 1.05))
+    );
+    const cardBoxShadow =
+      layer.cardShadow ||
+      '0 14px 32px rgba(10, 20, 48, 0.36), 0 3px 10px rgba(10, 20, 48, 0.22)';
+
+    // 自动加粗 eyebrow 中的 "WhatsApp" 关键词，1:1 复刻 "Message me on WhatsApp" 视觉层级
+    const renderEyebrow = (raw: string) => {
+      const m = /^(.*?)(WhatsApp)(.*)$/i.exec(raw);
+      if (!m) return raw;
+      return (
+        <>
+          <span style={{ fontWeight: 700 }}>{m[1]}</span>
+          <span style={{ fontWeight: 900 }}>{m[2]}</span>
+          <span style={{ fontWeight: 700 }}>{m[3]}</span>
+        </>
+      );
+    };
+
+    content = (
+      <div
+        style={{
+          position: 'relative',
+          boxSizing: 'border-box',
+          width: isFullWidth ? '100%' : isFixed ? '100%' : 'max-content',
+          maxWidth: '100%',
+        }}
+      >
+        {/* 外围圣诞立体角饰：顶中蝴蝶结松枝 + 四角积雪红果松枝 + 右上双金铃 */}
+        <XmasFestiveFrameOrnaments decor={decor} scale={ornScale} />
+
+        {/* 主体双段圆角贺卡 */}
+        <div
+          style={{
+            position: 'relative',
+            zIndex: 2,
+            borderRadius: `${radius}px`,
+            border: borderW > 0 ? `${borderW}px solid ${borderColor}` : undefined,
+            boxShadow: cardBoxShadow,
+            overflow: 'hidden',
+            background: topBgFill,
+            display: 'flex',
+            flexDirection: 'column',
+            boxSizing: 'border-box',
+          }}
+        >
+          {/* 上段：雪白冰花号码区 */}
+          <div
+            style={{
+              position: 'relative',
+              padding: `${topPadTop}px ${topPadX}px ${topPadBot}px`,
+              display: 'flex',
+              alignItems: 'center',
+              justifyContent: 'center',
+              boxSizing: 'border-box',
+            }}
+          >
+            {decor !== 'none' && <XmasSnowflakesBg color={theme.snowColor} scale={ornScale} />}
+            <div
+              style={{
+                position: 'relative',
+                zIndex: 1,
+                display: 'flex',
+                alignItems: 'center',
+                justifyContent: 'center',
+                maxWidth: '100%',
+              }}
+            >
+              {hasIcon && (
+                <div style={{ display: 'flex', alignItems: 'center', flexShrink: 0 }}>
+                  <WhatsAppInlineIcon
+                    iconStyle={layer.iconStyle}
+                    customIconSrc={layer.customIconSrc}
+                    size={festiveIconSize}
+                  />
+                </div>
+              )}
+              {hasIcon &&
+                (layer.showDivider !== false ? (
+                  <div
+                    style={{
+                      width: Math.max(2, Math.round(2.5 * u)),
+                      height: `${festiveDividerH}px`,
+                      background: theme.dividerColor,
+                      margin: `0 ${Math.round(22 * u)}px`,
+                      borderRadius: 2,
+                      flexShrink: 0,
+                    }}
+                  />
+                ) : (
+                  <div style={{ width: Math.round(18 * u), flexShrink: 0 }} />
+                ))}
+              <div
+                style={{
+                  display: 'flex',
+                  flexDirection: 'column',
+                  alignItems: 'center',
+                  justifyContent: 'center',
+                }}
+              >
+                {eyebrow && (
+                  <div
+                    style={{
+                      color: theme.eyebrowColor,
+                      fontFamily: family,
+                      fontSize: `${eyebrowSize}px`,
+                      lineHeight: 1.15,
+                      marginBottom: `${Math.round(4 * u)}px`,
+                      whiteSpace: 'nowrap',
+                      letterSpacing: '-0.2px',
+                    }}
+                  >
+                    {renderEyebrow(eyebrow)}
+                  </div>
+                )}
+                {phoneColumn(layer.phoneColor || theme.phoneColor, false)}
+              </div>
+            </div>
+          </div>
+
+          {/* 下段：饱满渐变色块 CTA 横幅 */}
+          {hasBody && (
+            <div
+              style={{
+                position: 'relative',
+                zIndex: 2,
+                background: bannerFill,
+                padding: `${botPadY}px ${botPadX}px`,
+                borderTop: '1.5px solid rgba(255, 255, 255, 0.28)',
+                boxShadow: 'inset 0 2px 5px rgba(255, 255, 255, 0.14)',
+                display: 'flex',
+                flexDirection: 'column',
+                alignItems: 'center',
+                boxSizing: 'border-box',
+              }}
+            >
+              {bodyText(layer.textColor || theme.textColor)}
+            </div>
+          )}
+        </div>
+      </div>
     );
   } else {
     // 单卡 / 三明治 / 自由定制：支持独立背景透明、渐变填充、边缘透明羽化、无背景悬浮

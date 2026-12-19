@@ -229,49 +229,71 @@ export function stripTraceTagsFromTitleEdges(
 
   const sorted = [...unique].sort((a, b) => b.length - a.length);
   const tokenAlt = sorted.map((p) => buildTraceTokenPattern(p, false)).join('|');
+  // 支持多个溯源标签无缝紧贴连写（如 _@YB02#ZXW09&GEX02）以及 _ / - 连接写法（如 _JD409-@LL04-#TAG05）
+  const tightTokenChain = `(?:${tokenAlt})(?:[_＿\\-–—]*(?:${tokenAlt}))*`;
 
   const trailingBracketRe = new RegExp(
     `\\s*[\\(\\[（【]\\s*(?:${tokenAlt})(?:[\\s_＿\\-–—]*(?:${tokenAlt}))*\\s*[\\)\\]）】]\\s*$`,
     'i'
   );
-  const trailingDelimRe = new RegExp(`([\\s_＿\\-–—]+)(${tokenAlt})\\s*$`, 'i');
+  const trailingDelimRe = new RegExp(`([\\s_＿\\-–—]+)(${tightTokenChain})\\s*$`, 'i');
   const leadingBracketRe = new RegExp(
     `^[\\(\\[（【]\\s*(?:${tokenAlt})(?:[\\s_＿\\-–—]*(?:${tokenAlt}))*\\s*[\\)\\]）】]\\s*[-_＿\\.\\s]*(?=\\S)`,
     'i'
   );
-  const leadingDelimRe = new RegExp(`^(${tokenAlt})(\\s*[-_＿\\.\\s]+\\s*)(?=\\S)`, 'i');
+  const leadingDelimRe = new RegExp(`^(${tightTokenChain})(\\s*[-_＿\\.\\s]+\\s*)(?=\\S)`, 'i');
 
-  let name = input;
-  for (let i = 0; i < 8; i++) {
-    const prev = name;
+  const stripPlainEdges = (plain: string): string => {
+    let name = plain;
+    for (let i = 0; i < 8; i++) {
+      const prev = name;
 
-    // 1) 末尾括号包裹的溯源编号（如 "Title (JD409)"、"Title [#BF01-@LL04]"）
-    const afterTrailBracket = name.replace(trailingBracketRe, '');
-    if (afterTrailBracket.trim()) name = afterTrailBracket;
+      // 1) 末尾括号包裹的溯源编号（如 "Title (JD409)"、"Title [#BF01-@LL04]"）
+      const afterTrailBracket = name.replace(trailingBracketRe, '');
+      if (afterTrailBracket.trim()) name = afterTrailBracket;
 
-    // 2) 末尾分隔符 + 溯源编号（如 "Title_JD409"、"Title-#TAG05"、"Title_JD409-@LL04"）
-    name = name.replace(trailingDelimRe, (full, sep: string, tok: string, offset: number) => {
-      const head = name.slice(0, offset);
-      if (!head.trim()) return full;
-      // 保护自然末尾 "#1" / "#2"（仅纯空格分隔且为 # + 1~2 位数字）
-      if (/^\s+$/.test(sep) && /^#\d{1,2}$/.test(tok)) return full;
-      return '';
-    });
+      // 2) 末尾分隔符 + 溯源编号（如 "Title_JD409"、"Title-#TAG05"、"Title_JD409-@LL04"）
+      name = name.replace(trailingDelimRe, (full, sep: string, tok: string, offset: number) => {
+        const head = name.slice(0, offset);
+        if (!head.trim()) return full;
+        // 保护自然末尾 "#1" / "#2"（仅纯空格分隔且为 # + 1~2 位数字）
+        if (/^\s+$/.test(sep) && /^#\d{1,2}$/.test(tok)) return full;
+        return '';
+      });
 
-    // 3) 开头括号包裹的溯源编号（如 "[JD409] Title"）
-    name = name.replace(leadingBracketRe, '');
+      // 3) 开头括号包裹的溯源编号（如 "[JD409] Title"）
+      name = name.replace(leadingBracketRe, '');
 
-    // 4) 开头溯源编号 + 分隔符（如 "JD409_Title"、"JD409-@LL04_Title"、"#BF01-Title"）
-    name = name.replace(leadingDelimRe, (full, tok: string, sep: string) => {
-      // 保护自然开头 "#1 Reason God Loves You"（仅纯空格分隔且为 # + 1~2 位数字）
-      if (/^\s+$/.test(sep) && /^#\d{1,2}$/.test(tok)) return full;
-      return '';
-    });
+      // 4) 开头溯源编号 + 分隔符（如 "JD409_Title"、"JD409-@LL04_Title"、"#BF01-Title"）
+      name = name.replace(leadingDelimRe, (full, tok: string, sep: string) => {
+        // 保护自然开头 "#1 Reason God Loves You"（仅纯空格分隔且为 # + 1~2 位数字）
+        if (/^\s+$/.test(sep) && /^#\d{1,2}$/.test(tok)) return full;
+        return '';
+      });
 
-    if (name === prev) break;
+      if (name === prev) break;
+    }
+    return name;
+  };
+
+  // 兼容整段被富文本标签包裹的标题（如 "[color=#064E3B]Title_JD038[/color]"）
+  const leadTagsMatch = /^(?:\s*(?:\[(?:color|c|bg|mark|size|b|i|u|s)(?:=[^\]]+)?\]|<c\s+[^>]+>))+/i.exec(input);
+  const trailTagsMatch = /(?:\[\/(?:color|c|bg|mark|size|b|i|u|s)\]|<\/c>)\s*$/i.exec(input);
+  if (leadTagsMatch || trailTagsMatch) {
+    const lead = leadTagsMatch ? leadTagsMatch[0] : '';
+    const afterLead = input.slice(lead.length);
+    const trailAllMatch = /((?:\[\/(?:color|c|bg|mark|size|b|i|u|s)\]|<\/c>)\s*)+$/i.exec(afterLead);
+    const trail = trailAllMatch ? trailAllMatch[0] : '';
+    const inner = trail ? afterLead.slice(0, afterLead.length - trail.length) : afterLead;
+    if (inner) {
+      const cleanedInner = stripPlainEdges(inner);
+      if (cleanedInner !== inner) {
+        return `${lead}${cleanedInner}${trail}`;
+      }
+    }
   }
 
-  return name;
+  return stripPlainEdges(input);
 }
 
 /** 从一段纯文本（文件名或目录名）中提取所有以指定前缀（单符号或多字符词组）开头的编号 token */

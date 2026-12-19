@@ -3,10 +3,10 @@ import fs from 'fs';
 import os from 'os';
 import path from 'path';
 import { RenderSpec, VideoQualityPreset } from '../../shared/types.js';
-import { buildFfmpegArgs } from '../../shared/ffmpeg-args.js';
+import { buildFfmpegArgs, type VideoEncoder } from '../../shared/ffmpeg-args.js';
 import { validateBinaryPath } from '../routes/settings.js';
 import { cacheDir, getSettings, logsDir } from './storage.js';
-import { detectGpuCapabilities } from './gpu-probe.js';
+import { detectGpuCapabilities, resolvePreferredEncoder } from './gpu-probe.js';
 import { getOrTranscribeVideoWords } from './transcription.js';
 import {
   buildDynamicHighlightAss,
@@ -63,7 +63,7 @@ export interface RenderRowOptions {
   onProgress?: (progress: RenderRowProgress) => void;
 }
 
-export type EncoderType = 'h264_nvenc' | 'h264_videotoolbox' | 'libx264';
+export type EncoderType = VideoEncoder;
 
 export interface RenderRowResult {
   outputPath: string;
@@ -231,27 +231,23 @@ export async function renderRowWithFfmpeg(
   }
 
   const configuredEncoder = settings.encoder || 'auto';
-  let activeEncoder: EncoderType = 'libx264';
+  let activeEncoder: VideoEncoder = 'libx264';
   let nvencBRef = true;
+  let videotoolboxQ = true;
 
   if (configuredEncoder === 'libx264') {
     activeEncoder = 'libx264';
-  } else if (
-    process.platform === 'darwin' &&
-    (configuredEncoder === 'auto' || configuredEncoder === 'h264_videotoolbox')
-  ) {
-    activeEncoder = 'h264_videotoolbox';
-  } else if (configuredEncoder === 'h264_videotoolbox') {
-    activeEncoder = 'h264_videotoolbox';
+    nvencBRef = false;
+    videotoolboxQ = false;
   } else {
     const gpuCaps = await detectGpuCapabilities(safeFfmpegBin);
-    if (gpuCaps.nvencAvailable) {
-      activeEncoder = 'h264_nvenc';
-      nvencBRef = gpuCaps.nvencBRefSupported;
-    } else {
-      activeEncoder = 'libx264';
+    const resolvedEnc = resolvePreferredEncoder(configuredEncoder, gpuCaps);
+    activeEncoder = resolvedEnc.encoder;
+    nvencBRef = resolvedEnc.nvencBRef;
+    videotoolboxQ = resolvedEnc.videotoolboxQ;
+    if (activeEncoder === 'libx264') {
       console.log(
-        `[FFmpeg] 未检测到可用 NVIDIA NVENC（配置=${configuredEncoder}），直接启用 CPU libx264 兼容编码`
+        `[FFmpeg] 未检测到可用硬件编码器（配置=${configuredEncoder}），直接启用 CPU libx264 兼容编码`
       );
     }
   }
@@ -327,7 +323,7 @@ export async function renderRowWithFfmpeg(
     }
   };
 
-  const useCudaDecode = activeEncoder === 'h264_nvenc';
+  const useHwDecode = activeEncoder === 'h264_nvenc' || activeEncoder === 'h264_videotoolbox';
 
   // 防呆兜底校验：绝不允许任何 *_trim.png 在缺失对应 stillCrop 时传入 FFmpeg
   const safeStillPaths: Record<string, string> = { ...(options.stillPaths || {}) };
@@ -403,8 +399,9 @@ export async function renderRowWithFfmpeg(
       threads,
       inputThreads: 1,
       filterThreads,
-      hwDecode: useCudaDecode,
+      hwDecode: useHwDecode,
       nvencBRef,
+      videotoolboxQ,
       maxFileSizeMB: options.maxFileSizeMB,
       subtitleAssPath,
     }
@@ -425,7 +422,7 @@ export async function renderRowWithFfmpeg(
       throw new Error('渲染任务已取消');
     }
 
-    if (result.code !== 0 && (useCudaDecode || isNativeCrashCode(result.code))) {
+    if (result.code !== 0 && (useHwDecode || isNativeCrashCode(result.code))) {
       const wasCrash = isNativeCrashCode(result.code);
       cleanPartFile();
       if (wasCrash) {
@@ -448,6 +445,7 @@ export async function renderRowWithFfmpeg(
           filterThreads: wasCrash ? 1 : filterThreads,
           hwDecode: false,
           nvencBRef: false,
+          videotoolboxQ: false,
           maxFileSizeMB: options.maxFileSizeMB,
           subtitleAssPath,
         }
@@ -585,6 +583,7 @@ export async function renderRowWithFfmpeg(
                 '-b:v', `${videoTargetKbps}k`,
                 '-maxrate', `${videoMaxRateKbps}k`,
                 '-bufsize', `${videoBufsizeKbps}k`,
+                '-allow_sw', '1',
                 '-profile:v', 'high',
                 '-pix_fmt', 'yuv420p',
               ]

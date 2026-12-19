@@ -212,8 +212,13 @@ export const SettingsDialog: React.FC = () => {
   };
 
   const handleOpenOutputDir = async () => {
-    if (outputDir) {
-      await api.openFolderInExplorer(outputDir);
+    if (!outputDir) {
+      alert('请先设置导出目录');
+      return;
+    }
+    const ok = await api.openFolderInExplorer(outputDir);
+    if (!ok) {
+      alert('打开目录失败，请确认导出路径存在或云盘已挂载');
     }
   };
 
@@ -747,7 +752,7 @@ export const SettingsDialog: React.FC = () => {
                   }}
                 >
                   <Zap size={12} />
-                  <span>{isChecking ? '正在检测...' : '⚡ 测试硬件加速'}</span>
+                  <span>{isChecking ? '正在检测硬件...' : '⚡ 检测硬件加速'}</span>
                 </button>
               </div>
             </div>
@@ -765,10 +770,10 @@ export const SettingsDialog: React.FC = () => {
                 fontSize: 12,
               }}
             >
-              <option value="auto">✨ 智能自动选择（强烈推荐：有 NVIDIA 独显走硬件加速，无独显自动走 CPU 兼容导出）</option>
-              <option value="h264_nvenc">⚡ 优先 NVIDIA NVENC 显卡硬件加速（Windows 独显推荐）</option>
-              <option value="h264_videotoolbox">🍎 Apple VideoToolbox 硬件加速（macOS M 芯片推荐）</option>
-              <option value="libx264">🖥️ 强制 CPU libx264 软编（核显 / 无独显 / 排查显卡驱动问题时使用）</option>
+              <option value="auto">✨ 智能自动选择（强烈推荐：Windows 优先 NVENC，Mac 优先 Apple VideoToolbox，无硬编自动走 CPU）</option>
+              <option value="h264_nvenc">⚡ 优先 NVIDIA NVENC 显卡硬件加速（无 N 卡时自动尝试 VideoToolbox / 回退 CPU）</option>
+              <option value="h264_videotoolbox">🍎 优先 Apple VideoToolbox 硬件加速（Mac 媒体引擎 · 异常自动回退 CPU）</option>
+              <option value="libx264">🖥️ 强制 CPU libx264 软编（核显 / 无独显 / 排查硬件加速问题时使用）</option>
             </select>
 
             {/* 默认成片画质档位 (3 档 1080×1920) */}
@@ -840,22 +845,27 @@ export const SettingsDialog: React.FC = () => {
             {(checkResult || settings?.hardware?.probed) && (() => {
               const nvencOk = checkResult ? Boolean(checkResult.nvencAvailable) : Boolean(settings?.hardware?.nvencAvailable);
               const bRefOk = checkResult ? Boolean(checkResult.nvencBRefSupported) : Boolean(settings?.hardware?.nvencBRefSupported);
+              const vtOk = checkResult ? Boolean(checkResult.videotoolboxAvailable) : Boolean(settings?.hardware?.videotoolboxAvailable);
+              const vtQOk = checkResult ? Boolean(checkResult.videotoolboxQSupported) : Boolean(settings?.hardware?.videotoolboxQSupported);
+              const hwOk = vtOk || nvencOk;
               return (
                 <div
                   style={{
                     padding: '6px 10px',
                     borderRadius: 5,
-                    background: nvencOk ? 'rgba(16, 185, 129, 0.12)' : 'rgba(56, 189, 248, 0.1)',
-                    border: nvencOk ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(56, 189, 248, 0.3)',
+                    background: hwOk ? 'rgba(16, 185, 129, 0.12)' : 'rgba(56, 189, 248, 0.1)',
+                    border: hwOk ? '1px solid rgba(16, 185, 129, 0.35)' : '1px solid rgba(56, 189, 248, 0.3)',
                     fontSize: 11.5,
-                    color: nvencOk ? '#34d399' : '#7dd3fc',
+                    color: hwOk ? '#34d399' : '#7dd3fc',
                   }}
                 >
-                  {nvencOk
+                  {vtOk
+                    ? `✅ 已检测到 Apple VideoToolbox 硬件加速（Mac 媒体引擎硬编硬解就绪 · ${vtQOk ? '支持恒定画质模式' : '已自动开启码率兼容模式'}）。`
+                    : nvencOk
                     ? bRefOk
                       ? '✅ 已检测到 NVIDIA 显卡（NVENC 硬件加速就绪，支持极速硬解硬编）。'
                       : '✅ 已检测到 NVIDIA 显卡（NVENC 硬件加速就绪 · 已自动开启老款 N 卡兼容参数）。'
-                    : '🖥️ 本机未检测到可用 NVIDIA 独显：软件已自动切换为 CPU (libx264) 兼容编码并智能控制并发，无需手动设置，可直接正常导出。'}
+                    : '🖥️ 本机未检测到可用硬件加速（NVIDIA NVENC / Apple VideoToolbox）：软件已自动切换为 CPU (libx264) 兼容编码并智能控制并发，无需手动设置，可直接正常导出。'}
                 </div>
               );
             })()}

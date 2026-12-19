@@ -45,15 +45,19 @@ export function usePreviewPlaybackController({
     mutedRef.current = muted;
   }, [muted]);
 
-  // 当打开导出监控弹窗、批量大表或后台正在执行批量导出时，自动暂停预览播放器，释放 GPU 硬件解码器与 60fps 渲染循环
+  // 仅在刚打开导出监控弹窗 / 批量大表或刚启动后台导出时自动暂停一次，释放 GPU；
+  // 后台渲染期间若用户关闭弹窗并主动点击播放，允许正常预览，不再强制弹回暂停
   const shouldPausePreview = useStore(
     (s) => Boolean(s.dialogs?.render || s.dialogs?.batchTable || s.queueState?.isRunning)
   );
+  const prevShouldPauseRef = useRef(shouldPausePreview);
   useEffect(() => {
-    if (shouldPausePreview && isPlaying) {
+    const justEntered = shouldPausePreview && !prevShouldPauseRef.current;
+    prevShouldPauseRef.current = shouldPausePreview;
+    if (justEntered) {
       setIsPlaying(false);
     }
-  }, [shouldPausePreview, isPlaying]);
+  }, [shouldPausePreview]);
 
   const videoTopRef = useRef<HTMLVideoElement>(null);
   const videoBottomRef = useRef<HTMLVideoElement>(null);
@@ -118,18 +122,31 @@ export function usePreviewPlaybackController({
     activeRow?.bgm,
   ]);
 
-  // 浏览器原生 video 加载元数据时，以浏览器精确时间实时回填 probeMap，零延迟呈现真实视频时长
+  // 浏览器原生 video 加载元数据时，以浏览器真实显示宽高与精确时间实时回填 probeMap，
+  // 若后端缓存的宽高与浏览器实际解码显示尺寸不一致（如手机 .MOV 旋转标记），立即自愈修正防止拉伸
   const handleVideoMetadata =
     (path?: string | null) => (e: React.SyntheticEvent<HTMLVideoElement>) => {
       if (!path) return;
       const el = e.currentTarget;
       if (el.duration && isFinite(el.duration) && el.duration > 0) {
         const existing = probeMap[path];
-        if (!existing || !existing.mtimeMs || Math.abs(existing.durationSec - el.duration) > 0.5) {
+        const vw = el.videoWidth || 0;
+        const vh = el.videoHeight || 0;
+        const sizeMismatch =
+          vw > 0 &&
+          vh > 0 &&
+          (!existing ||
+            !existing.width ||
+            !existing.height ||
+            existing.width !== vw ||
+            existing.height !== vh);
+        const durationMismatch =
+          !existing || !existing.mtimeMs || Math.abs(existing.durationSec - el.duration) > 0.5;
+        if (durationMismatch || sizeMismatch) {
           updateProbeInfo(path, {
-            durationSec: el.duration,
-            width: el.videoWidth || 1080,
-            height: el.videoHeight || 1920,
+            durationSec: durationMismatch ? el.duration : existing.durationSec,
+            width: vw > 0 ? vw : existing?.width || 1080,
+            height: vh > 0 ? vh : existing?.height || 1920,
           });
         }
       }

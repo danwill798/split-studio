@@ -221,7 +221,10 @@ export function normalizeLegacyLayer(raw: any): any {
  * 无论用户导入的是旧版工程、手工修改过的 JSON、还是缺少某些新字段的配置文件，
  * 都能自动补齐默认值、修复字段类型，确保 100% 稳定载入且不丢失用户已配置的数据。
  */
-export function sanitizeAndMigrateProject(raw: any): Project {
+export function sanitizeAndMigrateProject(
+  raw: any,
+  options?: { extraTracePrefixes?: string[] }
+): Project {
   if (!raw || typeof raw !== 'object') {
     throw new Error('无效的工程配置文件：内容必须为 JSON 对象！');
   }
@@ -249,7 +252,12 @@ export function sanitizeAndMigrateProject(raw: any): Project {
   const watermarks = Array.isArray(raw.watermarks)
     ? raw.watermarks
     : JSON.parse(JSON.stringify(DEFAULT_WATERMARKS));
-  const tracePrefixes = collectActiveTracePrefixes(watermarks);
+  const tracePrefixes = Array.from(
+    new Set([
+      ...collectActiveTracePrefixes(watermarks),
+      ...(Array.isArray(options?.extraTracePrefixes) ? options!.extraTracePrefixes : []),
+    ])
+  );
   const traceTitleRule = tracePrefixes.length > 0 ? { tracePrefixes } : undefined;
 
   const naming = {

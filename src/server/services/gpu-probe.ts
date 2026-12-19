@@ -1,14 +1,53 @@
 import { spawn } from 'child_process';
+import type { VideoEncoder } from '../../shared/ffmpeg-args.js';
 import { validateBinaryPath } from '../security.js';
 import { rootDir } from './storage.js';
 
 export interface GpuCapabilities {
   probed: boolean;
+  platform: NodeJS.Platform;
   ffmpegPath: string;
   nvencAvailable: boolean;
   /** 是否支持 Turing (RTX 20系/GTX 1650S) 及以上架构的 -b_ref_mode middle 参数 */
   nvencBRefSupported: boolean;
+  /** macOS Apple VideoToolbox 硬件加速是否可用 */
+  videotoolboxAvailable: boolean;
+  /** Apple Silicon VideoToolbox 是否支持 -q:v 恒定画质参数（Intel Mac 通常需回退至 -b:v 码率模式） */
+  videotoolboxQSupported: boolean;
   checkedAt: number;
+}
+
+/** 根据用户配置与本机硬件探测结果，解析最终使用的视频编码器及兼容参数 */
+export function resolvePreferredEncoder(
+  configured: 'auto' | VideoEncoder | string | undefined,
+  caps: Pick<
+    GpuCapabilities,
+    'nvencAvailable' | 'nvencBRefSupported' | 'videotoolboxAvailable' | 'videotoolboxQSupported'
+  >
+): { encoder: VideoEncoder; nvencBRef: boolean; videotoolboxQ: boolean } {
+  const nvencBRef = Boolean(caps.nvencBRefSupported);
+  const videotoolboxQ = Boolean(caps.videotoolboxQSupported);
+
+  if (configured === 'libx264') {
+    return { encoder: 'libx264', nvencBRef: false, videotoolboxQ: false };
+  }
+  if (configured === 'h264_videotoolbox') {
+    if (caps.videotoolboxAvailable) {
+      return { encoder: 'h264_videotoolbox', nvencBRef, videotoolboxQ };
+    }
+    if (caps.nvencAvailable) {
+      return { encoder: 'h264_nvenc', nvencBRef, videotoolboxQ };
+    }
+    return { encoder: 'libx264', nvencBRef: false, videotoolboxQ: false };
+  }
+  // 'auto' 或 'h264_nvenc'
+  if (caps.nvencAvailable) {
+    return { encoder: 'h264_nvenc', nvencBRef, videotoolboxQ };
+  }
+  if (caps.videotoolboxAvailable) {
+    return { encoder: 'h264_videotoolbox', nvencBRef, videotoolboxQ };
+  }
+  return { encoder: 'libx264', nvencBRef: false, videotoolboxQ: false };
 }
 
 let cachedCaps: GpuCapabilities | null = null;
@@ -80,10 +119,10 @@ export function resetGpuCapabilitiesCache(): void {
 }
 
 /**
- * 自动探测本机 NVIDIA NVENC 可用性与 B-Frame Reference 兼容性：
- * 1. 先单次探测含 -b_ref_mode middle 的完整 NVENC（RTX 20/30/40/50 系一次通过，耗时约 120ms）
- * 2. 若失败，降级探测基础 NVENC（兼容 GTX 1050/1060/1070/1080 等老 N 卡，避免无谓回退到 CPU）
- * 3. 若均失败，标记 nvencAvailable = false，后续渲染一步直走优化后的 CPU libx264，不再每条视频撞墙报错
+ * 自动探测本机硬件视频编码能力：
+ * - macOS (darwin)：探测 Apple VideoToolbox（优先含 -q:v 的 Apple Silicon 恒定画质模式，失败降级探测 -b:v 码率兼容模式）
+ * - Windows/Linux：探测 NVIDIA NVENC（优先含 -b_ref_mode middle，失败降级基础 NVENC 兼容老款 GTX 10 系）
+ * - 若均失败，标记硬件加速不可用，后续渲染一步直走优化后的 CPU libx264，不再每条视频撞墙报错
  */
 export async function detectGpuCapabilities(
   ffmpegPath: string,
@@ -93,9 +132,12 @@ export async function detectGpuCapabilities(
   if (!ffCheck.ok) {
     return {
       probed: false,
+      platform: process.platform,
       ffmpegPath: typeof ffmpegPath === 'string' ? ffmpegPath : '',
       nvencAvailable: false,
       nvencBRefSupported: false,
+      videotoolboxAvailable: false,
+      videotoolboxQSupported: false,
       checkedAt: Date.now(),
     };
   }
@@ -109,6 +151,56 @@ export async function detectGpuCapabilities(
   }
 
   const run = (async (): Promise<GpuCapabilities> => {
+    if (process.platform === 'darwin') {
+      const vtQOk = await runTinyFfmpegCheck(safeBin, [
+        '-c:v',
+        'h264_videotoolbox',
+        '-q:v',
+        '65',
+        '-allow_sw',
+        '1',
+        '-pix_fmt',
+        'yuv420p',
+      ]);
+      if (vtQOk) {
+        const caps: GpuCapabilities = {
+          probed: true,
+          platform: process.platform,
+          ffmpegPath: safeBin,
+          nvencAvailable: false,
+          nvencBRefSupported: false,
+          videotoolboxAvailable: true,
+          videotoolboxQSupported: true,
+          checkedAt: Date.now(),
+        };
+        cachedCaps = caps;
+        return caps;
+      }
+
+      const vtBasicOk = await runTinyFfmpegCheck(safeBin, [
+        '-c:v',
+        'h264_videotoolbox',
+        '-b:v',
+        '4000k',
+        '-allow_sw',
+        '1',
+        '-pix_fmt',
+        'yuv420p',
+      ]);
+      const caps: GpuCapabilities = {
+        probed: true,
+        platform: process.platform,
+        ffmpegPath: safeBin,
+        nvencAvailable: false,
+        nvencBRefSupported: false,
+        videotoolboxAvailable: vtBasicOk,
+        videotoolboxQSupported: false,
+        checkedAt: Date.now(),
+      };
+      cachedCaps = caps;
+      return caps;
+    }
+
     const fullOk = await runTinyFfmpegCheck(safeBin, [
       '-c:v',
       'h264_nvenc',
@@ -129,9 +221,12 @@ export async function detectGpuCapabilities(
     if (fullOk) {
       const caps: GpuCapabilities = {
         probed: true,
+        platform: process.platform,
         ffmpegPath: safeBin,
         nvencAvailable: true,
         nvencBRefSupported: true,
+        videotoolboxAvailable: false,
+        videotoolboxQSupported: false,
         checkedAt: Date.now(),
       };
       cachedCaps = caps;
@@ -149,9 +244,12 @@ export async function detectGpuCapabilities(
 
     const caps: GpuCapabilities = {
       probed: true,
+      platform: process.platform,
       ffmpegPath: safeBin,
       nvencAvailable: basicOk,
       nvencBRefSupported: false,
+      videotoolboxAvailable: false,
+      videotoolboxQSupported: false,
       checkedAt: Date.now(),
     };
     cachedCaps = caps;

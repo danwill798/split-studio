@@ -193,7 +193,13 @@ export function nudgeFaceFraming(
 
 export const FACE_FRAMING_PRESETS: Record<
   FaceFramingPreset,
-  { label: string; targetFill: number; targetYRatio: number; maxZoom: number; desc: string }
+  {
+    label: string;
+    targetFill: number;
+    targetYRatio: number;
+    maxZoom: number;
+    desc: string;
+  }
 > = {
   closeup: {
     label: '大头特写',
@@ -359,12 +365,35 @@ export function summarizeFaceSamples(
   if (valid.length === 1) return { box: { ...valid[0] }, envelope: null };
 
   let inliers = valid;
-  if (valid.length >= 3) {
+  if (valid.length === 2) {
+    // 仅检出 2 帧时（如短反应视频或长视频发生切镜/误检背景观众），检测尺寸或位置突变，避免把两个不同机位硬拉成中点导致切头
+    const [a, b] = valid;
+    const sa = Math.sqrt(a.width * a.height);
+    const sb = Math.sqrt(b.width * b.height);
+    const sizeRatio = Math.max(sa, sb) / Math.max(1, Math.min(sa, sb));
+    const dist = Math.hypot(
+      a.x + a.width * 0.5 - (b.x + b.width * 0.5),
+      a.y + a.height * 0.5 - (b.y + b.height * 0.5)
+    );
+    const refSize = Math.max(a.width, a.height, b.width, b.height);
+    if (sizeRatio > 1.85 || dist > refSize * 2.2) {
+      // 保留面积更大、置信度更高的主体人脸（同等条件优先首帧，保证开场画面精准）
+      const scoreA = sa * (0.7 + (a.score ?? 0.85)) * 1.05;
+      const scoreB = sb * (0.7 + (b.score ?? 0.85));
+      inliers = [scoreA >= scoreB ? a : b];
+    }
+  } else if (valid.length >= 3) {
     const sizes = valid.map((b) => Math.sqrt(b.width * b.height));
     const medSize = medianNum(sizes);
-    const filtered = valid.filter((_, i) => {
+    const medCx = medianNum(valid.map((b) => b.x + b.width * 0.5));
+    const medCy = medianNum(valid.map((b) => b.y + b.height * 0.5));
+    const filtered = valid.filter((b, i) => {
       const ratio = sizes[i] / Math.max(1, medSize);
-      return ratio >= 0.38 && ratio <= 2.6;
+      if (ratio < 0.45 || ratio > 2.2) return false;
+      const cx = b.x + b.width * 0.5;
+      const cy = b.y + b.height * 0.5;
+      const dist = Math.hypot(cx - medCx, cy - medCy);
+      return dist <= Math.max(medSize * 2.6, 200);
     });
     if (filtered.length >= 2) inliers = filtered;
   }
@@ -373,7 +402,7 @@ export function summarizeFaceSamples(
   const typicalW = medianNum(inliers.map((b) => b.width));
   const typicalH = medianNum(inliers.map((b) => b.height));
   const centersX = inliers.map((b) => b.x + b.width * 0.5);
-  const centersY = inliers.map((b) => b.y + b.height * 0.46);
+  const centersY = inliers.map((b) => b.y + b.height * 0.5);
   const midX = (Math.min(...centersX) + Math.max(...centersX)) * 0.5;
   const midY = (Math.min(...centersY) + Math.max(...centersY)) * 0.5;
   const score = inliers.reduce((acc, b) => acc + (b.score ?? 1), 0) / inliers.length;
@@ -381,7 +410,7 @@ export function summarizeFaceSamples(
   return {
     box: {
       x: midX - typicalW * 0.5,
-      y: midY - typicalH * 0.46,
+      y: midY - typicalH * 0.5,
       width: typicalW,
       height: typicalH,
       score,
@@ -544,7 +573,7 @@ export function computeFaceFraming(
   const presetCfg = FACE_FRAMING_PRESETS[options?.preset || 'closeup'] || FACE_FRAMING_PRESETS.closeup;
   const targetFill = options?.targetFill ?? presetCfg.targetFill;
   const maxZoom = options?.maxZoom ?? presetCfg.maxZoom;
-  const rawTargetY = options?.targetYRatio ?? DEFAULT_FACE_Y_RATIO;
+  const rawTargetY = options?.targetYRatio ?? presetCfg.targetYRatio;
   const targetYRatio = Math.max(FACE_Y_RATIO_MIN, Math.min(FACE_Y_RATIO_MAX, rawTargetY));
 
   const adjustX = options?.adjustX !== false;
@@ -575,94 +604,57 @@ export function computeFaceFraming(
   const visibleH = Math.max(slotH * 0.4, slotH - safeTop - safeBottom);
 
   const headTopSrcY = Math.max(0, box.y - box.height * FACE_HEAD_TOP_EXTRA_RATIO);
-  const chinBotSrcY = Math.min(srcH, box.y + box.height * (1 + FACE_CHIN_BOTTOM_EXTRA_RATIO));
-  const fullHeadSpanH = Math.max(box.height, chinBotSrcY - headTopSrcY);
-  const maxHeadFillRatio = (options?.preset || 'closeup') === 'extreme' ? 0.92 : 0.86;
-  const headSafeScale = (visibleH * maxHeadFillRatio) / Math.max(1, fullHeadSpanH);
 
+  // 还原最初纯粹的脸部占比缩放公式：不再叠加 maxHeadFill 或 motionEnvelope 强行压扁缩放
   const baseScale = Math.max(slotW / srcW, slotH / srcH);
   const reqScale = Math.min(
     (slotW * targetFill) / Math.max(1, box.width),
-    (visibleH * targetFill) / Math.max(1, box.height),
-    headSafeScale
+    (visibleH * targetFill) / Math.max(1, box.height)
   );
   const rawZoom = reqScale / Math.max(1e-6, baseScale);
   let zoom = adjustZoom
     ? Math.round(Math.max(1, Math.min(maxZoom, rawZoom)) * 100) / 100
     : Math.round(curZ * 100) / 100;
 
-  // 多帧活动范围约束：放大倍数按典型单张脸计算，但不超过「能完整装下全程头顶~下巴活动范围」的上限
-  const env = options?.motionEnvelope && options.motionEnvelope.samples >= 2 ? options.motionEnvelope : null;
-  let spanTop = 0;
-  let spanBottom = 0;
-  let envZoomCap = Number.POSITIVE_INFINITY;
-  if (env) {
-    spanTop = Math.max(0, env.top - box.height * FACE_HEAD_TOP_EXTRA_RATIO);
-    spanBottom = Math.min(srcH, env.bottom + box.height * FACE_CHIN_BOTTOM_EXTRA_RATIO);
-    const spanH = Math.max(1, spanBottom - spanTop);
-    envZoomCap = Math.max(1, (visibleH * 0.94) / spanH / Math.max(1e-6, baseScale));
-    if (adjustZoom) {
-      zoom = Math.round(Math.max(1, Math.min(zoom, envZoomCap)) * 100) / 100;
-    }
-  }
-
+  // 还原最初眉眼中心（0.46）对齐目标位置，直接居中不劫持偏移
   const faceCenterX = box.x + box.width * 0.5;
   const faceCenterY = box.y + box.height * 0.46;
 
-  // 将目标纵向比例映射到扣除遮挡后的真实可见区
+  // 将目标纵向比例映射到扣除遮挡后的真实可见区（avoidTitleCard=false 时 safeTop=safeBottom=0，即为纯槽位比例）
   const effectiveYRatio = Math.max(0.15, Math.min(0.85, (safeTop + visibleH * targetYRatio) / slotH));
-
-  // 居中后若全程活动范围的头顶/下巴越出格子上下边，按需平移拉回（优先保头顶）
-  const keepEnvelopeInside = (fx: number, fy: number, z: number): number => {
-    if (!env || !adjustY) return fy;
-    const srcDim = { w: srcW, h: srcH };
-    const slotDim = { w: slotW, h: slotH };
-    const pad = slotH * 0.02;
-    const minTop = safeTop + pad;
-    const maxBottom = slotH - safeBottom - pad;
-    const screenSpan = (testFy: number) => {
-      const cov = computeCover(srcDim, slotDim, { focusX: fx, focusY: testFy, zoom: z });
-      const sy = cov.scaledH / srcH;
-      return { top: spanTop * sy - cov.cropY, bottom: spanBottom * sy - cov.cropY };
-    };
-    const cur = screenSpan(fy);
-    if (cur.top < minTop) {
-      return focusYForPoint(spanTop, srcDim, slotDim, z, Math.min(0.9, minTop / slotH));
-    }
-    if (cur.bottom > maxBottom) {
-      const upFy = focusYForPoint(spanBottom, srcDim, slotDim, z, Math.max(0.1, maxBottom / slotH));
-      // 活动范围比格子还高时，宁可切下巴也不切头顶
-      return screenSpan(upFy).top < minTop
-        ? focusYForPoint(spanTop, srcDim, slotDim, z, Math.min(0.9, minTop / slotH))
-        : upFy;
-    }
-    return fy;
-  };
 
   const solveXY = (z: number) => {
     const fx = adjustX
       ? focusXForPoint(faceCenterX, { w: srcW, h: srcH }, { w: slotW, h: slotH }, z, 0.5)
       : Math.round(Math.max(0, Math.min(100, curX)) * 10) / 10;
-    const rawFy = adjustY
+    const fy = adjustY
       ? focusYForPoint(faceCenterY, { w: srcW, h: srcH }, { w: slotW, h: slotH }, z, effectiveYRatio)
       : Math.round(Math.max(0, Math.min(100, curY)) * 10) / 10;
-    const fy = Math.round(Math.max(0, Math.min(100, keepEnvelopeInside(fx, rawFy, z))) * 10) / 10;
-    return { focusX: fx, focusY: fy };
+    return {
+      focusX: Math.round(Math.max(0, Math.min(100, fx)) * 10) / 10,
+      focusY: Math.round(Math.max(0, Math.min(100, fy)) * 10) / 10,
+    };
   };
 
   let { focusX, focusY } = solveXY(zoom);
 
-  // 窄竖格（如 4格/5格 下排三列 360×960）纵轴居中解锁：
-  // 当视频在当前 zoom 下几乎没有上下可移动余量（或 focusY 已顶到 0/100 极限），
-  // 导致人脸明显偏离所在区域中心时，适度放大解锁纵轴平移空间让脸回到画面中央。
+  // 仅针对窄竖格（如 4格/5格 下排三列 360×960 等 zoom=1 时纵轴几乎无移动余量的格子）：
+  // 当人脸沉在底部或贴顶且纵轴被锁死（scaledH ≈ slotH）时，适度解锁纵轴居中；
+  // 普通双屏/宽格（已有充足纵轴裁剪空间）绝不反向瞎放大。
   if (adjustY && adjustZoom) {
     const cov = computeCover({ w: srcW, h: srcH }, { w: slotW, h: slotH }, { focusX, focusY, zoom });
     const sy = cov.scaledH / srcH;
     const actualFaceCenterY = faceCenterY * sy - cov.cropY;
     const targetCenterY = effectiveYRatio * slotH;
     const verticalErr = actualFaceCenterY - targetCenterY;
-    const pinnedLow = verticalErr > visibleH * 0.06 && (cov.scaledH - slotH < 2 || focusY >= 99.5);
-    const pinnedHigh = verticalErr < -visibleH * 0.06 && (cov.scaledH - slotH < 2 || focusY <= 0.5);
+    const hasNoVerticalPanRoom = cov.scaledH - slotH < 4;
+    const isNarrowVerticalSlot = slotW < slotH * 0.72;
+    const pinnedLow = verticalErr > visibleH * 0.08 && (hasNoVerticalPanRoom || (isNarrowVerticalSlot && focusY >= 99.5));
+    const pinnedHigh =
+      verticalErr < -visibleH * 0.08 &&
+      hasNoVerticalPanRoom &&
+      isNarrowVerticalSlot &&
+      headTopSrcY > srcH * 0.02;
 
     const baseFaceWidthRatio = (box.width * baseScale) / slotW;
     if ((pinnedLow || pinnedHigh) && baseFaceWidthRatio < 0.72) {
@@ -673,13 +665,8 @@ export function computeFaceFraming(
       } else if (pinnedHigh) {
         zNeeded = faceCenterY > srcH * 0.08 ? targetCenterY / (faceCenterY * baseScale) : zoom;
       }
-      const widthSafeZoom = (slotW * 0.82) / Math.max(1, box.width * baseScale);
-      const maxAlignZoom = Math.min(
-        maxZoom,
-        widthSafeZoom,
-        headSafeScale / Math.max(1e-6, baseScale),
-        envZoomCap
-      );
+      const widthSafeZoom = (slotW * 0.80) / Math.max(1, box.width * baseScale);
+      const maxAlignZoom = Math.min(maxZoom, widthSafeZoom);
       const unlockedZoom = Math.round(Math.min(maxAlignZoom, zNeeded) * 100) / 100;
       if (unlockedZoom > zoom + 0.02) {
         zoom = unlockedZoom;

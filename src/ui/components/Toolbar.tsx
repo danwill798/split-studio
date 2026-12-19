@@ -118,11 +118,12 @@ export const Toolbar: React.FC = () => {
 
             if (targetRows.length === 0) return;
 
-            const { probeMap, updateRow, project } = useStore.getState();
+            const { probeMap, updateRow, project, presets } = useStore.getState();
             let successCount = 0;
 
             for (const r of targetRows) {
-              const res = await processRowAiFraming(r, project, probeMap);
+              const rowIndex = Math.max(0, currentTab.rows.findIndex((x) => x.id === r.id));
+              const res = await processRowAiFraming(r, project, probeMap, { presets, rowIndex });
               if (res.longFraming) {
                 updateRow(r.id, {
                   longFraming: { ...r.longFraming, ...res.longFraming },

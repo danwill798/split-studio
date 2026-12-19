@@ -4,6 +4,19 @@ All notable changes to **Split Studio（分屏工坊）** are documented in this
 
 ---
 
+## v1.1.5 (2026-12-19)
+
+### 🍎 macOS 深度优化与核心修复
+- **Apple VideoToolbox 全链路硬件加速**：新增 `h264_videotoolbox` 硬件探测（`detectGpuCapabilities` + `videotoolboxQSupported`）、`-hwaccel videotoolbox` 硬件解码、`-allow_sw 1` 容错、Apple Silicon 恒定画质 `-q:v` 与体积上限码率模式自动切换，异常时自动平滑回退 `libx264`；设置面板与导出面板同步展示硬件状态。
+- **修复 Mac 追脸与外部邀约卡缩略图问题**：修复 macOS 环境下 AI 智能人脸构图帧提取与外部/自定义邀约卡缩略图渲染异常，优化预览帧池与审核网格稳定性。
+- **修复 `.MOV` 旋转视频画面拉伸变形**：升级 `ffprobe` 探测逻辑（新增 `resolveDisplayDimensions` 解析 `stream_side_data=rotation` Display Matrix 旋转角与非方形像素比 `SAR`，缓存升级至 `v3`），彻底消除手机竖拍 `.MOV` 预览与导出拉伸。
+- **修复水印 Immer 卡死问题 & 全局水印跨工程同步**：修复编辑/同步水印状态时因 Immer 代理引用引发的界面卡死问题，新增跨工程全局水印同步开关与溯源前缀一键全批次清洗。
+
+### ✨ 其他细节增强
+- **WA 邀约卡节日装饰元素**：新增 WA 卡片节日氛围装饰与属性检查器配置项（静帧缓存升级至 `v9`）。
+
+---
+
 ## v1.1.4 (2026-12-17)
 
 ### ✨ 新增与体验优化

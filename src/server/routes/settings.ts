@@ -165,6 +165,16 @@ function sanitizeSettingsPatch(raw: unknown, current: AppSettings): AppSettings 
     const trimmed = body.externalWhisperModelPath.trim();
     next.externalWhisperModelPath = trimmed && !isUnsafePathInput(trimmed) ? trimmed : '';
   }
+  if (typeof body.syncWatermarksGlobally === 'boolean') {
+    next.syncWatermarksGlobally = body.syncWatermarksGlobally;
+  }
+  if (Array.isArray(body.globalWatermarks)) {
+    next.globalWatermarks = body.globalWatermarks
+      .filter((w): w is NonNullable<AppSettings['globalWatermarks']>[number] =>
+        Boolean(w && typeof w === 'object' && typeof (w as any).type === 'string')
+      )
+      .slice(0, 20);
+  }
   return next;
 }
 
@@ -219,62 +229,34 @@ export function applyValidatedSettingsUpdate(
   return { ok: true, settings: updated };
 }
 
-async function testVideoToolboxSupport(ffmpegBin: string): Promise<boolean> {
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const proc = spawn(
-        ffmpegBin,
-        [
-          '-y',
-          '-f',
-          'lavfi',
-          '-i',
-          'testsrc=size=320x240:rate=30',
-          '-t',
-          '0.2',
-          '-c:v',
-          'h264_videotoolbox',
-          '-f',
-          'null',
-          '-',
-        ],
-        { windowsHide: true, stdio: ['ignore', 'ignore', 'ignore'] }
-      );
-      const timer = setTimeout(() => {
-        try { proc.kill(); } catch {}
-        reject(new Error('h264_videotoolbox check timeout'));
-      }, 8000);
-      proc.on('close', (code) => {
-        clearTimeout(timer);
-        if (code === 0) resolve();
-        else reject(new Error(`h264_videotoolbox exited with code ${code}`));
-      });
-      proc.on('error', (err) => {
-        clearTimeout(timer);
-        reject(err);
-      });
-    });
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 export const settingsRoutes: FastifyPluginAsync = async (fastify) => {
   fastify.get('/api/settings', async () => {
     const settings = getSettings();
     const ffmpegCheck = validateBinaryPath(settings.ffmpegPath, 'ffmpeg');
-    let hardware: { probed: boolean; nvencAvailable: boolean; nvencBRefSupported: boolean } = {
+    let hardware: {
+      probed: boolean;
+      platform: NodeJS.Platform;
+      nvencAvailable: boolean;
+      nvencBRefSupported: boolean;
+      videotoolboxAvailable: boolean;
+      videotoolboxQSupported: boolean;
+    } = {
       probed: false,
+      platform: process.platform,
       nvencAvailable: false,
       nvencBRefSupported: false,
+      videotoolboxAvailable: false,
+      videotoolboxQSupported: false,
     };
     if (ffmpegCheck.ok) {
       const caps = await detectGpuCapabilities(ffmpegCheck.resolved);
       hardware = {
         probed: caps.probed,
+        platform: caps.platform,
         nvencAvailable: caps.nvencAvailable,
         nvencBRefSupported: caps.nvencBRefSupported,
+        videotoolboxAvailable: caps.videotoolboxAvailable,
+        videotoolboxQSupported: caps.videotoolboxQSupported,
       };
     }
     return { ...settings, hardware };
@@ -360,16 +342,14 @@ export const settingsRoutes: FastifyPluginAsync = async (fastify) => {
         ffmpegVersion = `Error: ${(err as Error).message}`;
       }
 
-      // 2. Test NVENC / VideoToolbox encoding support
-      if (process.platform === 'darwin') {
-        videotoolboxAvailable = await testVideoToolboxSupport(safeFfmpegBin);
-      } else {
-        const caps = await detectGpuCapabilities(safeFfmpegBin, true);
-        nvencAvailable = caps.nvencAvailable;
-      }
+      // 2. Test NVENC / VideoToolbox encoding support (cached & refreshed)
+      const caps = await detectGpuCapabilities(safeFfmpegBin, true);
+      nvencAvailable = caps.nvencAvailable;
+      videotoolboxAvailable = caps.videotoolboxAvailable;
     }
 
     const gpuCaps = ffmpegExists ? await detectGpuCapabilities(safeFfmpegBin) : null;
+    const videotoolboxQSupported = Boolean(gpuCaps?.videotoolboxQSupported);
 
     return {
       ok: ffmpegExists && ffprobeExists,
@@ -379,6 +359,7 @@ export const settingsRoutes: FastifyPluginAsync = async (fastify) => {
       nvencAvailable,
       nvencBRefSupported: Boolean(gpuCaps?.nvencBRefSupported),
       videotoolboxAvailable,
+      videotoolboxQSupported,
       platform: process.platform,
       arch: process.arch,
       encoders: {

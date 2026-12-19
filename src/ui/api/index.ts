@@ -6,6 +6,7 @@ import {
   LayerGroupTemplate,
   GridPreset,
   PhoneGroupPreset,
+  WatermarkItem,
 } from '../../shared/types.js';
 import type {
   ExportNameSource,
@@ -46,11 +47,14 @@ export interface AppSettings {
   exportIllegalCharMode?: FilenameIllegalCharMode;
   exportSubfolderMode?: ExportSubfolderMode;
   importTitleRule?: ImportTitleRule;
-  /** 服务端自动探测到的本机显卡 NVENC 能力（只读） */
+  /** 服务端自动探测到的本机硬件编码能力（只读：NVIDIA NVENC / Apple VideoToolbox） */
   hardware?: {
     probed: boolean;
+    platform?: string;
     nvencAvailable: boolean;
     nvencBRefSupported: boolean;
+    videotoolboxAvailable?: boolean;
+    videotoolboxQSupported?: boolean;
   };
   /** 贴纸面板「我的素材库」挂载的本地文件夹（全局，跨项目共享） */
   assetLibraryFolders?: string[];
@@ -70,6 +74,10 @@ export interface AppSettings {
   externalWhisperPath?: string;
   /** 外部本地 Whisper 模型文件路径 */
   externalWhisperModelPath?: string;
+  /** 是否将右侧水印（含动态溯源规则与识别前缀）全局同步到所有工程/配置文件（默认 true） */
+  syncWatermarksGlobally?: boolean;
+  /** 全局共享的水印配置列表（跨工程/配置文件实时同步） */
+  globalWatermarks?: WatermarkItem[];
   outputDir: string;
   mediaRoots: string[];
 }
@@ -108,10 +116,14 @@ export interface CheckSettingsResult {
   ffmpegExists: boolean;
   ffprobeExists: boolean;
   ffmpegVersion: string;
+  platform?: string;
   nvencAvailable: boolean;
   nvencBRefSupported?: boolean;
+  videotoolboxAvailable?: boolean;
+  videotoolboxQSupported?: boolean;
   encoders: {
     h264_nvenc: boolean;
+    h264_videotoolbox?: boolean;
     libx264: boolean;
   };
   settings: AppSettings;
@@ -494,21 +506,28 @@ export async function pickFolders(): Promise<string[]> {
 }
 
 export async function openFolderInExplorer(folderPath: string): Promise<boolean> {
+  const cleanPath = (folderPath || '').trim();
+  if (!cleanPath) return false;
   const electronAPI = typeof window !== 'undefined' ? (window as any).electronAPI : undefined;
   if (electronAPI?.openPath) {
     try {
-      await electronAPI.openPath(folderPath);
-      return true;
+      // Electron shell.openPath 失败时会 resolve 非空错误信息字符串而不是抛异常
+      const errMsg = await electronAPI.openPath(cleanPath);
+      if (!errMsg) return true;
     } catch {
-      // fallback
+      // fallback to local server
     }
   }
-  const res = await fetch(`${API_BASE}/api/fs/open-folder`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ path: folderPath }),
-  });
-  return res.ok;
+  try {
+    const res = await fetch(`${API_BASE}/api/fs/open-folder`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ path: cleanPath }),
+    });
+    return res.ok;
+  } catch {
+    return false;
+  }
 }
 
 export type FileKind = 'video' | 'audio' | 'image' | 'media' | 'table';

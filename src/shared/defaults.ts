@@ -833,7 +833,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
 
   // 18. 极简冷灰白卡 · 细框纯白 + 极简绿标单卡
   P('minimal-slate-white', '极简冷灰白卡 · 细框纯白 + 绿标上号单卡', 'glass-clean', ['纯色', '亮底', '边框', '极简', '单卡'], [
-    makeStandardTitleLayer('layer-title-minimal-white', '极简冷灰细框纯白封面', '#FFFFFF', '#0F172A', {
+    makeStandardTitleLayer('layer-title-minimal-white', '极简冷灰细框纯白封面', '#FFFFFF', '#1E293B', {
       radius: 16,
       stroke: { color: '#CBD5E1', width: 1.5 },
       fontFamily: "'Inter', 'DM Sans', sans-serif",
@@ -843,7 +843,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
     makeStandardInviteLayer('layer-invite-minimal-white', '极简白底绿标上号单卡', '#FFFFFF', '#334155', {
       variant: 'phones-first',
       fontFamily: "'Inter', 'DM Sans', sans-serif",
-      phoneColor: '#0F172A',
+      phoneColor: '#1E293B',
       chevronColor: '#16A34A',
       iconStyle: 'whatsapp-clean',
       radius: 16,
@@ -858,7 +858,7 @@ const RAW_BUILTIN_PRESETS: Preset[] = [
 
   // 19. Ins 连体纯白条 · 红词重点 + 砖红立体胶囊
   P('inline-white-black-editorial', 'Ins 连体纯白条 · 红词重点 + 砖红立体胶囊', 'inline-strip', ['连体', '无框', '亮底', 'Ins', '双层胶囊'], [
-    makeStandardTitleLayer('layer-title-inline-white', 'Ins 连体纯白红词封面', '#FFFFFF', '#111827', {
+    makeStandardTitleLayer('layer-title-inline-white', 'Ins 连体纯白红词封面', '#FFFFFF', '#4C0519', {
       boxEnabled: false,
       bgOpacity: 0,
       lineHeight: 1.42,

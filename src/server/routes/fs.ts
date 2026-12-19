@@ -848,10 +848,11 @@ $owner.Dispose()
             ? '/usr/bin/open'
             : 'open'
           : 'xdg-open';
+      // 注意：explorer.exe 是 GUI 窗口进程，绝不能传 windowsHide: true（SW_HIDE 会导致资源管理器窗口被隐藏或无反应）
       const child = spawn(openBin, [check.resolved], {
         detached: true,
         stdio: 'ignore',
-        windowsHide: true,
+        windowsHide: false,
       });
       child.on('error', () => {
         // 捕获启动异常，绝不让未处理的 EventEmitter error 击穿 Node 主进程
